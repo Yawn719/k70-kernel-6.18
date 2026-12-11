@@ -1,0 +1,3 @@
+#ifndef __SMCINVOKE_COMPAT_MSM_ION_H
+#define __SMCINVOKE_COMPAT_MSM_ION_H
+#endif
