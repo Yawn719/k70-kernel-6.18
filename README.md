@@ -1,5 +1,7 @@
 # Redmi K70 (vermeer) 6.18 kernel port
 
+The verified toolchain was Ubuntu Clang 22.1.2: `clang-22`, `ld.lld-22`, and version-suffixed LLVM tools. Kbuild was invoked with `ARCH=arm64 LLVM=-22`; it was not a bare, unspecified `make`. Install with `sudo apt install clang-22 lld-22 llvm-22 gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev libdw-dev pahole device-tree-compiler`.
+
 The boot image contains only a compiled Image, not recoverable source. This repository stores the source-side port files and exact reproducibility notes; provide the matching ACK checkout as `KERNEL_SRC`.
 
 ## Build and clean
