@@ -27,7 +27,6 @@ FRAGMENTS=("$CFG_DIR"/fragments/*.config)
 
 JOBS=${JOBS:-$(nproc)}
 BUILD_MODULES=${BUILD_MODULES:-0}
-CCACHE_DIR=${CCACHE_DIR:-$HOME/.ccache/kernel-k70}
 BUILD_LOG=${BUILD_LOG:-$root/build.log}
 
 export KBUILD_BUILD_VERSION=${KBUILD_BUILD_VERSION:-270}
@@ -69,10 +68,11 @@ else
 fi
 
 # ------------------------- ccache ---------------------------
-mkdir -p "$CCACHE_DIR"
+# Use ccache's built-in default cache directory (~/.cache/ccache or ~/.ccache);
+# no CCACHE_DIR override here so a user-exported CCACHE_DIR still wins.
 if command -v ccache &>/dev/null; then
-    log "ccache enabled"
-    export CCACHE_DIR CCACHE_COMPRESS=1
+    log "ccache enabled (cache_dir: $(ccache -k cache_dir 2>/dev/null || echo default))"
+    export CCACHE_COMPRESS=1
     CCP="ccache "
 else
     CCP=""
