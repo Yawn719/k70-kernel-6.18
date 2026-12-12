@@ -187,3 +187,8 @@ sphinx_*/
 
 # bc language scripts (not LLVM bitcode)
 !kernel/time/timeconst.bc
+!initramfs.cpio.gz
+!vermeer.dtb
+out/
+build.log
+
