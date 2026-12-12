@@ -161,6 +161,11 @@ fi
 log "building: ${targets[*]} (-j$JOBS)"
 make -C "$root" O="$out" ARCH=arm64 LLVM=1 -j"$JOBS" "${targets[@]}"
 
+if [[ "$GKI_DDK_COMPAT" == 1 && "$BUILD_MODULES" != 1 && -f "$out/vmlinux.symvers" ]]; then
+    # modpost warns when the kernel output has no Module.symvers; vmlinux.symvers
+    # carries the same exported symbols and CRCs for the external module builds.
+    cp -f "$out/vmlinux.symvers" "$out/Module.symvers"
+fi
 if [[ "$GKI_DDK_COMPAT" == 1 ]]; then
     log "rebuilding the vendor overlay modules with the generic DDK ABI"
     bash "$root/external-modules/build-gki-ddk-overlay.sh" "$root" "$out" "$JOBS"

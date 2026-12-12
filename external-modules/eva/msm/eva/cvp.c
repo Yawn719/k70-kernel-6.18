@@ -650,4 +650,5 @@ module_exit(msm_cvp_exit);
 
 MODULE_SOFTDEP("pre: msm-mmrm");
 MODULE_LICENSE("GPL v2");
+MODULE_DESCRIPTION("Qualcomm EVA video processing module");
 MODULE_IMPORT_NS("DMA_BUF");

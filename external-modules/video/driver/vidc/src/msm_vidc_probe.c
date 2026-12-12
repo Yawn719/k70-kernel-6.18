@@ -872,5 +872,6 @@ module_exit(msm_vidc_exit);
 
 MODULE_SOFTDEP("pre: subsys-pil-tz msm-mmrm");
 MODULE_LICENSE("GPL v2");
+MODULE_DESCRIPTION("Qualcomm MSM video driver");
 
 MODULE_IMPORT_NS("DMA_BUF");

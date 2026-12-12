@@ -11,8 +11,8 @@ base_overlay="$root/vermeer-assets/vendor-overlay.erofs"
 kernel_symvers=
 if [[ ! -f "$out/Module.symvers" ]]; then
     kernel_symvers="$out/vmlinux.symvers"
+    [[ -f "$kernel_symvers" ]] || { echo "ERROR: missing $kernel_symvers" >&2; exit 1; }
 fi
-[[ -f "$kernel_symvers" ]] || { echo "ERROR: missing $kernel_symvers" >&2; exit 1; }
 
 # The vendor camera module is built with the Xiaomi wrapper Makefile in its own
 # tree; kbuild skips that rule, so provide the generated banner header here.
@@ -24,7 +24,7 @@ stage=$(mktemp -d "$out/.vendor-overlay.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 fsck.erofs --extract="$stage/root" --xattrs "$base_overlay"
 
-warn_flags='-Wno-error -Wno-error=strict-prototypes -Wno-error=missing-prototypes -Wno-error=format'
+warn_flags='-Wno-error -Wno-error=strict-prototypes -Wno-error=missing-prototypes -Wno-error=format -Wno-missing-prototypes -Wno-format -Wno-format-extra-args -Wno-format-truncation -Wno-format-insufficient-args -Wno-implicit-fallthrough -Wno-strict-prototypes'
 
 build_module() {
     local directory=$1
