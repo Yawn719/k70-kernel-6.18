@@ -752,6 +752,14 @@ bool addr_is_memory(phys_addr_t phys)
 	return !!find_mem_range(phys, &range);
 }
 
+bool addr_is_hyp_text(phys_addr_t phys)
+{
+	phys_addr_t start = ALIGN_DOWN(__hyp_pa(__hyp_text_start), PAGE_SIZE);
+	phys_addr_t end = PAGE_ALIGN(__hyp_pa(__hyp_text_end));
+
+	return phys >= start && phys < end;
+}
+
 static bool is_in_mem_range(u64 addr, struct kvm_mem_range *range)
 {
 	return range->start <= addr && addr < range->end;
@@ -975,6 +983,14 @@ int host_stage2_set_owner_locked(phys_addr_t addr, u64 size, u8 owner_id)
 					      addr_is_memory(addr) ? 0 : HOST_SET_IS_MMIO);
 }
 
+bool host_stage2_pte_is_hyp_owned(kvm_pte_t pte)
+{
+	if (kvm_pte_valid(pte))
+		return false;
+
+	return FIELD_GET(KVM_INVALID_PTE_OWNER_MASK, pte) == PKVM_ID_HYP;
+}
+
 static bool host_stage2_force_pte(u64 addr, u64 end, enum kvm_pgtable_prot prot)
 {
 	if (range_has_reclaimable_host_s2(addr, end))
@@ -1041,7 +1057,12 @@ static void (*illegal_abt_notifier)(struct user_pt_regs *regs);
 
 int __pkvm_register_illegal_abt_notifier(void (*cb)(struct user_pt_regs *))
 {
-	return cmpxchg(&illegal_abt_notifier, NULL, cb) ? -EBUSY : 0;
+	/*
+	 * Paired with smp_load_acquire(&illegal_abt_notifier) in
+	 * host_inject_abort(). Ensure the module's stores before registration
+	 * are observed before the callback runs.
+	 */
+	return cmpxchg_release(&illegal_abt_notifier, NULL, cb) ? -EBUSY : 0;
 }
 
 static void host_inject_abort(struct kvm_cpu_context *host_ctxt)
@@ -1050,7 +1071,8 @@ static void host_inject_abort(struct kvm_cpu_context *host_ctxt)
 	u64 esr = read_sysreg_el2(SYS_ESR);
 	u64 ventry, ec;
 
-	if (READ_ONCE(illegal_abt_notifier))
+	/* Acquire the callback published by __pkvm_register_illegal_abt_notifier(). */
+	if (smp_load_acquire(&illegal_abt_notifier))
 		illegal_abt_notifier(&host_ctxt->regs);
 
 	/* Repaint the ESR to report a same-level fault if taken from EL1 */
@@ -1453,9 +1475,9 @@ static int __guest_request_page_transition(u64 ipa, kvm_pte_t *__pte, u64 *__nr_
 	/*
 	 * Walker reached data.max_ptes or a non-physically-contiguous mapping.
 	 * Proceed with the current valid region. The guest will have to issue a new call for the
-	 * leftover.
+	 * leftover. Without a region, -ERANGE is the walk refusing an IPA beyond the IPA space.
 	 */
-	if (ret == -ERANGE)
+	if (ret == -ERANGE && data.size)
 		ret = 0;
 	else if (ret)
 		return ret;
@@ -1551,11 +1573,9 @@ int __pkvm_guest_share_hyp_page(struct pkvm_hyp_vcpu *vcpu, u64 ipa, u64 *hyp_va
 	phys = kvm_pte_to_phys(pte);
 
 	virt = __hyp_va(phys);
-	if (IS_ENABLED(CONFIG_NVHE_EL2_DEBUG)) {
-		ret = __hyp_check_page_state_range(phys, PAGE_SIZE, PKVM_NOPAGE);
-		if (ret)
-			goto unlock;
-	}
+	ret = __hyp_check_page_state_range(phys, PAGE_SIZE, PKVM_NOPAGE);
+	if (ret)
+		goto unlock;
 
 	__hyp_set_page_state_range(phys, PAGE_SIZE, PKVM_PAGE_SHARED_BORROWED);
 	prot = pkvm_mkstate(PAGE_HYP, PKVM_PAGE_SHARED_BORROWED);
@@ -2126,11 +2146,14 @@ int hyp_pin_shared_mem(void *from, void *to)
 
 	for (cur = start; cur < end; cur += PAGE_SIZE) {
 		p = hyp_virt_to_page(cur);
-		hyp_page_ref_inc(p);
-		if (p->refcount == 1)
+		if (p->refcount == 0) {
 			ret = pkvm_create_mappings_locked((void *)cur,
 							  (void *)cur + PAGE_SIZE,
 							  PAGE_HYP);
+			if (ret)
+				break;
+		}
+		hyp_page_ref_inc(p);
 	}
 
 	if (ret) {
@@ -3208,7 +3231,7 @@ int host_stage2_get_leaf(phys_addr_t phys, kvm_pte_t *ptep, s8 *level)
 	return ret;
 }
 
-#ifdef CONFIG_NVHE_EL2_DEBUG
+#ifdef CONFIG_PKVM_SELFTESTS
 struct pkvm_expected_state {
 	enum pkvm_page_state host;
 	enum pkvm_page_state hyp;
@@ -3249,7 +3272,7 @@ static void init_selftest_vm(void *virt)
 	for (i = 0; i < pkvm_selftest_pages(); i++) {
 		if (p[i].refcount)
 			continue;
-		p[i].refcount = 1;
+		hyp_set_page_refcounted(&p[i]);
 		hyp_put_page(&selftest_vm.pool, hyp_page_to_virt(&p[i]));
 	}
 }
@@ -3297,10 +3320,13 @@ void pkvm_ownership_selftest(void *base)
 	struct pkvm_hyp_vcpu *vcpu = &selftest_vcpu;
 	struct pkvm_hyp_vm *vm = &selftest_vm;
 	u64 phys, size, pfn, gfn;
+	struct hyp_page old;
 
 	WARN_ON(!virt);
 	selftest_page = hyp_virt_to_page(virt);
+	old = *selftest_page;
 	selftest_page->refcount = 0;
+	selftest_page->tag = 0;
 	init_selftest_vm(base);
 
 	size = PAGE_SIZE << selftest_page->order;
@@ -3403,7 +3429,7 @@ void pkvm_ownership_selftest(void *base)
 	selftest_state.hyp = PKVM_PAGE_OWNED;
 	assert_transition_res(0,	__pkvm_host_donate_hyp, pfn, 1);
 
-	selftest_page->refcount = 1;
+	*selftest_page = old;
 	hyp_put_page(&host_s2_pool, virt);
 }
 #endif

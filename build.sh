@@ -36,7 +36,8 @@ export KBUILD_BUILD_TIMESTAMP=${KBUILD_BUILD_TIMESTAMP:-'Fri Dec 11 17:15:46 CST
 export KBUILD_BUILD_USER=${KBUILD_BUILD_USER:-vermeer}
 export KBUILD_BUILD_HOST=${KBUILD_BUILD_HOST:-build}
 # Android 17 DDK ABI 兼容构建的版本号：DDK KMI 前缀 + vermeer 构建号，可用 DDK_LOCALVERSION 覆盖
-DDK_KERNEL_LOCALVERSION=${DDK_LOCALVERSION:--4k-g47cc22554442-vermeer-${KBUILD_BUILD_VERSION}}
+ddk_kmi=$(sed -n 's/^KMI_GENERATION=\([0-9][0-9]*\)$/\1/p' "$root/build.config.constants")
+DDK_KERNEL_LOCALVERSION=${DDK_LOCALVERSION:--android17-${ddk_kmi}-4k-vermeer-${KBUILD_BUILD_VERSION}}
 
 # ------------------------------------------------------------
 
