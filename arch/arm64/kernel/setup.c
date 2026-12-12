@@ -27,6 +27,7 @@
 #include <linux/panic_notifier.h>
 #include <linux/proc_fs.h>
 #include <linux/memblock.h>
+#include <linux/moduleparam.h>
 #include <linux/of_fdt.h>
 #include <linux/efi.h>
 #include <linux/psci.h>
@@ -181,6 +182,26 @@ asm(".pushsection .data..ro_after_init,\"aw\"\n"
     ".popsection\n");
 extern char vermeer_ufs_fdt[], vermeer_ufs_fdt_end[];
 
+static bool __init vermeer_abl_performance_governor(const char *arg, size_t len)
+{
+	static const char param[] __initconst = "cpufreq.default_governor=";
+	size_t key_len = sizeof(param) - 1;
+
+	if (len >= 2 && arg[0] == '"' && arg[len - 1] == '"') {
+		arg++;
+		len -= 2;
+	}
+	if (len <= key_len || !parameqn(arg, param, key_len))
+		return false;
+	arg += key_len;
+	len -= key_len;
+	if (len >= 2 && arg[0] == '"' && arg[len - 1] == '"') {
+		arg++;
+		len -= 2;
+	}
+	return len == sizeof("performance") - 1 && !memcmp(arg, "performance", len);
+}
+
 /*
  * The stock kernel supplied by Vermeer's firmware uses a different DMA
  * layout. Keep low memory and bounce buffering available to this kernel:
@@ -189,6 +210,7 @@ extern char vermeer_ufs_fdt[], vermeer_ufs_fdt_end[];
 static void __init vermeer_filter_bootargs(char *args)
 {
 	unsigned int filtered = 0;
+	bool governor_filtered = false;
 
 	while (*args) {
 		char *start;
@@ -213,12 +235,19 @@ static void __init vermeer_filter_bootargs(char *args)
 		     !memcmp(start, "swiotlb=noforce", len))) {
 			memset(start, ' ', len);
 			filtered++;
+		} else if (IS_ENABLED(CONFIG_CPU_FREQ_DEFAULT_GOV_WALT) &&
+			   vermeer_abl_performance_governor(start, len)) {
+			/* Use the configured governor in place of ABL's stock default. */
+			memset(start, ' ', len);
+			governor_filtered = true;
 		}
 	}
 
 	if (filtered)
 		pr_info("Vermeer: ignored %u incompatible ABL DMA boot arguments\n",
 			filtered);
+	if (governor_filtered)
+		pr_info("Vermeer: ignored ABL performance governor override\n");
 }
 
 static int __init vermeer_merge_boot_params(void *target, int capacity, const void *abl)
