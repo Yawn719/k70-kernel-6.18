@@ -135,6 +135,7 @@ if [[ "$GKI_DDK_COMPAT" == 1 ]]; then
     log "aligning KASAN, KCFI and vermagic with the generic Android 17 DDK"
     "$root/scripts/config" --file "$out/.config" -e KASAN -e KASAN_HW_TAGS \
         -e CFI_ICALL_NORMALIZE_INTEGERS \
+        --set-val LOG_BUF_SHIFT "${LOG_BUF_SHIFT:-21}" \
         --set-str LOCALVERSION "$DDK_KERNEL_LOCALVERSION"
     cmdline=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$out/.config")
     if [[ "$cmdline" != *kasan=off* ]]; then
@@ -146,6 +147,8 @@ if [[ "$GKI_DDK_COMPAT" == 1 ]]; then
     for option in KASAN_HW_TAGS CFI_ICALL_NORMALIZE_INTEGERS; do
         grep -qx "CONFIG_$option=y" "$out/.config" || { echo "ERROR: CONFIG_$option is required" >&2; exit 1; }
     done
+    grep -qx "CONFIG_LOG_BUF_SHIFT=${LOG_BUF_SHIFT:-21}" "$out/.config" || {
+        echo "ERROR: CONFIG_LOG_BUF_SHIFT must be ${LOG_BUF_SHIFT:-21}" >&2; exit 1; }
     ddk_release="$(make -s -C "$root" kernelversion)$DDK_KERNEL_LOCALVERSION"
     localversion=$(sed -n 's/^CONFIG_LOCALVERSION="\(.*\)"$/\1/p' "$out/.config")
     [[ "$(make -s -C "$root" kernelversion)$localversion" == "$ddk_release" ]] || {
@@ -208,8 +211,12 @@ if [[ -n "${INIT_BOOT_BASE:-}" ]]; then
     ramdisk_args+=(--base-init-boot "$INIT_BOOT_BASE")
 fi
 python3 "$root/prepare_init_boot.py" "${ramdisk_args[@]}"
+boot_pad_args=()
+if [[ "$GKI_DDK_COMPAT" == 1 ]]; then
+    boot_pad_args+=(--pad-to "${BOOT_IMAGE_SIZE:-100663296}")
+fi
 python3 "$root/pack_boot_v4.py" "$root/reference/boot-header-v4.bin" \
-    "$KERNEL_IMG" "$pack_dir/boot.img"
+    "${boot_pad_args[@]}" "$KERNEL_IMG" "$pack_dir/boot.img"
 python3 "$root/pack_boot_v4.py" "$root/reference/boot-header-v4.bin" \
     - "$pack_dir/init_boot.img" --ramdisk "$pack_dir/ramdisk.lz4"
 mv -f -- "$pack_dir/boot.img" "$out/boot.img"

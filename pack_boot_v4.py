@@ -11,6 +11,7 @@ parser.add_argument('header', type=Path)
 parser.add_argument('kernel', help='Path to Image, or - for init_boot')
 parser.add_argument('output', type=Path)
 parser.add_argument('--ramdisk', type=Path)
+parser.add_argument('--pad-to', type=int, default=0, help='pad boot image to this size in bytes')
 args = parser.parse_args()
 
 if (args.kernel == '-') != bool(args.ramdisk):
@@ -28,12 +29,18 @@ ramdisk = args.ramdisk.read_bytes() if args.ramdisk else b''
 payload = ramdisk if args.ramdisk else kernel
 if not payload:
     parser.error('Image payload is empty')
-padding = -len(payload) % PAGE_SIZE
 if args.ramdisk:
     padding = INIT_BOOT_PARTITION_SIZE - PAGE_SIZE - len(ramdisk)
     if padding < 0:
         parser.error('Image exceeds the Vermeer init_boot partition size')
     header[44:1580] = bytes(1536)
+else:
+    if args.pad_to:
+        padding = args.pad_to - PAGE_SIZE - len(kernel)
+        if padding < 0:
+            parser.error(f'Kernel exceeds the {args.pad_to} byte boot image size')
+    else:
+        padding = -len(kernel) % PAGE_SIZE
 
 struct.pack_into('<II', header, 8, len(kernel), len(ramdisk))
 with args.output.open('wb') as output:
