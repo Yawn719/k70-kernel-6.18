@@ -46,3 +46,11 @@ LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。
 当前内核基于 Android Common Kernel `android17-6.18-lts` 的 `3a182c7628ca`（Linux 6.18.67），保留 Vermeer 的设备树、低位 DMA、UFS/HWKM 和分离启动适配。三方合并使用最接近原树的 Android 17 6.18.32 ACK 发布源码 `3bdb5dacc0fd` 作为比较基线。
 
 使用 `./build.sh` 构建配套启动镜像。DDK 模式从 `build.config.constants` 读取 KMI 代数，并重编 EROFS 内的 IPA、相机和媒体模块。历史 #270 r4 实机记录和原始校验值适用于该版本的参考镜像。
+
+## SM8550 的 WALT 调频
+
+Vermeer 的默认 CPUFreq governor 由 `CONFIG_CPU_FREQ_DEFAULT_GOV_WALT=y` 选为 `walt`。`qcom-cpufreq-hw` 使用每个 CPU 的 20 ms 执行时间窗口和频率容量换算负载，然后为同一个频率域选取目标频率。该移植覆盖 CPUFreq 里的负载计量和调频策略，任务放置由 Linux 6.18 调度器负责。
+
+各频率域的参数位于 `/sys/devices/system/cpu/cpufreq/policy*/walt/`。包括升降频限速、`hispeed_*`、`adaptive_*`、`target_load_*` 和 `boost`。`schedutil` 也可通过 `scaling_governor` 选择。
+
+启动后可用 `cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor` 检查三个频率域的实际设置。

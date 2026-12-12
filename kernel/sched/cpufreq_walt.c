@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Window-assisted load tracking and CPUFreq policy for Qualcomm SoCs.
+ *
+ * The 20 ms runnable window and frequency policy follow the SM8550 WALT
+ * implementation in kernel/sched/walt/{walt,cpufreq_walt}.c.
+ * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ */
+
+#define WALT_WINDOW_NS	(20 * NSEC_PER_MSEC)
+
+struct walt_rq_load {
+	seqcount_t seq;
+	u64 window_start;
+	u32 curr_busy;
+	u32 prev_busy;
+	bool enabled;
+};
+
+static DEFINE_PER_CPU(struct walt_rq_load, walt_rq_load);
+
+/* The scheduler supplies non-IRQ, non-steal time under the local rq lock. */
+void walt_account_rq(struct rq *rq, u64 task_delta)
+{
+	int cpu = cpu_of(rq);
+	struct walt_rq_load *load = &per_cpu(walt_rq_load, cpu);
+	u64 now, elapsed, curr, prev;
+	unsigned long scale;
+
+	if (!load->enabled)
+		return;
+
+	if (rq->curr == rq->idle)
+		task_delta = 0;
+
+	now = rq_clock(rq);
+	elapsed = now - load->window_start;
+	if (!task_delta && elapsed < WALT_WINDOW_NS)
+		return;
+
+	scale = arch_scale_freq_invariant() ? arch_scale_freq_capacity(cpu) :
+		SCHED_CAPACITY_SCALE;
+	write_seqcount_begin(&load->seq);
+	if (elapsed >= WALT_WINDOW_NS) {
+		u64 windows = div_u64(elapsed, WALT_WINDOW_NS);
+
+		load->prev_busy = windows == 1 ? load->curr_busy : 0;
+		load->curr_busy = 0;
+		load->window_start += windows * WALT_WINDOW_NS;
+		elapsed = now - load->window_start;
+	}
+
+	/* Charge at most the last two windows, including after a long idle. */
+	curr = min(task_delta, elapsed);
+	prev = min_t(u64, task_delta - curr, WALT_WINDOW_NS);
+	load->curr_busy += cap_scale(curr, scale);
+	load->prev_busy += cap_scale(prev, scale);
+	write_seqcount_end(&load->seq);
+}
+
+static void walt_enable_cpu(int cpu, bool enable)
+{
+	struct walt_rq_load *load = &per_cpu(walt_rq_load, cpu);
+	struct rq *rq = cpu_rq(cpu);
+	struct rq_flags rf;
+
+	rq_lock_irqsave(rq, &rf);
+	if (enable) {
+		u64 now;
+
+		update_rq_clock(rq);
+		now = rq_clock(rq);
+		write_seqcount_begin(&load->seq);
+		load->window_start = div_u64(now, WALT_WINDOW_NS) * WALT_WINDOW_NS;
+		load->prev_busy = 0;
+		load->curr_busy = 0;
+		write_seqcount_end(&load->seq);
+	}
+	load->enabled = enable;
+	rq_unlock_irqrestore(rq, &rf);
+}
+
+static unsigned long walt_cpu_util(int cpu, u64 time, unsigned long cap)
+{
+	struct walt_rq_load *load = &per_cpu(walt_rq_load, cpu);
+	unsigned long irq = cpu_util_irq(cpu_rq(cpu));
+	unsigned long busy;
+	unsigned int seq;
+	u64 start;
+	u32 prev, curr;
+	s64 age;
+
+	do {
+		seq = read_seqcount_begin(&load->seq);
+		start = load->window_start;
+		curr = load->curr_busy;
+		prev = load->prev_busy;
+	} while (read_seqcount_retry(&load->seq, seq));
+
+	/* A sibling can be tickless and leave the last snapshot behind. */
+	age = time - start;
+	if (age >= 2 * WALT_WINDOW_NS)
+		busy = 0;
+	else if (age >= WALT_WINDOW_NS)
+		busy = curr;
+	else
+		busy = max(curr, prev);
+
+	if (irq >= cap)
+		return cap;
+
+	busy = min_t(unsigned long, busy, WALT_WINDOW_NS);
+	busy = mult_frac(busy, cap, WALT_WINDOW_NS);
+	return irq + scale_irq_capacity(busy, irq, cap);
+}
+
+static unsigned long walt_target_util(struct sugov_cpu *sg_cpu,
+				      unsigned long util, unsigned long min_perf,
+				      unsigned long max_perf)
+{
+	const struct walt_tunables *walt = &sg_cpu->sg_policy->tunables->walt;
+	struct cpufreq_policy *policy = sg_cpu->sg_policy->policy;
+	unsigned long cap = arch_scale_cpu_capacity(sg_cpu->cpu);
+	unsigned long current_cap = cap;
+	unsigned long thresh = READ_ONCE(walt->target_load_thresh);
+	unsigned int hispeed = READ_ONCE(walt->hispeed_freq);
+	unsigned int shift = READ_ONCE(walt->target_load_shift);
+	unsigned int fmax = policy->cpuinfo.max_freq;
+	unsigned long floor = 0;
+
+	if (arch_scale_freq_invariant())
+		current_cap = cap_scale(cap, arch_scale_freq_capacity(sg_cpu->cpu));
+	if (hispeed && util >= mult_frac(current_cap, READ_ONCE(walt->hispeed_load), 100))
+		floor = mult_frac(cap, min(hispeed, fmax), fmax);
+
+	util = mult_frac(util, 100 + READ_ONCE(walt->boost), 100);
+	if (util >= thresh && cpu_util_rt(cpu_rq(sg_cpu->cpu)) < (cap >> 2))
+		util = max(util + (util >> shift), map_util_perf(thresh));
+	else
+		util = map_util_perf(util);
+
+	return max(min_perf, min(max_perf, max(util, floor)));
+}
+
+static unsigned int walt_adaptive_freq(const struct walt_tunables *walt,
+				      unsigned int freq)
+{
+	unsigned int high = READ_ONCE(walt->adaptive_high_freq);
+	unsigned int low = min_t(unsigned int, high, READ_ONCE(walt->adaptive_low_freq));
+
+	if (freq < low)
+		return low;
+	if (freq <= high)
+		return high;
+	return freq;
+}
+
+static s64 walt_update_delay(struct sugov_policy *sg_policy, unsigned int next)
+{
+	const struct walt_tunables *walt = &sg_policy->tunables->walt;
+	int up = READ_ONCE(walt->up_rate_limit_us);
+	int down = READ_ONCE(walt->down_rate_limit_us);
+
+	/* A zero frequency means the direction has yet to be determined. */
+	if (!next)
+		return (s64)min(up, down) * NSEC_PER_USEC;
+	return (s64)(next > sg_policy->next_freq ? up : down) * NSEC_PER_USEC;
+}
+
+/* Use the sysfs tunable names consumed by the SM8550 vendor power HAL. */
+#define WALT_TUNABLE(_name, _min, _max)					\
+static ssize_t walt_##_name##_show(struct gov_attr_set *set, char *buf)	\
+{										\
+	struct sugov_tunables *tunables = to_sugov_tunables(set);		\
+	return sysfs_emit(buf, "%d\n", READ_ONCE(tunables->walt._name));	\
+}										\
+static ssize_t walt_##_name##_store(struct gov_attr_set *set,		\
+				   const char *buf, size_t count)	\
+{										\
+	struct sugov_tunables *tunables = to_sugov_tunables(set);		\
+	int value;								\
+										\
+	if (kstrtoint(buf, 10, &value) || value < (_min) || value > (_max)) \
+		return -EINVAL;							\
+	WRITE_ONCE(tunables->walt._name, value);				\
+	return count;								\
+}										\
+static struct governor_attr walt_attr_##_name =				\
+	__ATTR(_name, 0644, walt_##_name##_show, walt_##_name##_store)
+
+WALT_TUNABLE(up_rate_limit_us, 0, INT_MAX);
+WALT_TUNABLE(down_rate_limit_us, 0, INT_MAX);
+WALT_TUNABLE(hispeed_load, 0, 100);
+WALT_TUNABLE(hispeed_freq, 0, INT_MAX);
+WALT_TUNABLE(target_load_thresh, 0, SCHED_CAPACITY_SCALE);
+WALT_TUNABLE(target_load_shift, 0, SCHED_CAPACITY_SHIFT);
+WALT_TUNABLE(adaptive_low_freq, 0, INT_MAX);
+WALT_TUNABLE(adaptive_high_freq, 0, INT_MAX);
+WALT_TUNABLE(boost, -100, 1000);
+#undef WALT_TUNABLE
+
+static struct attribute *walt_attrs[] = {
+	&walt_attr_up_rate_limit_us.attr,
+	&walt_attr_down_rate_limit_us.attr,
+	&walt_attr_hispeed_load.attr,
+	&walt_attr_hispeed_freq.attr,
+	&walt_attr_target_load_thresh.attr,
+	&walt_attr_target_load_shift.attr,
+	&walt_attr_adaptive_low_freq.attr,
+	&walt_attr_adaptive_high_freq.attr,
+	&walt_attr_boost.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(walt);
