@@ -34,6 +34,16 @@ export KBUILD_BUILD_VERSION=${KBUILD_BUILD_VERSION:-270}
 export KBUILD_BUILD_TIMESTAMP=${KBUILD_BUILD_TIMESTAMP:-'Fri Dec 11 17:15:46 CST 2026'}
 export KBUILD_BUILD_USER=${KBUILD_BUILD_USER:-vermeer}
 export KBUILD_BUILD_HOST=${KBUILD_BUILD_HOST:-build}
+
+if [[ -n "${KSU_SOURCE:-}" ]]; then
+    : "${KSU_INIT:?Set KSU_INIT with KSU_SOURCE}"
+    if [[ -n "${KSU_MODULE:-}" || "${KSU_SKIP_SYMBOL_CHECK:-0}" == 1 ]]; then
+        echo "ERROR: KSU_SOURCE requires a source-built module with symbol checking enabled" >&2
+        exit 1
+    fi
+    ksu_source=$(cd -- "$KSU_SOURCE/kernel" && pwd -P)
+    [[ -f "$ksu_source/Kbuild" ]] || { echo "ERROR: missing $ksu_source/Kbuild" >&2; exit 1; }
+fi
 # ------------------------------------------------------------
 
 exec > >(tee "$BUILD_LOG") 2>&1
@@ -103,19 +113,47 @@ cat "$DEFCONFIG" "${FRAGMENTS[@]}" > "$out/.config"
 make -s -C "$root" O="$out" ARCH=arm64 LLVM=1 olddefconfig
 
 targets=(Image)
-[[ "$BUILD_MODULES" == 1 ]] && targets+=(modules)
+if [[ "$BUILD_MODULES" == 1 ]]; then
+    targets+=(modules)
+elif [[ -n "${KSU_SOURCE:-}" ]]; then
+    targets+=(modules_prepare)
+fi
 log "building: ${targets[*]} (-j$JOBS)"
 make -C "$root" O="$out" ARCH=arm64 LLVM=1 -j"$JOBS" "${targets[@]}"
 
 KERNEL_IMG="$out/arch/arm64/boot/Image"
 [[ -f "$KERNEL_IMG" ]] || { echo "ERROR: missing $KERNEL_IMG"; exit 1; }
 
+symvers="$out/vmlinux.symvers"
+if [[ "$BUILD_MODULES" == 1 ]]; then
+    symvers="$out/Module.symvers"
+fi
+init_boot_name=init_boot.img
+ksu_pack_args=()
+if [[ -n "${KSU_SOURCE:-}" ]]; then
+    log "building SukiSU LKM against $(cat "$out/include/config/kernel.release")"
+    ksu_out="$out/ksu-module"
+    mkdir -p "$ksu_out"
+    ksu_make_args=()
+    if [[ ! -f "$out/Module.symvers" ]]; then
+        # Image exports the built-in CRCs needed before any other module is loaded.
+        ksu_make_args+=(KBUILD_EXTRA_SYMBOLS="$symvers")
+    fi
+    # SukiSU's ksuinit binds built-in symbols that the kernel does not export.
+    make -C "$root" O="$out" ARCH=arm64 LLVM=1 -j"$JOBS" M="$ksu_source" \
+        MO="$ksu_out" CONFIG_KSU=m KBUILD_MODPOST_WARN=1 "${ksu_make_args[@]}" modules
+    KSU_MODULE="$ksu_out/kernelsu.ko"
+    llvm-strip --strip-debug "$KSU_MODULE"
+    ksu_pack_args+=(--ksu-system-map "$out/System.map")
+    init_boot_name=init_boot-kernelsu.img
+fi
+
 log "packing boot.img and init_boot.img (Android boot header v4)"
 pack_dir=$(mktemp -d "$out/.boot-pack.XXXXXXXX")
 trap 'rm -f -- "$pack_dir/boot.img" "$pack_dir/init_boot.img" "$pack_dir/ramdisk.lz4"; rmdir -- "$pack_dir"' EXIT
 ramdisk_args=(--legacy "$root/vermeer-assets/initramfs.cpio.gz"
     --kernel-release "$(cat "$out/include/config/kernel.release")"
-    --symvers "$out/vmlinux.symvers" --output "$pack_dir/ramdisk.lz4")
+    --symvers "$symvers" --output "$pack_dir/ramdisk.lz4" "${ksu_pack_args[@]}")
 if [[ -n "${INIT_BOOT_BASE:-}" ]]; then
     ramdisk_args+=(--base-init-boot "$INIT_BOOT_BASE")
 fi
@@ -123,7 +161,6 @@ if [[ -n "${KSU_INIT:-}${KSU_MODULE:-}" ]]; then
     ramdisk_args+=(--ksu-init "${KSU_INIT:?Set KSU_INIT with KSU_MODULE}"
         --ksu-module "${KSU_MODULE:?Set KSU_MODULE with KSU_INIT}")
 fi
-init_boot_name=init_boot.img
 if [[ "${KSU_SKIP_SYMBOL_CHECK:-0}" == 1 ]]; then
     : "${KSU_INIT:?Set KSU_INIT when skipping the symbol check}"
     : "${KSU_MODULE:?Set KSU_MODULE when skipping the symbol check}"

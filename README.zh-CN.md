@@ -31,4 +31,12 @@ KSU_INIT=/path/to/ksuinit KSU_MODULE=/path/to/kernelsu.ko ./build.sh
 
 LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。脚本检查模块架构、内核系列、所需导出符号及已有的符号 CRC；检查失败时不发布新的镜像对。`build.sh` 只生成镜像，不写入设备分区。
 
+预编译模块与 Vermeer 的导出符号不兼容时，可用 [ShirkNeko/SukiSU](https://codeberg.org/ShirkNeko/SukiSU) 源码配合对应的 `ksuinit` 重新构建。
+
+```sh
+KSU_SOURCE=/path/to/SukiSU KSU_INIT=/path/to/ksuinit ./build.sh
+```
+
+该命令用同一套内核构建配置和工具链生成 `out/ksu-module/kernelsu.ko`，并将 `ksuinit` 与模块打包为 `out/init_boot-kernelsu.img`。打包会用当前构建的 `System.map` 核对 `ksuinit` 启动时解析的内核符号，同时检查模块的符号 CRC。`./build.sh` 默认仍生成普通版 `out/init_boot.img`。
+
 如需只验证打包流程，可在同一条 LKM 构建命令中设置 `KSU_SKIP_SYMBOL_CHECK=1`。该次输出为 `out/init_boot-kernelsu-unchecked.img`，符号检查结果不适用于该镜像。

@@ -115,7 +115,7 @@ def require_init(entries, name):
     return entry
 
 
-def check_kernelsu(entries, release, symvers, skip_symbols=False):
+def check_kernelsu(entries, release, symvers, skip_symbols=False, system_map=None):
     if b'kernelsu.ko' not in entries:
         return
     require_init(entries, b'init.real')
@@ -126,24 +126,36 @@ def check_kernelsu(entries, release, symvers, skip_symbols=False):
         series = release.split('.')[:2]
         if not vermagic or vermagic[0].split('.')[:2] != series or 'aarch64' not in vermagic:
             raise ValueError(f'KernelSU module vermagic {" ".join(vermagic)!r} does not match {release}')
+        if system_map is not None and vermagic[0] != release:
+            raise ValueError(f'SukiSU module must be built for the exact kernel release {release}')
         if skip_symbols:
             print('init_boot: skipping the KernelSU symbol check for this image', file=sys.stderr)
             return
         versions = subprocess.check_output(['modprobe', '--show-modversions', module], text=True)
         symbols = subprocess.check_output(['readelf', '-Ws', module], text=True)
 
-    exports = {symbol: int(crc, 16) for crc, symbol, *_ in
-               (line.split() for line in symvers.read_text().splitlines())}
+    exports = {symbol: int(crc, 16) for crc, symbol, owner, *_ in
+               (line.split() for line in symvers.read_text().splitlines()) if owner == 'vmlinux'}
     imports = {fields[7] for line in symbols.splitlines()
                if len(fields := line.split()) >= 8 and fields[4] == 'GLOBAL' and fields[6] == 'UND'}
-    missing = sorted(imports - exports.keys())
+    available = set(exports)
+    if system_map is not None:
+        for row in system_map.read_text().splitlines():
+            _, _, name = row.split()
+            # ksuinit strips compiler-generated symbol suffixes when reading kallsyms.
+            available.add(name.partition('$' if '$' in name else '.llvm.')[0])
+    missing = sorted(imports - available)
     if missing:
-        raise ValueError(f'KernelSU requires {len(missing)} unavailable exports: {", ".join(missing[:8])}')
-    if not versions:
+        raise ValueError(f'KernelSU requires {len(missing)} unavailable symbols: {", ".join(missing[:8])}')
+    recorded = {symbol: int(crc, 16) for crc, symbol in map(str.split, versions.splitlines())}
+    if system_map is not None:
+        missing_crcs = sorted(((imports & exports.keys()) | {'module_layout'}) - recorded.keys())
+        if missing_crcs:
+            raise ValueError(f'SukiSU module lacks symbol CRCs: {", ".join(missing_crcs[:8])}')
+    if not recorded:
         print('init_boot: no KernelSU symbol CRC records to check; device validation is still required',
               file=sys.stderr)
-    incompatible = [symbol for crc, symbol in (line.split() for line in versions.splitlines())
-                    if exports.get(symbol) != int(crc, 16)]
+    incompatible = [symbol for symbol, crc in recorded.items() if exports.get(symbol) != crc]
     if incompatible:
         raise ValueError(f'KernelSU ABI differs for {len(incompatible)} symbols: {", ".join(incompatible[:8])}')
 
@@ -158,6 +170,8 @@ def main():
                         help='skip the KernelSU import and CRC checks for this image')
     parser.add_argument('--kernel-release', required=True)
     parser.add_argument('--symvers', type=Path, required=True)
+    parser.add_argument('--ksu-system-map', type=Path,
+                        help='check symbols resolved by SukiSU ksuinit against this build')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     if bool(args.ksu_init) != bool(args.ksu_module):
@@ -201,7 +215,7 @@ def main():
                                                stat.S_IFREG | 0o644, inode + 1)
 
     require_init(entries, b'init')
-    check_kernelsu(entries, args.kernel_release, args.symvers, args.skip_ksu_symbol_check)
+    check_kernelsu(entries, args.kernel_release, args.symvers, args.skip_ksu_symbol_check, args.ksu_system_map)
     cpio = bytearray()
     for entry in entries.values():
         entry.append_to(cpio)
