@@ -19,7 +19,7 @@
 
 ## Android 13+ 的分离启动镜像
 
-运行 `./build.sh` 生成同一次构建的 `out/boot.img` 和 `out/init_boot.img`。`boot.img` 只有 ARM64 内核，`init_boot.img` 包含 Android `/init` 和 Vermeer 的首阶段 fstab，采用原厂使用的 LZ4 legacy 压缩。镜像补零至 Vermeer 的 8 MiB （8,388,608 字节）init_boot 分区容量，头部保留实际 ramdisk 字节数。构建还需要 `lz4`、Python 3，以及核验 KernelSU 时使用的 `readelf`、`modinfo` 和 `modprobe`（`kmod`）。
+运行 `./build.sh` 生成同一次构建的 `out/boot.img` 和 `out/init_boot.img`。`boot.img` 按原厂 96 MiB（100,663,296 字节）boot 分区大小补零；内核超过该容量时打包会直接报错。`boot.img` 只有 ARM64 内核，`init_boot.img` 包含 Android `/init` 和 Vermeer 的首阶段 fstab，采用原厂使用的 LZ4 legacy 压缩。镜像补零至 Vermeer 的 8 MiB （8,388,608 字节）init_boot 分区容量，头部保留实际 ramdisk 字节数。构建还需要 `lz4`、Python 3，以及核验 KernelSU 时使用的 `readelf`、`modinfo` 和 `modprobe`（`kmod`）。
 
 内核在使用内置 Vermeer 设备树时保留 bootloader 的启动参数和 initrd 地址，不在内核命令行固定 `/init` 的替代路径或 `_a` 槽位。原厂 `recovery` 镜像由 bootloader 选入，系统和恢复模式均使用外置 ramdisk。首阶段模块列表默认不加载原厂 5.15 模块，早期硬件驱动继续使用内置的 6.18 版本。
 
@@ -34,6 +34,8 @@ LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。
 ### 通用 Android 17 DDK 模块兼容构建
 
 `./build.sh` 默认按此模式构建到 `out/`。该配置启用硬件标签 KASAN 和 KCFI 整数归一化，以匹配通用 `android17-6.18` 模块的符号和类型 ID。构建还会用同一套配置重新编译 EROFS 中的 15 个 IPA、相机和媒体模块，避免混用两套 KCFI 类型 ID。设置 `GKI_DDK_COMPAT=0` 可关闭该模式。
+
+兼容模式把 `CONFIG_LOG_BUF_SHIFT` 降到 21（2 MiB）。printk 的静态描述符数组随 ring 大小线性增长，8 MiB ring 会在 `.data` 中占约 28 MiB；2 MiB 时降到约 7 MiB，内核因此缩小约 21 MiB。需要更大日志时可用 `LOG_BUF_SHIFT=22 ./build.sh` 覆盖，但 boot 镜像可能超过 96 MiB。
 
 兼容模式的内核版本号为 `6.18.67-android17-<KMI>-4k-vermeer-<构建号>`，默认 `6.18.67-android17-6-4k-vermeer-270`，可用 `DDK_LOCALVERSION` 覆盖。带 `__versions` 段的模块（DDK 和本地 kbuild 默认都会生成）在比较 vermagic 时只比较空格后的 `SMP preempt mod_unload modversions aarch64` 部分，内核版本前缀不参与比较，因此 DDK 预编译模块的 `-dirty` 版本不会导致拒绝；不带该段的模块才需要完整版本一致。KASAN 只编译进内核，内置命令行追加 `kasan=off`，运行时保持关闭。EROFS 内 15 个模块用同一版本字符串重建，ABI 与内核一致。对通用 DDK `kernelsu.ko` 的静态核验：257 个强引用全部可解析，38 个可比较的 KCFI 类型 ID 与本地同源构建逐项一致。
 
