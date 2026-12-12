@@ -16,7 +16,6 @@
 #include <linux/page_idle.h>
 #include <linux/userfaultfd_k.h>
 #include <linux/hugetlb.h>
-#include <linux/ptshare.h>
 #include <linux/falloc.h>
 #include <linux/fadvise.h>
 #include <linux/sched.h>
@@ -175,14 +174,12 @@ static int madvise_update_vma(vm_flags_t new_flags,
 			range->start, range->end, anon_name);
 	else
 		vma = vma_modify_flags(&vmi, madv_behavior->prev, vma,
-			range->start, range->end, &new_flags);
+			range->start, range->end, new_flags);
 
 	if (IS_ERR(vma))
 		return PTR_ERR(vma);
 
 	madv_behavior->vma = vma;
-
-	new_flags = ptshare_sync_vm_flags(vma, new_flags);
 
 	/* vm_flags is protected by the mmap_lock held in write mode. */
 	vma_start_write(vma);
@@ -349,7 +346,8 @@ static inline bool can_do_file_pageout(struct vm_area_struct *vma)
 	 * otherwise we'd be including shared non-exclusive mappings, which
 	 * opens a side channel.
 	 */
-	return file_owner_or_capable(vma->vm_file) ||
+	return inode_owner_or_capable(&nop_mnt_idmap,
+				      file_inode(vma->vm_file)) ||
 	       file_permission(vma->vm_file, MAY_WRITE) == 0;
 }
 
@@ -624,9 +622,6 @@ static long madvise_cold(struct madvise_behavior *madv_behavior)
 	if (!can_madv_lru_vma(vma))
 		return -EINVAL;
 
-	if (vma_is_ptshare_client(vma))
-		return 0;
-
 	lru_add_drain();
 	tlb_gather_mmu(&tlb, madv_behavior->mm);
 	madvise_cold_page_range(&tlb, madv_behavior);
@@ -669,9 +664,6 @@ static long madvise_pageout(struct madvise_behavior *madv_behavior)
 
 	if (!can_madv_lru_vma(vma))
 		return -EINVAL;
-
-	if (vma_is_ptshare_client(vma))
-		return 0;
 
 	/*
 	 * If the VMA belongs to a private file mapping, there can be private
@@ -1111,9 +1103,6 @@ static bool is_valid_guard_vma(struct vm_area_struct *vma, bool allow_locked)
 	if (!allow_locked)
 		disallowed |= VM_LOCKED;
 
-	if (vma_is_ptshare_client(vma))
-		return false;
-
 	return !(vma->vm_flags & disallowed);
 }
 
@@ -1189,21 +1178,15 @@ static long madvise_guard_install(struct madvise_behavior *madv_behavior)
 		return -EINVAL;
 
 	/*
-	 * Set atomically under read lock. All pertinent readers will need to
-	 * acquire an mmap/VMA write lock to read it. All remaining readers may
-	 * or may not see the flag set, but we don't care.
+	 * If we install guard markers, then the range is no longer
+	 * empty from a page table perspective and therefore it's
+	 * appropriate to have an anon_vma.
+	 *
+	 * This ensures that on fork, we copy page tables correctly.
 	 */
-	vma_flag_set_atomic(vma, VM_MAYBE_GUARD_BIT);
-
-	/*
-	 * If anonymous and we are establishing page tables the VMA ought to
-	 * have an anon_vma associated with it.
-	 */
-	if (vma_is_anonymous(vma)) {
-		err = anon_vma_prepare(vma);
-		if (err)
-			return err;
-	}
+	err = anon_vma_prepare(vma);
+	if (err)
+		return err;
 
 	/*
 	 * Optimistically try to install the guard marker pages first. If any

@@ -1947,17 +1947,15 @@ static struct usb_ms_endpoint_descriptor *find_usb_ms_endpoint_descriptor(
 	while (extralen > 3) {
 		struct usb_ms_endpoint_descriptor *ms_ep =
 				(struct usb_ms_endpoint_descriptor *)extra;
-		int length = ms_ep->bLength;
 
-		if (!length || length > extralen)
-			break;
-
-		if (length > 3 &&
+		if (ms_ep->bLength > 3 &&
 		    ms_ep->bDescriptorType == USB_DT_CS_ENDPOINT &&
 		    ms_ep->bDescriptorSubtype == UAC_MS_GENERAL)
 			return ms_ep;
-		extralen -= length;
-		extra += length;
+		if (!extra[0])
+			break;
+		extralen -= extra[0];
+		extra += extra[0];
 	}
 	return NULL;
 }

@@ -1712,6 +1712,13 @@ out:
 
 	drm_modeset_drop_locks(&ctx);
 	drm_modeset_acquire_fini(&ctx);
+	{
+		static atomic_t k70_ac = ATOMIC_INIT(0);
+		int n = atomic_inc_return(&k70_ac);
+		if (n <= 3 || n == 10 || n == 60 || n == 200 || (ret && ret != -EDEADLK))
+			drm_dbg_atomic(dev, "K70DISP: atomic n=%d flags=%#x rc=%d\n",
+				       n, arg->flags, ret);
+	}
 
 	return ret;
 }

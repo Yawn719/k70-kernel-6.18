@@ -529,6 +529,48 @@ static int __init fail_make_request_debugfs(void)
 late_initcall(fail_make_request_debugfs);
 #endif /* CONFIG_FAIL_MAKE_REQUEST */
 
+static bool vermeer_protected_partition(struct block_device *bdev)
+{
+	const struct partition_meta_info *info = bdev->bd_meta_info;
+
+	/* Keep Android init's recovery boot message off physical misc. */
+	return bdev_test_flag(bdev, BD_VERMEER_USERDATA) ||
+	       (info && !strcmp(info->volname, "misc"));
+}
+
+static bool bio_writes_vermeer_protected_partition(struct bio *bio)
+{
+	struct block_device *bdev = bio->bi_bdev;
+	sector_t sector = bio->bi_iter.bi_sector;
+	unsigned int sectors = bio_sectors(bio);
+	struct block_device *part;
+	unsigned long index;
+	bool blocked = false;
+
+	if (!op_is_write(bio_op(bio)) || !sectors)
+		return false;
+	if (bdev_is_partition(bdev))
+		return vermeer_protected_partition(bdev);
+
+	/* Also protect the partition when I/O addresses the entire disk. */
+	rcu_read_lock();
+	xa_for_each_start(&bdev->bd_disk->part_tbl, index, part, 1) {
+		sector_t start, size;
+
+		if (!vermeer_protected_partition(part))
+			continue;
+		start = get_start_sect(part);
+		size = bdev_nr_sectors(part);
+		if (size && (sector < start ? start - sector < sectors :
+			     sector - start < size)) {
+			blocked = true;
+			break;
+		}
+	}
+	rcu_read_unlock();
+	return blocked;
+}
+
 static inline void bio_check_ro(struct bio *bio)
 {
 	if (op_is_write(bio_op(bio)) && bdev_read_only(bio->bi_bdev)) {
@@ -806,6 +848,11 @@ void submit_bio_noacct(struct bio *bio)
 
 	if (should_fail_bio(bio))
 		goto end_io;
+	if (unlikely(bio_writes_vermeer_protected_partition(bio))) {
+		pr_warn_ratelimited("VERMEER FSTAB: blocked protected partition write via %pg\n",
+				    bdev);
+		goto end_io;
+	}
 	bio_check_ro(bio);
 	if (!bio_flagged(bio, BIO_REMAPPED)) {
 		if (unlikely(bio_check_eod(bio)))
@@ -1295,12 +1342,6 @@ void blk_finish_plug(struct blk_plug *plug)
 {
 	if (plug == current->plug) {
 		__blk_flush_plug(plug, false);
-		/*
-		 * blk_plug_invalidate_ts() runs on context switch and expects a
-		 * plug whenever PF_BLOCK_TS is set, so clear the flag (done in
-		 * __blk_flush_plug()) before dropping the plug.
-		 */
-		barrier();
 		current->plug = NULL;
 	}
 }

@@ -15,7 +15,6 @@ use kernel::{
     security,
     seq_file::SeqFile,
     seq_print,
-    sync::atomic::{ordering::Relaxed, Atomic},
     sync::{Arc, CondVar, SpinLock},
     task::Task,
     types::ARef,
@@ -35,7 +34,10 @@ use crate::{
     BinderReturnWriter, DArc, DLArc, DTRWrap, DeliverCode, DeliverToRead,
 };
 
-use core::mem::size_of;
+use core::{
+    mem::size_of,
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 fn is_aligned(value: usize, to: usize) -> bool {
     value % to == 0
@@ -287,8 +289,8 @@ pub(crate) const LOOPER_VH_MASK: u32 = LOOPER_REGISTERED | LOOPER_ENTERED | LOOP
 impl InnerThread {
     fn new(pid: i32) -> Result<Self> {
         fn next_err_id() -> u32 {
-            static EE_ID: Atomic<u32> = Atomic::new(0);
-            EE_ID.fetch_add(1, Relaxed)
+            static EE_ID: AtomicU32 = AtomicU32::new(0);
+            EE_ID.fetch_add(1, Ordering::Relaxed)
         }
 
         Ok(Self {
@@ -337,13 +339,13 @@ impl InnerThread {
         }
     }
 
-    fn push_return_work(&mut self, reply: u32) -> PushWorkRes {
+    fn push_return_work(&mut self, reply: u32) {
         if let Ok(work) = ListArc::try_from_arc(self.return_work.clone()) {
             work.set_error_code(reply);
-            self.push_work(work)
+            // Not notifying: Reply to current thread.
+            let _ = self.push_work(work);
         } else {
             pr_warn_ratelimited!("Thread return work is already in use.\n");
-            PushWorkRes::Ok
         }
     }
 
@@ -499,12 +501,7 @@ impl Thread {
     }
 
     #[inline(never)]
-    pub(crate) fn debug_print(
-        self: &Arc<Self>,
-        m: &SeqFile,
-        print_all: bool,
-        hashed: bool,
-    ) -> Result {
+    pub(crate) fn debug_print(self: &Arc<Self>, m: &SeqFile, print_all: bool) -> Result<()> {
         let inner = self.inner.lock();
 
         if print_all || inner.current_transaction.is_some() || !inner.work_list.is_empty() {
@@ -532,7 +529,7 @@ impl Thread {
         }
 
         for work in &inner.work_list {
-            work.debug_print(m, "    ", "    pending transaction ", hashed)?;
+            work.debug_print(m, "    ", "    pending transaction ")?;
         }
         Ok(())
     }
@@ -718,12 +715,8 @@ impl Thread {
     pub(crate) fn push_work_if_looper(&self, work: DLArc<dyn DeliverToRead>) -> BinderResult {
         let mut inner = self.inner.lock();
         if inner.is_looper() && !inner.is_dead {
-            // Not notifying work_condvar: Reply to current thread.
-            let res = inner.push_work(work);
-            drop(inner);
-            if matches!(res, PushWorkRes::OkNotifyPoll) {
-                self.process.notify_poll(false);
-            }
+            // Not notifying: Reply to current thread.
+            let _ = inner.push_work(work);
             Ok(())
         } else {
             drop(inner);
@@ -736,11 +729,7 @@ impl Thread {
     }
 
     pub(crate) fn push_return_work(&self, reply: u32) {
-        // Not notifying work_condvar: Reply to current thread.
-        let res = self.inner.lock().push_return_work(reply);
-        if matches!(res, PushWorkRes::OkNotifyPoll) {
-            self.process.notify_poll(false);
-        }
+        self.inner.lock().push_return_work(reply);
     }
 
     pub(crate) fn pop_work_even_if_deferred(&self) -> Option<DLArc<dyn DeliverToRead>> {
@@ -1449,16 +1438,20 @@ impl Thread {
             self.transaction_inner(&mut info)
         };
 
-        // This runs when a transaction fails with an error returned to the caller.
+        // This runs when return work is passed to the caller. This is not
+        // always the same as the transaction failing, as reply errors are
+        // delivered to the remote process.
         if let Err(err) = ret {
             self.push_return_work(err.reply);
-            info.reply = err.reply;
-            info.error_line = Some(err.line);
-            if let Some(source) = err.source {
-                info.errno = Some(source);
+            if err.reply != BR_TRANSACTION_COMPLETE {
+                info.reply = err.reply;
+                info.error_line = Some(err.line);
+                if let Some(source) = err.source {
+                    info.errno = Some(source);
 
-                self.inner.lock().extended_error =
-                    ExtendedError::new(info.debug_id as u32, err.reply, source.to_errno());
+                    self.inner.lock().extended_error =
+                        ExtendedError::new(info.debug_id as u32, err.reply, source.to_errno());
+                }
             }
         }
 
@@ -1563,7 +1556,7 @@ impl Thread {
         info.to_pid = orig.from.process.task.pid();
 
         // We need to complete the transaction even if we cannot complete building the reply.
-        if let Err(err) = (|| -> BinderResult<_> {
+        let out = (|| -> BinderResult<_> {
             let completion = DTRWrap::arc_try_new(DeliverCode::new(
                 BR_TRANSACTION_COMPLETE,
                 self.process.task.pid(),
@@ -1571,23 +1564,23 @@ impl Thread {
             let process = orig.from.process.clone();
             let allow_fds = orig.flags & TF_ACCEPT_FDS != 0;
             let reply = Transaction::new_reply(self, process, info, allow_fds)?;
-            if info.flags & TF_DEFER_COMPLETE != 0 {
-                // The flag is set. Perform a deferred push so that `read` can wait for the
-                // next incoming transaction without a userspace roundtrip.
-                self.inner.lock().push_work_deferred(completion);
-            } else {
-                // Not notifying work_condvar: Reply to current thread.
-                let res = self.inner.lock().push_work(completion);
-                if matches!(res, PushWorkRes::OkNotifyPoll) {
-                    self.process.notify_poll(false);
+            {
+                let mut inner = self.inner.lock();
+                if info.flags & TF_DEFER_COMPLETE != 0 {
+                    // The flag is set. Perform a deferred push so that `read` can wait for the
+                    // next incoming transaction without a userspace roundtrip.
+                    inner.push_work_deferred(completion);
+                } else {
+                    let _ = inner.push_work(completion);
                 }
             }
             orig.from.deliver_reply(Ok(reply), &orig, None);
             Ok(())
-        })() {
+        })()
+        .map_err(|mut err| {
             // At this point we only return `BR_TRANSACTION_COMPLETE` to the caller, and we must let
             // the sender know that the transaction has completed (with an error in this case).
-            self.push_return_work(BR_TRANSACTION_COMPLETE);
+
             let param = err.source.as_ref().map_or(0, |e| e.to_errno());
             let ee = ExtendedError::new(info.debug_id as u32, err.reply, param);
             orig.from
@@ -1595,7 +1588,9 @@ impl Thread {
             info.reply = BR_FAILED_REPLY;
             info.errno = err.source;
             info.error_line = Some(err.line);
-        }
+            err.reply = BR_TRANSACTION_COMPLETE;
+            err
+        });
 
         // Restore the priority even on failure.
         if orig.from_parent.is_some() {
@@ -1604,7 +1599,7 @@ impl Thread {
             prio_state.next = orig.saved_priority();
         }
         self.restore_priority(&orig.saved_priority());
-        Ok(())
+        out
     }
 
     fn oneway_transaction_inner(self: &Arc<Self>, info: &mut TransactionInfo) -> BinderResult {
@@ -1621,15 +1616,10 @@ impl Thread {
         let list_completion =
             DTRWrap::arc_try_new(DeliverCode::new(code, self.process.task.pid()))?;
         let completion = list_completion.clone_arc();
-        // Not notifying work_condvar: Reply to current thread.
-        let res = self.inner.lock().push_work(list_completion);
+        // Not notifying: Reply to current thread.
+        let _ = self.inner.lock().push_work(list_completion);
         match transaction.submit(info) {
-            Ok(()) => {
-                if matches!(res, PushWorkRes::OkNotifyPoll) {
-                    self.process.notify_poll(false);
-                }
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(err) => {
                 completion.skip();
                 Err(err)
@@ -1876,7 +1866,7 @@ impl Thread {
         self.unwind_transaction_stack();
 
         // Cancel all pending work items.
-        while let Some(work) = self.pop_work_even_if_deferred() {
+        while let Ok(Some(work)) = self.get_work_local(false) {
             work.into_arc().cancel();
         }
     }
@@ -1884,7 +1874,7 @@ impl Thread {
 
 #[pin_data]
 struct ThreadError {
-    error_code: Atomic<u32>,
+    error_code: AtomicU32,
     pid: i32,
     #[pin]
     links_track: AtomicTracker,
@@ -1893,7 +1883,7 @@ struct ThreadError {
 impl ThreadError {
     fn try_new(pid: i32) -> Result<DArc<Self>> {
         DTRWrap::arc_pin_init(pin_init!(Self {
-            error_code: Atomic::new(BR_OK),
+            error_code: AtomicU32::new(BR_OK),
             pid,
             links_track <- AtomicTracker::new(),
         }))
@@ -1901,11 +1891,11 @@ impl ThreadError {
     }
 
     fn set_error_code(&self, code: u32) {
-        self.error_code.store(code, Relaxed);
+        self.error_code.store(code, Ordering::Relaxed);
     }
 
     fn is_unused(&self) -> bool {
-        self.error_code.load(Relaxed) == BR_OK
+        self.error_code.load(Ordering::Relaxed) == BR_OK
     }
 }
 
@@ -1915,14 +1905,14 @@ impl DeliverToRead for ThreadError {
         _thread: &Thread,
         writer: &mut BinderReturnWriter<'_>,
     ) -> Result<bool> {
-        let code = self.error_code.load(Relaxed);
-        self.error_code.store(BR_OK, Relaxed);
+        let code = self.error_code.load(Ordering::Relaxed);
+        self.error_code.store(BR_OK, Ordering::Relaxed);
         writer.write_code(code)?;
         Ok(true)
     }
 
     fn cancel(self: DArc<Self>) {
-        let code = self.error_code.load(Relaxed);
+        let code = self.error_code.load(Ordering::Relaxed);
         if code != BR_OK {
             binder_debug!(
                 pid = self.pid,
@@ -1936,12 +1926,12 @@ impl DeliverToRead for ThreadError {
         false
     }
 
-    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str, _hashed: bool) -> Result {
+    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str) -> Result<()> {
         seq_print!(
             m,
             "{}transaction error: {}\n",
             prefix,
-            self.error_code.load(Relaxed)
+            self.error_code.load(Ordering::Relaxed)
         );
         Ok(())
     }

@@ -5,6 +5,7 @@
 
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 #include <linux/delay.h>
+#include <linux/vermeer_diag.h>
 #include <linux/string_choices.h>
 #include "dpu_encoder_phys.h"
 #include "dpu_hw_interrupts.h"
@@ -106,6 +107,15 @@ static void dpu_encoder_phys_cmd_pp_tx_done_irq(void *arg)
 					  phys_enc->hw_pp->idx - PINGPONG_0,
 					  new_cnt, event);
 
+	{
+		static atomic_t vermeer_pp_cnt = ATOMIC_INIT(0);
+		int cnt = atomic_inc_return(&vermeer_pp_cnt);
+
+		if (cnt == 1 || cnt == 5 || cnt == 30 || cnt == 120 || cnt == 600) {
+			vermeer_ice_note("dpu_pp(%d); ", cnt);
+			pr_err("K70DISP: dpu_pp cnt=%d\n", cnt);
+		}
+	}
 	/* Signal any waiting atomic commit thread */
 	wake_up_all(&phys_enc->pending_kickoff_wq);
 	DPU_ATRACE_END("pp_done_irq");
@@ -142,7 +152,11 @@ static void dpu_encoder_phys_cmd_ctl_start_irq(void *arg)
 static void dpu_encoder_phys_cmd_underrun_irq(void *arg)
 {
 	struct dpu_encoder_phys *phys_enc = arg;
+	static atomic_t ur_cnt = ATOMIC_INIT(0);
+	int c = atomic_inc_return(&ur_cnt);
 
+	if (c <= 5 || c == 50)
+		pr_err("K70DISP: dpu_underrun cnt=%d\n", c);
 	dpu_encoder_underrun_callback(phys_enc->parent, phys_enc);
 }
 
@@ -193,6 +207,10 @@ static int _dpu_encoder_phys_cmd_handle_ppdone_timeout(
 
 	/* to avoid flooding, only log first time, and "dead" time */
 	if (do_log) {
+		vermeer_ice_note("dpu_to(%d); ", cmd_enc->pp_timeout_report_cnt);
+		pr_err("K70DISP: pp kickoff timeout cnt=%d koff=%d\n",
+		       cmd_enc->pp_timeout_report_cnt,
+		       atomic_read(&phys_enc->pending_kickoff_cnt));
 		DRM_ERROR("id:%d pp:%d kickoff timeout %d cnt %d koff_cnt %d\n",
 			  DRMID(drm_enc),
 			  phys_enc->hw_pp->idx - PINGPONG_0,

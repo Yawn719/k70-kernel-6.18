@@ -9,11 +9,17 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/moduleparam.h>
 #include <linux/of.h>
 
 #include "camss.h"
 #include "camss-csid.h"
 #include "camss-csid-gen3.h"
+
+static unsigned int csid_rx_cfg1_extra = BIT(6);
+module_param(csid_rx_cfg1_extra, uint, 0644);
+
+extern int vermeer_cphy_variant;
 
 #define CSID_IO_PATH_CFG0(csid)		(0x4 * (csid))
 #define		OUTPUT_IFE_EN			0x100
@@ -66,6 +72,7 @@
 #define		CSI2_RX_CFG0_VC_MODE		3
 #define		CSI2_RX_CFG0_DL0_INPUT_SEL	4
 #define		CSI2_RX_CFG0_PHY_NUM_SEL	20
+#define		CSI2_RX_CFG0_PHY_TYPE_SEL	24
 
 #define CSID_CSI2_RX_CFG1		0x204
 #define		CSI2_RX_CFG1_ECC_CORRECTION_EN	BIT(0)
@@ -113,14 +120,39 @@ static void __csid_configure_rx(struct csid_device *csid,
 	val = (phy->lane_cnt - 1) << CSI2_RX_CFG0_NUM_ACTIVE_LANES;
 	val |= phy->lane_assign << CSI2_RX_CFG0_DL0_INPUT_SEL;
 	val |= (phy->csiphy_id + CSI2_RX_CFG0_PHY_SEL_BASE_IDX) << CSI2_RX_CFG0_PHY_NUM_SEL;
+	if (phy->bus_type == V4L2_MBUS_CSI2_CPHY)
+		val |= BIT(CSI2_RX_CFG0_PHY_TYPE_SEL);
 
 	writel(val, csid->base + CSID_CSI2_RX_CFG0);
 
-	val = CSI2_RX_CFG1_ECC_CORRECTION_EN;
+	val = CSI2_RX_CFG1_ECC_CORRECTION_EN | csid_rx_cfg1_extra;
 	if (vc > 3)
 		val |= CSI2_RX_CFG1_VC_MODE;
+	if (phy->bus_type == V4L2_MBUS_CSI2_CPHY) {
+		int var = vermeer_cphy_variant;
+
+		if (var == 1)
+			val |= BIT(8); /* EPD */
+		else if (var == 2)
+			val |= BIT(1); /* DE_SCRAMBLE */
+		else if (var == 3)
+			val |= BIT(8) | BIT(10) | BIT(11);
+		else if (var == 9)
+			val |= BIT(1) | BIT(8);
+	}
 
 	writel(val, csid->base + CSID_CSI2_RX_CFG1);
+
+	if (phy->bus_type == V4L2_MBUS_CSI2_CPHY) {
+		/* Enable packet header capture for VC=0 DT=0x2B (LONG/SHORT/CPHY) */
+		writel(0x02B002B7, csid->base + 0x208);
+		pr_emerg("K70CAM: csid%u CPHY var=%d rx_cfg0=0x%08x rx_cfg1=0x%08x rdi0_cfg0=0x%08x rdi0_cfg1=0x%08x\n",
+			 csid->id, vermeer_cphy_variant,
+			 readl(csid->base + CSID_CSI2_RX_CFG0),
+			 readl(csid->base + CSID_CSI2_RX_CFG1),
+			 readl(csid->base + CSID_RDI_CFG0(0)),
+			 readl(csid->base + CSID_RDI_CFG1(0)));
+	}
 }
 
 static void __csid_ctrl_rdi(struct csid_device *csid, int enable, u8 rdi)
@@ -175,7 +207,10 @@ static void __csid_configure_rdi_stream(struct csid_device *csid, u8 enable, u8 
 	val = RDI_CFG0_TIMESTAMP_EN;
 	val |= RDI_CFG0_TIMESTAMP_STB_SEL;
 	/* note: for non-RDI path, this should be format->decode_format */
-	val |= DECODE_FORMAT_PAYLOAD_ONLY << RDI_CFG0_DECODE_FORMAT;
+	if (csid->phy.bus_type == V4L2_MBUS_CSI2_CPHY && vermeer_cphy_variant == 7)
+		val |= format->decode_format << RDI_CFG0_DECODE_FORMAT;
+	else
+		val |= DECODE_FORMAT_PAYLOAD_ONLY << RDI_CFG0_DECODE_FORMAT;
 	val |= vc << RDI_CFG0_VC;
 	val |= format->data_type << RDI_CFG0_DT;
 	val |= dt_id << RDI_CFG0_DT_ID;
@@ -184,12 +219,18 @@ static void __csid_configure_rdi_stream(struct csid_device *csid, u8 enable, u8 
 
 	val = RDI_CFG1_PACKING_FORMAT_MIPI;
 	val |= RDI_CFG1_PIX_STORE;
-	val |= RDI_CFG1_DROP_H_EN;
-	val |= RDI_CFG1_DROP_V_EN;
-	val |= RDI_CFG1_CROP_H_EN;
-	val |= RDI_CFG1_CROP_V_EN;
+	if (!csid_is_lite(csid) && !IS_CSID_690(csid))
+		val |= BIT(3); /* FORMAT_MEASURE_EN */
 
 	writel(val, csid->base + CSID_RDI_CFG1(vc));
+
+	if (!csid_is_lite(csid) && !IS_CSID_690(csid)) {
+		/* Stock Titan 780 cam_ife_csid_ver2_start: RDI_CFG2 = 0x09 */
+		writel(0x09, csid->base + 0x514 + 0x100 * vc);
+		/* Enable format measurement for diagnostics (0x580 |= 0x0C) */
+		writel(readl(csid->base + 0x580 + 0x100 * vc) | 0x0C,
+		       csid->base + 0x580 + 0x100 * vc);
+	}
 
 	val = 0;
 	writel(val, csid->base + CSID_RDI_IRQ_SUBSAMPLE_PERIOD(vc));

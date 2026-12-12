@@ -1173,6 +1173,12 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 		       base + REG_DSI_7nm_PHY_CMN_TIMING_CTRL_12);
 		writel(timing->shared_timings.clk_post,
 		       base + REG_DSI_7nm_PHY_CMN_TIMING_CTRL_13);
+		pr_err("K70DISP: phy%d bitclk=%lu esc=%lu timings=[00 %02x %02x %02x %02x %02x %02x %02x %02x 02 04 00 %02x %02x]\n",
+		       phy->id, clk_req->bitclk_rate, clk_req->escclk_rate,
+		       timing->clk_zero, timing->clk_prepare, timing->clk_trail,
+		       timing->hs_exit, timing->hs_zero, timing->hs_prepare,
+		       timing->hs_trail, timing->hs_rqst,
+		       timing->shared_timings.clk_pre, timing->shared_timings.clk_post);
 	}
 
 	/* DSI lane settings */

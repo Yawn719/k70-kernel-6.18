@@ -3340,7 +3340,7 @@ static void binder_transaction(struct binder_proc *proc,
 	t->start_time = t_start_time;
 	t->from_pid = proc->pid;
 	t->from_tid = thread->pid;
-	t->sender_euid = current_euid();
+	t->sender_euid = task_euid(proc->tsk);
 	t->code = tr->code;
 	t->flags = tr->flags;
 	t->work.type = BINDER_WORK_TRANSACTION;
@@ -5018,7 +5018,6 @@ retry:
 			wait_event_interruptible(binder_user_error_wait,
 						 binder_stop_on_user_error < 2);
 		}
-		trace_android_vh_binder_before_restore_priority(NULL);
 		binder_restore_priority(thread, &proc->default_priority);
 	}
 

@@ -10,6 +10,7 @@
 #include <linux/ctype.h>
 #include <linux/vmalloc.h>
 #include <linux/raid/detect.h>
+#include <linux/vermeer_diag.h>
 #include "check.h"
 
 static int (*const check_part[])(struct parsed_partitions *) = {
@@ -380,6 +381,12 @@ static struct block_device *add_partition(struct gendisk *disk, int partno,
 
 	if (flags & ADDPART_FLAG_READONLY)
 		bdev_set_flag(bdev, BD_READ_ONLY);
+	if (info && !strcmp(info->volname, "userdata")) {
+		bdev_set_flag(bdev, BD_VERMEER_USERDATA);
+		vermeer_ice_note("userdata_part(%s); ", dev_name(pdev));
+		pr_info("VERMEER FSTAB: %s userdata protected until fstab is verified\n",
+			dev_name(pdev));
+	}
 
 	/* everything is up and running, commence */
 	err = xa_insert(&disk->part_tbl, partno, bdev, GFP_KERNEL);

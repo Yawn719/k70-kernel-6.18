@@ -8,9 +8,12 @@
 // Author: Weidong Wang <wangweidong.a@awinic.com>
 //
 
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/firmware.h>
+#include <linux/of.h>
 #include <linux/regmap.h>
+#include <linux/vermeer_diag.h>
 #include <sound/soc.h>
 #include "aw88261.h"
 #include "aw88395/aw88395_data_type.h"
@@ -88,12 +91,14 @@ static void aw88261_dev_fade_out(struct aw_device *aw_dev)
 
 static void aw88261_dev_i2s_tx_enable(struct aw_device *aw_dev, bool flag)
 {
-	if (flag)
-		regmap_update_bits(aw_dev->regmap, AW88261_I2SCFG1_REG,
-			~AW88261_I2STXEN_MASK, AW88261_I2STXEN_ENABLE_VALUE);
-	else
-		regmap_update_bits(aw_dev->regmap, AW88261_I2SCFG1_REG,
-			~AW88261_I2STXEN_MASK, AW88261_I2STXEN_DISABLE_VALUE);
+	/*
+	 * PID 0x2113 (AW88261) I2STXEN is bit 6 of I2SCTRL3 (0x08), not
+	 * I2SCFG1 (0x13). Keep I2S TX disabled in standard dual-PA I2S mode
+	 * to avoid DOUT bus contention when IV-sense capture is unused.
+	 */
+	(void)flag;
+	regmap_update_bits(aw_dev->regmap, AW88261_I2SCTRL3_REG,
+			   ~AW88261_I2STXEN_MASK, AW88261_I2STXEN_DISABLE_VALUE);
 }
 
 static void aw88261_dev_pwd(struct aw_device *aw_dev, bool pwd)
@@ -442,10 +447,21 @@ static int aw88261_dev_reg_update(struct aw88261 *aw88261,
 				aw88261->efuse_check = AW88261_EF_AND_CHECK;
 		}
 
-		/* i2stxen */
+		/*
+		 * Adapt stock TDM4S 32-bit ACF profile registers to standard
+		 * Philips I2S 16-bit 32*Fs 48 kHz driven by AudioReach
+		 * SECONDARY_MI2S_RX while preserving per-PA CFSEL and CHSEL.
+		 */
+		if (reg_addr == AW88261_I2SCTRL1_REG)
+			reg_val = (reg_val & 0xfc00) | 0x0008;
+
+		if (reg_addr == AW88261_I2SCTRL2_REG)
+			reg_val = 0x0010;
+
+		/* i2stxen and standard 50% duty LRCK (FSYNC_TYPE=0) */
 		if (reg_addr == AW88261_I2SCTRL3_REG) {
-			/* close tx */
-			reg_val &= AW88261_I2STXEN_MASK;
+			/* close tx and clear TDM 1-BCK FSYNC_TYPE (bit 7) */
+			reg_val &= AW88261_I2STXEN_MASK & ~BIT(7);
 			reg_val |= AW88261_I2STXEN_DISABLE_VALUE;
 		}
 
@@ -546,6 +562,8 @@ static int aw88261_dev_fw_update(struct aw88261 *aw88261)
 static int aw88261_dev_start(struct aw88261 *aw88261)
 {
 	struct aw_device *aw_dev = aw88261->aw_pa;
+	static int k70_ok_cnt, k70_err_cnt;
+	unsigned int st = 0, sc = 0, sc2 = 0, i1 = 0, i2 = 0, i3 = 0;
 	int ret;
 
 	if (aw_dev->status == AW88261_DEV_PW_ON) {
@@ -560,6 +578,16 @@ static int aw88261_dev_start(struct aw88261 *aw88261)
 	ret = aw88261_dev_check_syspll(aw_dev);
 	if (ret) {
 		dev_err(aw_dev->dev, "pll check failed cannot start");
+		if (k70_err_cnt < 12) {
+			k70_err_cnt++;
+			regmap_read(aw_dev->regmap, AW88261_SYSST_REG, &st);
+			regmap_read(aw_dev->regmap, AW88261_SYSCTRL_REG, &sc);
+			regmap_read(aw_dev->regmap, AW88261_I2SCTRL1_REG, &i1);
+			regmap_read(aw_dev->regmap, AW88261_I2SCTRL2_REG, &i2);
+			regmap_read(aw_dev->regmap, AW88261_I2SCTRL3_REG, &i3);
+			pr_emerg("K70AUD: aw88261 %s PLL_FAIL ret=%d SYSST=0x%04x SYSCTRL=0x%04x I2S=0x%04x/0x%04x/0x%04x\n",
+				 dev_name(aw_dev->dev), ret, st, sc, i1, i2, i3);
+		}
 		goto pll_check_fail;
 	}
 
@@ -571,6 +599,16 @@ static int aw88261_dev_start(struct aw88261 *aw88261)
 	ret = aw88261_dev_check_sysst(aw_dev);
 	if (ret) {
 		dev_err(aw_dev->dev, "sysst check failed");
+		if (k70_err_cnt < 12) {
+			k70_err_cnt++;
+			regmap_read(aw_dev->regmap, AW88261_SYSST_REG, &st);
+			regmap_read(aw_dev->regmap, AW88261_SYSCTRL_REG, &sc);
+			regmap_read(aw_dev->regmap, AW88261_I2SCTRL1_REG, &i1);
+			regmap_read(aw_dev->regmap, AW88261_I2SCTRL2_REG, &i2);
+			regmap_read(aw_dev->regmap, AW88261_I2SCTRL3_REG, &i3);
+			pr_emerg("K70AUD: aw88261 %s SYSST_FAIL ret=%d SYSST=0x%04x SYSCTRL=0x%04x I2S=0x%04x/0x%04x/0x%04x\n",
+				 dev_name(aw_dev->dev), ret, st, sc, i1, i2, i3);
+		}
 		goto sysst_check_fail;
 	}
 
@@ -592,6 +630,21 @@ static int aw88261_dev_start(struct aw88261 *aw88261)
 	/* clear inturrupt */
 	aw88261_dev_clear_int_status(aw_dev);
 	aw_dev->status = AW88261_DEV_PW_ON;
+
+	if (k70_ok_cnt < 8) {
+		k70_ok_cnt++;
+		regmap_read(aw_dev->regmap, AW88261_SYSST_REG, &st);
+		regmap_read(aw_dev->regmap, AW88261_SYSCTRL_REG, &sc);
+		regmap_read(aw_dev->regmap, AW88261_SYSCTRL2_REG, &sc2);
+		regmap_read(aw_dev->regmap, AW88261_I2SCTRL1_REG, &i1);
+		regmap_read(aw_dev->regmap, AW88261_I2SCTRL2_REG, &i2);
+		regmap_read(aw_dev->regmap, AW88261_I2SCTRL3_REG, &i3);
+		pr_emerg("K70AUD: aw88261 %s START_OK prof=%d vol=%u+%u spksw=%u SYSST=0x%04x SC=0x%04x/0x%04x I2S=0x%04x/0x%04x/0x%04x\n",
+			 dev_name(aw_dev->dev), aw_dev->prof_cur,
+			 aw_dev->volume_desc.ctl_volume,
+			 aw_dev->volume_desc.init_volume,
+			 aw88261->spksw_state, st, sc, sc2, i1, i2, i3);
+	}
 
 	return 0;
 
@@ -956,6 +1009,42 @@ static int aw88261_set_fade_step(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+static int aw88261_spksw_get(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(codec);
+
+	if (aw88261->spksw_gpio) {
+		int val = gpiod_get_value_cansleep(aw88261->spksw_gpio);
+		if (val >= 0)
+			aw88261->spksw_state = !!val;
+	}
+	ucontrol->value.integer.value[0] = aw88261->spksw_state;
+	return 0;
+}
+
+static int aw88261_spksw_set(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *codec = snd_soc_kcontrol_component(kcontrol);
+	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(codec);
+	unsigned int val = !!ucontrol->value.integer.value[0];
+
+	if (aw88261->spksw_gpio)
+		gpiod_set_value_cansleep(aw88261->spksw_gpio, val);
+	if (aw88261->spksw_state != val) {
+		aw88261->spksw_state = val;
+		return 1;
+	}
+	return 0;
+}
+
+static const struct snd_kcontrol_new aw88261_spksw_controls[] = {
+	SOC_SINGLE_EXT("Spk Switch", SND_SOC_NOPM, 0, 1, 0,
+		aw88261_spksw_get, aw88261_spksw_set),
+};
+
 static const struct snd_kcontrol_new aw88261_controls[] = {
 	SOC_SINGLE_EXT("PCM Playback Volume", AW88261_SYSCTRL2_REG,
 		6, AW88261_MUTE_VOL, 0, aw88261_volume_get,
@@ -1127,6 +1216,11 @@ static int aw88261_request_firmware_file(struct aw88261 *aw88261)
 		dev_err(aw88261->aw_pa->dev, "dev init failed");
 	mutex_unlock(&aw88261->lock);
 
+	pr_emerg("K70AUD: aw88261 %s ch=%u fw_status=%u prof_cnt=%d init_vol=%u ret=%d\n",
+		 dev_name(aw88261->aw_pa->dev), aw88261->aw_pa->channel,
+		 aw88261->aw_pa->fw_status, aw88261->aw_pa->prof_info.count,
+		 aw88261->aw_pa->volume_desc.init_volume, ret);
+
 	return ret;
 }
 
@@ -1135,6 +1229,9 @@ static int aw88261_codec_probe(struct snd_soc_component *component)
 	struct snd_soc_dapm_context *dapm = snd_soc_component_get_dapm(component);
 	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(component);
 	int ret;
+
+	if (!READ_ONCE(vermeer_fw_ready))
+		return -EPROBE_DEFER;
 
 	INIT_DELAYED_WORK(&aw88261->start_work, aw88261_startup_work);
 
@@ -1157,6 +1254,13 @@ static int aw88261_codec_probe(struct snd_soc_component *component)
 
 	ret = snd_soc_add_component_controls(component, aw88261_controls,
 							ARRAY_SIZE(aw88261_controls));
+	if (ret)
+		return ret;
+
+	if (aw88261->spksw_gpio) {
+		ret = snd_soc_add_component_controls(component, aw88261_spksw_controls,
+							ARRAY_SIZE(aw88261_spksw_controls));
+	}
 
 	return ret;
 }
@@ -1244,6 +1348,22 @@ static int aw88261_i2c_probe(struct i2c_client *i2c)
 
 	i2c_set_clientdata(i2c, aw88261);
 
+	aw88261->reset_gpio = devm_gpiod_get_optional(&i2c->dev, "reset", GPIOD_OUT_LOW);
+	if (IS_ERR(aw88261->reset_gpio))
+		return dev_err_probe(&i2c->dev, PTR_ERR(aw88261->reset_gpio),
+				     "failed to get reset gpio\n");
+	if (aw88261->reset_gpio) {
+		gpiod_set_value_cansleep(aw88261->reset_gpio, 0);
+		usleep_range(1000, 1500);
+		gpiod_set_value_cansleep(aw88261->reset_gpio, 1);
+		usleep_range(2000, 2500);
+	}
+
+	aw88261->spksw_gpio = devm_gpiod_get_optional(&i2c->dev, "spksw", GPIOD_OUT_LOW);
+	if (IS_ERR(aw88261->spksw_gpio))
+		return dev_err_probe(&i2c->dev, PTR_ERR(aw88261->spksw_gpio),
+				     "failed to get spksw gpio\n");
+
 	aw88261->regmap = devm_regmap_init_i2c(i2c, &aw88261_remap_config);
 	if (IS_ERR(aw88261->regmap)) {
 		ret = PTR_ERR(aw88261->regmap);
@@ -1264,6 +1384,12 @@ static int aw88261_i2c_probe(struct i2c_client *i2c)
 	return ret;
 }
 
+static const struct of_device_id aw88261_of_match[] = {
+	{ .compatible = "awinic,aw88261" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, aw88261_of_match);
+
 static const struct i2c_device_id aw88261_i2c_id[] = {
 	{ AW88261_I2C_NAME },
 	{ }
@@ -1273,6 +1399,7 @@ MODULE_DEVICE_TABLE(i2c, aw88261_i2c_id);
 static struct i2c_driver aw88261_i2c_driver = {
 	.driver = {
 		.name = AW88261_I2C_NAME,
+		.of_match_table = aw88261_of_match,
 	},
 	.probe = aw88261_i2c_probe,
 	.id_table = aw88261_i2c_id,

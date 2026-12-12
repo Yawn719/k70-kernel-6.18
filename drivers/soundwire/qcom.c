@@ -1209,13 +1209,21 @@ static int qcom_swrm_stream_alloc_ports(struct qcom_swrm_ctrl *ctrl,
 				set_bit(pn, port_mask);
 				pconfig[nports].num = pn;
 				pconfig[nports].ch_mask = p_rt->ch_mask;
+				if (direction == SNDRV_PCM_STREAM_CAPTURE)
+					pr_emerg("K70AUD: swrm_alloc slv_p=%u -> m_p=%d ch_mask=0x%x si=%u off1=%u lane=%u\n",
+						 p_rt->num, pn, p_rt->ch_mask,
+						 ctrl->pconfig[pn].si,
+						 ctrl->pconfig[pn].off1,
+						 ctrl->pconfig[pn].lane_control);
 				nports++;
 			}
 		}
 	}
 
-	sdw_stream_add_master(&ctrl->bus, &sconfig, pconfig,
-			      nports, stream);
+	ret = sdw_stream_add_master(&ctrl->bus, &sconfig, pconfig,
+				    nports, stream);
+	if (direction == SNDRV_PCM_STREAM_CAPTURE)
+		pr_emerg("K70AUD: swrm_add_master nports=%d rc=%d\n", nports, ret);
 out:
 	mutex_unlock(&ctrl->port_lock);
 

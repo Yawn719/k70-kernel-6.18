@@ -4,6 +4,11 @@
  */
 
 #include <linux/acpi.h>
+#include <linux/spinlock.h>
+#include <linux/mutex.h>
+#include <linux/mm.h>
+#include <linux/list.h>
+#include <linux/gfp.h>
 #include <linux/adreno-smmu-priv.h>
 #include <linux/delay.h>
 #include <linux/of_device.h>
@@ -389,6 +394,165 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 	{ }
 };
 
+
+#define K70_VMID_HLOS		0x3
+#define K70_SEC_PT_MAX_DOMAINS	8
+#define K70_SEC_PT_POOL_PAGES	64
+
+struct k70_sec_pt_pool {
+	struct arm_smmu_domain *domain;
+	u32 vmid;
+	spinlock_t lock;
+	struct list_head free_pages;
+	unsigned int total_pages;
+};
+
+static struct k70_sec_pt_pool k70_sec_pt_pools[K70_SEC_PT_MAX_DOMAINS];
+static DEFINE_MUTEX(k70_sec_pt_table_lock);
+
+static struct k70_sec_pt_pool *k70_sec_pt_find(struct arm_smmu_domain *dom)
+{
+	int i;
+
+	for (i = 0; i < K70_SEC_PT_MAX_DOMAINS; i++) {
+		if (READ_ONCE(k70_sec_pt_pools[i].domain) == dom)
+			return &k70_sec_pt_pools[i];
+	}
+	return NULL;
+}
+
+static struct page *k70_sec_pt_alloc_one(u32 vmid, gfp_t gfp)
+{
+	const struct qcom_scm_vmperm perms[2] = {
+		{ .vmid = K70_VMID_HLOS, .perm = QCOM_SCM_PERM_RW },
+		{ .vmid = vmid,          .perm = QCOM_SCM_PERM_READ },
+	};
+	u64 src = BIT_ULL(K70_VMID_HLOS);
+	struct page *p;
+	int ret;
+
+	p = alloc_page(gfp | __GFP_ZERO);
+	if (!p)
+		return NULL;
+
+	ret = qcom_scm_assign_mem(page_to_phys(p), PAGE_SIZE, &src, perms, 2);
+	if (ret) {
+		pr_err("K70SMMU-VMID: qcom_scm_assign_mem(vmid=%#x, pa=%pa) failed: %d\n",
+		       vmid, &(phys_addr_t){ page_to_phys(p) }, ret);
+		__free_page(p);
+		return NULL;
+	}
+	return p;
+}
+
+static void *k70_sec_pt_alloc(void *cookie, size_t size, gfp_t gfp)
+{
+	struct arm_smmu_domain *dom = cookie;
+	struct k70_sec_pt_pool *pool = k70_sec_pt_find(dom);
+	struct page *p = NULL;
+	unsigned long flags;
+
+	if (!pool || size > PAGE_SIZE) {
+		pr_err("K70SMMU-VMID: bad alloc pool=%p size=%zu\n", pool, size);
+		return NULL;
+	}
+
+	spin_lock_irqsave(&pool->lock, flags);
+	if (!list_empty(&pool->free_pages)) {
+		p = list_first_entry(&pool->free_pages, struct page, lru);
+		list_del_init(&p->lru);
+	}
+	spin_unlock_irqrestore(&pool->lock, flags);
+
+	if (!p && gfpflags_allow_blocking(gfp)) {
+		p = k70_sec_pt_alloc_one(pool->vmid, gfp);
+		if (p)
+			pool->total_pages++;
+	}
+
+	if (!p) {
+		pr_err_ratelimited("K70SMMU-VMID: pool empty for vmid=%#x gfp=%#x\n",
+				   pool->vmid, gfp);
+		return NULL;
+	}
+
+	memset(page_address(p), 0, PAGE_SIZE);
+	return page_address(p);
+}
+
+static void k70_sec_pt_free(void *cookie, void *pages, size_t size)
+{
+	struct arm_smmu_domain *dom = cookie;
+	struct k70_sec_pt_pool *pool = k70_sec_pt_find(dom);
+	struct page *p;
+	unsigned long flags;
+
+	if (!pool || !pages)
+		return;
+
+	p = virt_to_page(pages);
+	spin_lock_irqsave(&pool->lock, flags);
+	list_add(&p->lru, &pool->free_pages);
+	spin_unlock_irqrestore(&pool->lock, flags);
+}
+
+static void k70_sec_pt_setup(struct arm_smmu_domain *smmu_domain,
+			     struct io_pgtable_cfg *pgtbl_cfg,
+			     struct device *dev, int cbndx)
+{
+	u32 sec_vmid = 0;
+	struct k70_sec_pt_pool *pool = NULL;
+	unsigned int i;
+
+	if (!dev->of_node ||
+	    of_property_read_u32(dev->of_node, "qcom,iommu-vmid", &sec_vmid) ||
+	    !sec_vmid || !qcom_scm_is_available())
+		return;
+
+	mutex_lock(&k70_sec_pt_table_lock);
+	pool = k70_sec_pt_find(smmu_domain);
+	if (!pool) {
+		for (i = 0; i < K70_SEC_PT_MAX_DOMAINS; i++) {
+			if (!k70_sec_pt_pools[i].domain) {
+				pool = &k70_sec_pt_pools[i];
+				spin_lock_init(&pool->lock);
+				INIT_LIST_HEAD(&pool->free_pages);
+				pool->vmid = sec_vmid;
+				pool->total_pages = 0;
+				WRITE_ONCE(pool->domain, smmu_domain);
+				break;
+			}
+		}
+	}
+	mutex_unlock(&k70_sec_pt_table_lock);
+
+	if (!pool) {
+		pr_err("K70SMMU-VMID: no pool slot for %s vmid=%#x\n",
+		       dev_name(dev), sec_vmid);
+		return;
+	}
+
+	for (i = 0; i < K70_SEC_PT_POOL_PAGES; i++) {
+		struct page *p = k70_sec_pt_alloc_one(sec_vmid, GFP_KERNEL);
+		unsigned long flags;
+
+		if (!p)
+			break;
+		spin_lock_irqsave(&pool->lock, flags);
+		list_add_tail(&p->lru, &pool->free_pages);
+		pool->total_pages++;
+		spin_unlock_irqrestore(&pool->lock, flags);
+	}
+
+	if (pool->total_pages) {
+		pgtbl_cfg->alloc = k70_sec_pt_alloc;
+		pgtbl_cfg->free = k70_sec_pt_free;
+	}
+	dev_info(dev, "K70SMMU-VMID cb=%d vmid=%#x prealloc=%u/%u pages\n",
+		 cbndx, sec_vmid,
+		 pool->total_pages, K70_SEC_PT_POOL_PAGES);
+}
+
 static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
 {
@@ -396,13 +560,27 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
 	const struct of_device_id *client_match;
 	int cbndx = smmu_domain->cfg.cbndx;
+	u32 actlr, previous;
 
 	smmu_domain->cfg.flush_walk_prefer_tlbiasid = true;
 
 	client_match = qsmmu->data->client_match;
 
-	if (client_match)
+	if (of_machine_is_compatible("xiaomi,vermeer") &&
+	    of_device_is_compatible(smmu->dev->of_node, "qcom,sm8550-smmu-500") &&
+	    (of_device_is_compatible(dev->of_node, "qcom,msm-cam-smmu-cb") ||
+	     of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank")) &&
+	    !of_property_read_u32(dev->of_node, "xiaomi,smmu-actlr", &actlr)) {
+		previous = arm_smmu_cb_read(smmu, cbndx, ARM_SMMU_CB_ACTLR);
+		arm_smmu_cb_write(smmu, cbndx, ARM_SMMU_CB_ACTLR, actlr);
+		dev_info(dev, "camera SMMU CB%d ACTLR 0x%x -> 0x%x (stock 0x%x)\n",
+			 cbndx, previous, arm_smmu_cb_read(smmu, cbndx, ARM_SMMU_CB_ACTLR),
+			 actlr);
+	} else if (client_match) {
 		qcom_smmu_set_actlr_dev(dev, smmu, cbndx, client_match);
+	}
+
+	k70_sec_pt_setup(smmu_domain, pgtbl_cfg, dev, cbndx);
 
 	return 0;
 }

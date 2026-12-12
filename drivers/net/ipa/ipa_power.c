@@ -12,6 +12,7 @@
 
 #include "linux/soc/qcom/qcom_aoss.h"
 
+#include "gsi_trans.h"
 #include "ipa.h"
 #include "ipa_data.h"
 #include "ipa_endpoint.h"
@@ -127,6 +128,12 @@ static int ipa_runtime_suspend(struct device *dev)
 
 	/* Endpoints aren't usable until setup is complete */
 	if (ipa->setup_complete) {
+		struct ipa_endpoint *command = ipa->name_map[IPA_ENDPOINT_AP_COMMAND_TX];
+
+		/* A timed-out command can still have DMA in flight. */
+		if (!gsi_channel_trans_idle(&ipa->gsi, command->channel_id))
+			return -EBUSY;
+
 		ipa_endpoint_suspend(ipa);
 		gsi_suspend(&ipa->gsi);
 	}

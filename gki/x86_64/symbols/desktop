@@ -215,7 +215,6 @@
   build_skb
   bus_find_device
   bus_for_each_dev
-  bus_get_dev_root
   bus_register
   bus_register_notifier
   bus_unregister
@@ -335,7 +334,6 @@
   cppc_get_perf_caps
   cpu_bit_bitmap
   cpu_core_map
-  cpu_die_map
   cpufreq_cpu_get
   cpufreq_cpu_get_raw
   cpufreq_cpu_put
@@ -361,7 +359,6 @@
   cpu_sibling_map
   cpus_read_lock
   cpus_read_unlock
-  cpu_subsys
   crc16
   crc32_be
   crc32_le
@@ -452,7 +449,6 @@
   __dev_fwnode_const
   __dev_get_by_index
   dev_get_by_index
-  dev_get_by_name
   dev_get_regmap
   dev_get_stats
   dev_get_tstats64
@@ -521,8 +517,6 @@
   devm_gpiod_get
   devm_gpiod_get_index
   devm_gpiod_get_optional
-  devm_hwmon_device_register_with_groups
-  devm_hwmon_device_register_with_info
   devm_i2c_new_dummy_device
   devm_iio_device_alloc
   __devm_iio_device_register
@@ -599,7 +593,6 @@
   devres_destroy
   devres_find
   devres_free
-  dev_set_mtu
   dev_set_name
   dev_set_threaded
   dev_trans_start
@@ -1954,14 +1947,11 @@
   neigh_destroy
   __netdev_alloc_frag_align
   __netdev_alloc_skb
-  netdev_core_stats_inc
   netdev_err
   netdev_info
   netdev_printk
   netdev_reset_tc
   netdev_rss_key_fill
-  netdev_rx_handler_register
-  netdev_rx_handler_unregister
   netdev_set_default_ethtool_ops
   netdev_set_num_tc
   netdev_set_tc_queue
@@ -2031,7 +2021,6 @@
   nvmem_cell_read
   nvmem_register
   nvmem_unregister
-  object_is_on_stack
   of_alias_get_id
   of_clk_add_hw_provider
   of_clk_del_provider
@@ -2042,7 +2031,6 @@
   of_device_is_compatible
   of_dma_controller_free
   of_dma_controller_register
-  of_find_node_opts_by_path
   of_find_property
   of_fwnode_ops
   of_get_child_by_name
@@ -2634,7 +2622,6 @@
   security_sock_graft
   seq_buf_printf
   seq_escape_mem
-  seq_hex_dump
   seq_lseek
   seq_open
   __seq_open_private
@@ -2667,10 +2654,7 @@
   setattr_prepare
   set_capacity
   set_default_d_op
-  set_disk_ro
   set_freezable
-  set_memory_decrypted
-  set_memory_encrypted
   set_memory_uc
   set_memory_wb
   set_nlink
@@ -3369,7 +3353,6 @@
   ucsi_register
   ucsi_resume
   ucsi_set_drvdata
-  ucsi_suspend
   ucsi_sync_control_common
   ucsi_unregister
   __udelay
@@ -3727,7 +3710,6 @@
   woken_wake_function
   writeback_iter
   wrmsr_on_cpu
-  wrmsrq_on_cpu
   wrmsr_safe_on_cpu
   wrmsr_safe_regs_on_cpu
   wwan_create_port
@@ -3804,7 +3786,6 @@
   xt_register_match
   xt_register_template
   xt_unregister_match
-  xt_unregister_table_pre_exit
   xt_unregister_template
   yield
   zlib_inflate

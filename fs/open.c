@@ -33,6 +33,10 @@
 #include <linux/compat.h>
 #include <linux/mnt_idmapping.h>
 #include <linux/filelock.h>
+#include <linux/atomic.h>
+#include <linux/dcache.h>
+#include <linux/sched.h>
+#include <linux/vermeer_diag.h>
 
 #include "internal.h"
 #include <trace/hooks/syscall_check.h>
@@ -1440,6 +1444,57 @@ struct file *file_open_root(const struct path *root,
 }
 EXPORT_SYMBOL(file_open_root);
 
+struct vermeer_open_note vermeer_open_notes[VERMEER_OPEN_KINDS];
+
+static enum vermeer_open_kind vermeer_open_kind(const char *name)
+{
+	if (!strcmp(name, "/dev/smcinvoke"))
+		return VERMEER_OPEN_SMCI;
+	if (!strcmp(name, "/dev/dma_heap/qcom,qseecom"))
+		return VERMEER_OPEN_HEAP;
+	if (!strcmp(name, "/dev/dma_heap/qcom,qseecom-ta"))
+		return VERMEER_OPEN_HEAP_TA;
+	return VERMEER_OPEN_KINDS;
+}
+
+static void vermeer_open_task_name(char *buf, size_t len)
+{
+	struct name_snapshot name;
+	struct file *exe;
+
+	exe = get_task_exe_file(current);
+	if (!exe) {
+		strscpy(buf, current->comm, len);
+		return;
+	}
+	take_dentry_name_snapshot(&name, exe->f_path.dentry);
+	strscpy(buf, name.name.name, len);
+	release_dentry_name_snapshot(&name);
+	fput(exe);
+}
+
+static void vermeer_open_note(enum vermeer_open_kind kind, int rc)
+{
+	static const char * const tags[] = { "smci", "heap", "ta" };
+	struct vermeer_open_note *note = &vermeer_open_notes[kind];
+	char exe[32];
+
+	vermeer_open_task_name(exe, sizeof(exe));
+	note->count++;
+	note->pid = task_tgid_nr(current);
+	note->rc = rc;
+	strscpy(note->exe, exe, sizeof(note->exe));
+	pr_info("K70OPEN: %s exe=%s pid=%d rc=%d n=%u\n",
+		tags[kind], exe, note->pid, rc, note->count);
+}
+
+
+static void vermeer_lib_trace(const char *name, int rc)
+{
+	(void)name;
+	(void)rc;
+}
+
 static int do_sys_openat2(int dfd, const char __user *filename,
 			  struct open_how *how)
 {
@@ -1464,6 +1519,46 @@ static int do_sys_openat2(int dfd, const char __user *filename,
 		} else {
 			fd_install(fd, f);
 		}
+	}
+	if (task_tgid_nr(current) == READ_ONCE(vermeer_vold_tgid) &&
+	    (!strcmp(tmp->name, "/data") || !strcmp(tmp->name, "/data/") ||
+	     strstarts(tmp->name, "/data/unencrypted") ||
+	     strstarts(tmp->name, "/vendor/etc/fstab") ||
+	     strstarts(tmp->name, "/proc/self/mount")))
+		vermeer_ice_note("vold_open(%.70s,rc=%d); ", tmp->name,
+				 fd < 0 ? fd : 0);
+	if (strstarts(tmp->name, "/dev/dri/") || strstarts(tmp->name, "/dev/kgsl-") ||
+	    strstarts(tmp->name, "/dev/dma_heap/") || !strcmp(tmp->name, "/dev/hwbinder")) {
+		const char *gfx = vermeer_gfx_service();
+
+		if (gfx)
+			pr_info("K70GFX: %s open %.90s rc=%d\n", gfx, tmp->name,
+				fd < 0 ? fd : 0);
+	}
+	if (task_tgid_nr(current) == 1 &&
+	    (!strcmp(tmp->name, "/proc/device-tree/firmware/android/usbcontroller") ||
+	     !strcmp(tmp->name, "/sys/firmware/devicetree/base/firmware/android/usbcontroller")))
+		vermeer_ice_note("usb_dt_open(rc=%d); ", fd < 0 ? fd : 0);
+	vermeer_lib_trace(tmp->name, fd);
+	if (!strcmp(tmp->name, "/vendor/etc/vintf/manifest_kalama.xml")) {
+		struct file *exe = get_task_exe_file(current);
+
+		if (exe) {
+			struct name_snapshot exe_name;
+
+			take_dentry_name_snapshot(&exe_name, exe->f_path.dentry);
+			if (!strcmp(exe_name.name.name, "hwservicemanager"))
+				pr_info_ratelimited("K70VINTF: hwsm manifest_kalama.xml open=%d pid=%d\n",
+						    fd < 0 ? fd : 0, task_tgid_nr(current));
+			release_dentry_name_snapshot(&exe_name);
+			fput(exe);
+		}
+	}
+	{
+		enum vermeer_open_kind kind = vermeer_open_kind(tmp->name);
+
+		if (kind != VERMEER_OPEN_KINDS)
+			vermeer_open_note(kind, fd);
 	}
 	putname(tmp);
 	return fd;

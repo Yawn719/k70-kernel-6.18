@@ -138,7 +138,7 @@ u32 ipa_cmd_pipeline_clear_count(void);
  * ipa_cmd_pipeline_clear_wait() - Wait pipeline clear to complete
  * @ipa:	- IPA pointer
  */
-void ipa_cmd_pipeline_clear_wait(struct ipa *ipa);
+int ipa_cmd_pipeline_clear_wait(struct ipa *ipa);
 
 /**
  * ipa_cmd_trans_alloc() - Allocate a transaction for the command TX endpoint

@@ -166,6 +166,7 @@ struct msm_dsi_host {
 
 	struct drm_display_mode *mode;
 	struct drm_dsc_config *dsc;
+	unsigned int dsc_slices_per_packet;
 
 	/* connected device info */
 	unsigned int channel;
@@ -588,9 +589,11 @@ void dsi_link_clk_disable_v2(struct msm_dsi_host *msm_host)
 static unsigned long
 dsi_adjust_pclk_for_compression(const struct drm_display_mode *mode,
 				const struct drm_dsc_config *dsc,
+				enum mipi_dsi_pixel_format format,
 				bool is_bonded_dsi)
 {
 	int hdisplay, new_hdisplay, new_htotal;
+	u32 wire_bpp = mipi_dsi_pixel_format_to_bpp(format);
 
 	/*
 	 * For bonded DSI, split hdisplay across two links and round up each
@@ -603,7 +606,7 @@ dsi_adjust_pclk_for_compression(const struct drm_display_mode *mode,
 		hdisplay /= 2;
 
 	new_hdisplay = DIV_ROUND_UP(hdisplay * drm_dsc_get_bpp_int(dsc),
-				    dsc->bits_per_component * 3);
+				    wire_bpp ?: (dsc->bits_per_component * 3));
 
 	if (is_bonded_dsi)
 		new_hdisplay *= 2;
@@ -614,14 +617,15 @@ dsi_adjust_pclk_for_compression(const struct drm_display_mode *mode,
 }
 
 static unsigned long dsi_get_pclk_rate(const struct drm_display_mode *mode,
-		const struct drm_dsc_config *dsc, bool is_bonded_dsi)
+		const struct drm_dsc_config *dsc,
+		enum mipi_dsi_pixel_format format, bool is_bonded_dsi)
 {
 	unsigned long pclk_rate;
 
 	pclk_rate = mode->clock * 1000u;
 
 	if (dsc)
-		pclk_rate = dsi_adjust_pclk_for_compression(mode, dsc, is_bonded_dsi);
+		pclk_rate = dsi_adjust_pclk_for_compression(mode, dsc, format, is_bonded_dsi);
 
 	/*
 	 * For bonded DSI mode, the current DRM mode has the complete width of the
@@ -641,7 +645,7 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	u8 lanes = msm_host->lanes;
 	u32 bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
-	unsigned long pclk_rate = dsi_get_pclk_rate(mode, msm_host->dsc, is_bonded_dsi);
+	unsigned long pclk_rate = dsi_get_pclk_rate(mode, msm_host->dsc, msm_host->format, is_bonded_dsi);
 	unsigned long pclk_bpp;
 
 	if (lanes == 0) {
@@ -660,7 +664,7 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 
 static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 {
-	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode, msm_host->dsc, is_bonded_dsi);
+	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode, msm_host->dsc, msm_host->format, is_bonded_dsi);
 	msm_host->byte_clk_rate = dsi_byte_clk_get_rate(&msm_host->base, is_bonded_dsi,
 							msm_host->mode);
 
@@ -928,17 +932,9 @@ static void dsi_update_dsc_timing(struct msm_dsi_host *msm_host, bool is_cmd_mod
 	slice_per_intf = dsc->slice_count;
 
 	total_bytes_per_intf = dsc->slice_chunk_size * slice_per_intf;
-	bytes_per_pkt = dsc->slice_chunk_size; /* * slice_per_pkt; */
-
+	bytes_per_pkt = dsc->slice_chunk_size * msm_host->dsc_slices_per_packet;
 	eol_byte_num = total_bytes_per_intf % 3;
-
-	/*
-	 * Typically, pkt_per_line = slice_per_intf * slice_per_pkt.
-	 *
-	 * Since the current driver only supports slice_per_pkt = 1,
-	 * pkt_per_line will be equal to slice per intf for now.
-	 */
-	pkt_per_line = slice_per_intf;
+	pkt_per_line = slice_per_intf / msm_host->dsc_slices_per_packet;
 
 	if (is_cmd_mode) /* packet data type */
 		reg = DSI_COMMAND_COMPRESSION_MODE_CTRL_STREAM0_DATATYPE(MIPI_DSI_DCS_LONG_WRITE);
@@ -1092,14 +1088,7 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 		if (!msm_host->dsc)
 			wc = hdisplay * mipi_dsi_pixel_format_to_bpp(msm_host->format) / 8 + 1;
 		else
-			/*
-			 * When DSC is enabled, WC = slice_chunk_size * slice_per_pkt + 1.
-			 * Currently, the driver only supports default value of slice_per_pkt = 1
-			 *
-			 * TODO: Expand mipi_dsi_device struct to hold slice_per_pkt info
-			 *       and adjust DSC math to account for slice_per_pkt.
-			 */
-			wc = msm_host->dsc->slice_chunk_size + 1;
+			wc = msm_host->dsc->slice_chunk_size * msm_host->dsc_slices_per_packet + 1;
 
 		dsi_write(msm_host, REG_DSI_CMD_MDP_STREAM0_CTRL,
 			DSI_CMD_MDP_STREAM0_CTRL_WORD_COUNT(wc) |
@@ -1111,6 +1100,16 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 		dsi_write(msm_host, REG_DSI_CMD_MDP_STREAM0_TOTAL,
 			DSI_CMD_MDP_STREAM0_TOTAL_H_TOTAL(hdisplay) |
 			DSI_CMD_MDP_STREAM0_TOTAL_V_TOTAL(mode->vdisplay));
+		pr_err("K70DISP: dsi_timing pclk=%lu bclk=%lu wide=%d wc=%u hdisp=%u vdisp=%u "
+		       "ctrl=0x%x cmp=0x%x cmp2=0x%x s0ctrl=0x%x s0tot=0x%x mdp2=0x%x\n",
+		       msm_host->pixel_clk_rate, msm_host->byte_clk_rate,
+		       wide_bus_enabled ? 1 : 0, wc, hdisplay, mode->vdisplay,
+		       dsi_read(msm_host, REG_DSI_CTRL),
+		       dsi_read(msm_host, REG_DSI_COMMAND_COMPRESSION_MODE_CTRL),
+		       dsi_read(msm_host, REG_DSI_COMMAND_COMPRESSION_MODE_CTRL2),
+		       dsi_read(msm_host, REG_DSI_CMD_MDP_STREAM0_CTRL),
+		       dsi_read(msm_host, REG_DSI_CMD_MDP_STREAM0_TOTAL),
+		       dsi_read(msm_host, REG_DSI_CMD_MODE_MDP_CTRL2));
 	}
 }
 
@@ -1558,7 +1557,12 @@ static void dsi_err_worker(struct work_struct *work)
 		container_of(work, struct msm_dsi_host, err_work);
 	u32 status = msm_host->err_work_state;
 
-	pr_err_ratelimited("%s: status=%x\n", __func__, status);
+	pr_err_ratelimited("K70DISP: %s: status=0x%x ack=0x%x to=0x%x phy=0x%x fifo=0x%x\n",
+		__func__, status,
+		dsi_read(msm_host, REG_DSI_ACK_ERR_STATUS),
+		dsi_read(msm_host, REG_DSI_TIMEOUT_STATUS),
+		dsi_read(msm_host, REG_DSI_DLN0_PHY_ERR),
+		dsi_read(msm_host, REG_DSI_FIFO_STATUS));
 	if (status & DSI_ERR_STATE_MDP_FIFO_UNDERFLOW)
 		dsi_sw_reset(msm_host);
 
@@ -1699,11 +1703,27 @@ static int dsi_host_attach(struct mipi_dsi_host *host,
 					struct mipi_dsi_device *dsi)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	unsigned int slices_per_packet = dsi->dsc_slices_per_packet ?: 1;
 	int ret;
 
 	if (dsi->lanes > msm_host->num_data_lanes)
 		return -EINVAL;
 
+	if (slices_per_packet > 1) {
+		unsigned int packets_per_line;
+		unsigned int slices_per_line;
+
+		if (!dsi->dsc || slices_per_packet != 2)
+			return -EINVAL;
+
+		slices_per_line = dsi->dsc->slice_count;
+		packets_per_line = slices_per_line / slices_per_packet;
+		if (slices_per_line % slices_per_packet || !is_power_of_2(packets_per_line) ||
+		    packets_per_line > 4)
+			return -EINVAL;
+	}
+
+	msm_host->dsc_slices_per_packet = slices_per_packet;
 	msm_host->channel = dsi->channel;
 	msm_host->lanes = dsi->lanes;
 	msm_host->format = dsi->format;
@@ -1869,11 +1889,25 @@ static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc
 	drm_dsc_set_const_params(dsc);
 	drm_dsc_set_rc_buf_thresh(dsc);
 
-	/* DPU supports only pre-SCR panels */
-	ret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_1_PRE_SCR);
-	if (ret) {
-		DRM_DEV_ERROR(&msm_host->pdev->dev, "could not find DSC RC parameters\n");
-		return ret;
+	{
+		u8 panel_fl_bpg = dsc->first_line_bpg_offset;
+		enum drm_dsc_params_type rc_type = (dsc->dsc_version_minor == 2) ?
+			DRM_DSC_1_2_444 : DRM_DSC_1_1_PRE_SCR;
+
+		ret = drm_dsc_setup_rc_params(dsc, rc_type);
+		if (ret) {
+			DRM_DEV_ERROR(&msm_host->pdev->dev, "could not find DSC RC parameters\n");
+			return ret;
+		}
+		if (panel_fl_bpg)
+			dsc->first_line_bpg_offset = panel_fl_bpg;
+		/* Match verified stock Redmi K70 N11 live pps_rw RC range params (10bpc/8bpp DSC 1.2) */
+		if (dsc->dsc_version_minor == 2 && dsc->bits_per_component == 10 &&
+		    dsc->bits_per_pixel == (8 << 4) && dsc->first_line_bpg_offset == 13) {
+			dsc->rc_range_params[9].range_min_qp = 8;
+			dsc->rc_range_params[11].range_bpg_offset = (-10) & DSC_RANGE_BPG_OFFSET_MASK;
+			dsc->rc_range_params[13].range_min_qp = 12;
+		}
 	}
 
 	dsc->initial_scale_value = drm_dsc_initial_scale_value(dsc);
@@ -2003,7 +2037,6 @@ int msm_dsi_host_init(struct msm_dsi *msm_dsi)
 
 	/* fixup base address by io offset */
 	msm_host->ctrl_base += cfg->io_offset;
-	msm_host->ctrl_size -= cfg->io_offset;
 
 	ret = devm_regulator_bulk_get_const(&pdev->dev, cfg->num_regulators,
 					    cfg->regulator_data,

@@ -13,6 +13,7 @@
 #include <linux/firmware/qcom/qcom_tzmem.h>
 #include <linux/arm-smccc.h>
 #include <linux/dma-mapping.h>
+#include <linux/vermeer_diag.h>
 
 #include "qcom_scm.h"
 
@@ -171,7 +172,10 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 	for (i = 0; i < SCM_SMC_N_REG_ARGS; i++)
 		smc.args[i + SCM_SMC_FIRST_REG_IDX] = desc->args[i];
 
-	if (unlikely(arglen > SCM_SMC_N_REG_ARGS)) {
+	if (desc->svc == QCOM_SCM_SVC_ES &&
+	    desc->cmd == QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2 && desc->ext_args_phys) {
+		smc.args[SCM_SMC_LAST_REG_IDX] = desc->ext_args_phys;
+	} else if (unlikely(arglen > SCM_SMC_N_REG_ARGS)) {
 		struct qcom_tzmem_pool *mempool = qcom_scm_get_tzmem_pool();
 
 		if (!mempool)
@@ -209,6 +213,14 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 		res->result[1] = smc_res.a2;
 		res->result[2] = smc_res.a3;
 	}
+
+	if (desc->svc == QCOM_SCM_SVC_ES &&
+	    desc->cmd == QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2)
+		vermeer_ice_note("scm05(a0=%ld,a1=%ld); ",
+				 (long)smc_res.a0, (long)smc_res.a1);
+	else if (desc->svc == QCOM_SCM_SVC_PIL)
+		vermeer_ice_note("pil(c=%u,a0=%ld,a1=%ld); ",
+				 desc->cmd, (long)smc_res.a0, (long)smc_res.a1);
 
 	return (long)smc_res.a0 ? qcom_scm_remap_error(smc_res.a0) : 0;
 

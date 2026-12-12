@@ -78,11 +78,14 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/bpf-cgroup.h>
+#include <linux/atomic.h>
 #include <linux/btf_ids.h>
 #include <linux/dcache.h>
 #include <linux/errno.h>
 #include <linux/fcntl.h>
 #include <linux/file.h>
+#include <linux/vermeer_diag.h>
+#include <linux/ctype.h>
 #include <linux/filter.h>
 #include <linux/fs.h>
 #include <linux/fs_struct.h>
@@ -1985,19 +1988,16 @@ static void unix_peek_fds(struct scm_cookie *scm, struct sk_buff *skb)
 
 static void unix_destruct_scm(struct sk_buff *skb)
 {
-	struct scm_cookie scm = {};
+	struct scm_cookie scm;
 
-	swap(scm.pid, UNIXCB(skb).pid);
-
+	memset(&scm, 0, sizeof(scm));
+	scm.pid = UNIXCB(skb).pid;
 	if (UNIXCB(skb).fp)
 		unix_detach_fds(&scm, skb);
 
+	/* Alas, it calls VFS */
+	/* So fscking what? fput() had been SMP-safe since the last Summer */
 	scm_destroy(&scm);
-}
-
-static void unix_wfree(struct sk_buff *skb)
-{
-	unix_destruct_scm(skb);
 	sock_wfree(skb);
 }
 
@@ -2013,7 +2013,7 @@ static int unix_scm_to_skb(struct scm_cookie *scm, struct sk_buff *skb, bool sen
 	if (scm->fp && send_fds)
 		err = unix_attach_fds(scm, skb);
 
-	skb->destructor = unix_wfree;
+	skb->destructor = unix_destruct_scm;
 	return err;
 }
 
@@ -2090,16 +2090,205 @@ static void scm_stat_del(struct sock *sk, struct sk_buff *skb)
 	}
 }
 
-static void unix_orphan_scm(struct sock *sk, struct sk_buff *skb)
-{
-	scm_stat_del(sk, skb);
-	unix_destruct_scm(skb);
-	skb->destructor = sock_wfree;
-}
-
 /*
  *	Send AF_UNIX data.
  */
+
+
+/* Parse only text datagrams sent by a watched service to Android logd. */
+static void __maybe_unused vermeer_logd_probe(struct sock *peer, const struct sk_buff *skb)
+{
+	static const char logdw[] = "/dev/socket/logdw";
+	enum vermeer_diag_target target;
+	const struct unix_address *addr;
+	unsigned char bytes[384], *tag_end, *msg, *end, *p;
+	bool trace_vold = task_tgid_nr(current) == READ_ONCE(vermeer_vold_tgid);
+	const char *service = NULL;
+	const char *gfx;
+	unsigned int len, hex_digits = 0;
+
+	addr = smp_load_acquire(&unix_sk(peer)->addr);
+	if (!addr || addr->len != offsetof(struct sockaddr_un, sun_path) + sizeof(logdw) ||
+	    memcmp(addr->name->sun_path, logdw, sizeof(logdw)))
+		return;
+	/* id (u8), tid (u16), realtime (two u32), then priority/tag/message. */
+	len = min_t(unsigned int, skb->len, sizeof(bytes));
+	if (len < 15 || skb_copy_bits(skb, 0, bytes, len))
+		return;
+	if (bytes[0] != 0 && bytes[0] != 1 && bytes[0] != 3 && bytes[0] != 4)
+		return;
+	if (bytes[11] < 3 || bytes[11] > 7)
+		return;
+	target = vermeer_diag_current_target();
+	if (READ_ONCE(vermeer_vold_tgid)) {
+		if (trace_vold)
+			service = "vold";
+		else if (!strcmp(current->group_leader->comm, "keystore2"))
+			service = "keystore2";
+		else if (target == VERMEER_DIAG_KEYMINT)
+			service = "keymint";
+	}
+	gfx = vermeer_gfx_service();
+	{
+		const char *comm = current->group_leader->comm;
+		bool k70_sys = !strcmp(comm, "system_server") || !strcmp(comm, "main") ||
+			       !strcmp(comm, "zygote64") || !strcmp(comm, "zygote") ||
+			       !strcmp(comm, "netd") || !strcmp(comm, "bootanimation") ||
+			       !strcmp(comm, "app_process64") || !strcmp(comm, "app_process32");
+		bool k70_cam = !strcmp(comm, "cameraserver") ||
+			       !strncmp(comm, "vendor.qti.came", 15) ||
+			       !strncmp(comm, ".android.camera", 15) ||
+			       !strncmp(comm, "com.android.cam", 15) ||
+			       !strncmp(comm, "ndk_cam_test", 12);
+		bool k70_fp = !strncmp(comm, "mfp-daemon", 10) ||
+			      !strncmp(comm, "com.android.sys", 15) ||
+			      strstr(comm, "systemui") ||
+			      !strncmp(comm, "vendor.xiaomi.h", 15) ||
+			      !strcmp(comm, "displayfeature") ||
+			      !strncmp(comm, "com.qualcomm.qt", 15);
+		bool k70_aud = !strncmp(comm, "android.hardwar", 15) ||
+			       strstr(comm, "audio");
+		bool k70_mdm = !strncmp(comm, "rmt_storage", 11) ||
+			       !strncmp(comm, "pm-service", 10) ||
+			       !strncmp(comm, "pm-proxy", 8) ||
+			       !strncmp(comm, "pd-mapper", 9) ||
+			       !strncmp(comm, "qcrilNrd", 8) ||
+			       !strncmp(comm, "netmgrd", 7) ||
+			       !strncmp(comm, "imsdaemon", 9) ||
+			       !strncmp(comm, "ims-dataserv", 12) ||
+			       !strncmp(comm, "ipacm", 5);
+		if (!target && !service && !gfx && !k70_sys && !k70_cam &&
+		    !k70_fp && !k70_aud && !k70_mdm)
+			return;
+		if (bytes[0] == 1 && !k70_mdm)
+			return;
+	}
+
+	tag_end = memchr(bytes + 12, 0, len - 12);
+	if (!tag_end || tag_end + 1 >= bytes + len)
+		return;
+	msg = tag_end + 1;
+	end = memchr(msg, 0, bytes + len - msg);
+	if (!end)
+		end = bytes + len - 1;
+	for (p = msg; p < end; p++)
+		if (*p < 32 || *p > 126)
+			*p = ' ';
+	*end = 0;
+	{
+		const char *comm = current->group_leader->comm;
+		const char *tag = (const char *)(bytes + 12);
+		bool is_mfp = !strncmp(comm, "mfp-daemon", 10);
+		bool is_fp_tag = is_mfp ||
+			strstr(tag, "Finger") || strstr(tag, "finger") ||
+			strstr(tag, "Biometric") || strstr(tag, "Gxzw") ||
+			strstr(tag, "gxzw") || strstr(tag, "Fod") ||
+			strstr(tag, "FOD") || strstr(tag, "goodix") ||
+			strstr(tag, "gf_") || strstr(tag, "Mfp") ||
+			strstr(tag, "KeyguardUpdate") ||
+			!strncmp(tag, "vermeer-display", 15);
+		if (is_fp_tag && bytes[11] >= 3 &&
+		    !strstr(msg, "Access denied finding property")) {
+			static atomic_t k70_fp_n = ATOMIC_INIT(0);
+			if (atomic_inc_return(&k70_fp_n) <= 500)
+				pr_emerg("K70FP_U: %s(%d) p=%u %.28s: %.170s\n",
+					 comm, task_tgid_nr(current), bytes[11], tag, msg);
+		}
+		if (!strncmp(tag, "vermeer_audio", 13) && bytes[11] >= 4) {
+			static atomic_t k70_aud_n = ATOMIC_INIT(0);
+			if (atomic_inc_return(&k70_aud_n) <= 200)
+				pr_emerg("K70AUD_U: %s(%d) p=%u %.28s: %.170s\n",
+					 comm, task_tgid_nr(current), bytes[11], tag, msg);
+		}
+		{
+			bool is_netmgr = !strncmp(comm, "netmgrd", 7);
+			bool is_qcril = !strncmp(comm, "qcrilNrd", 8);
+			bool is_other_mdm = !strncmp(comm, "rmt_storage", 11) ||
+					    !strncmp(comm, "pm-service", 10) ||
+					    !strncmp(comm, "pm-proxy", 8) ||
+					    !strncmp(comm, "pd-mapper", 9) ||
+					    !strncmp(comm, "imsdaemon", 9) ||
+					    !strncmp(comm, "ims-dataserv", 12) ||
+					    !strncmp(comm, "ipacm", 5);
+			if (!strstr(msg, "Access denied finding property")) {
+				if (is_netmgr && bytes[11] >= 4) {
+					static atomic_t k70_nm_n = ATOMIC_INIT(0);
+					if (atomic_inc_return(&k70_nm_n) <= 250)
+						pr_emerg("K70NM_U: %s(%d) p=%u %.28s: %.170s\n",
+							 comm, task_tgid_nr(current), bytes[11], tag, msg);
+				} else if (is_qcril && bytes[11] >= 5) {
+					static atomic_t k70_qr_n = ATOMIC_INIT(0);
+					if (atomic_inc_return(&k70_qr_n) <= 250)
+						pr_emerg("K70QR_U: %s(%d) p=%u %.28s: %.170s\n",
+							 comm, task_tgid_nr(current), bytes[11], tag, msg);
+				} else if (is_other_mdm && bytes[11] >= 5) {
+					static atomic_t k70_mdm_n = ATOMIC_INIT(0);
+					if (atomic_inc_return(&k70_mdm_n) <= 250)
+						pr_emerg("K70MDM_U: %s(%d) b=%u p=%u %.28s: %.170s\n",
+							 comm, task_tgid_nr(current), bytes[0], bytes[11], tag, msg);
+				}
+			}
+		}
+	}
+	{
+		const char *comm = current->group_leader->comm;
+		bool k70_cam = !strcmp(comm, "cameraserver") ||
+			       !strncmp(comm, "vendor.qti.came", 15) ||
+			       !strncmp(comm, ".android.camera", 15) ||
+			       !strncmp(comm, "com.android.cam", 15) ||
+			       !strncmp(comm, "ndk_cam_test", 12);
+		if (k70_cam && bytes[11] >= 4 &&
+		    !strstr(bytes + 12, "libunwindstack") &&
+		    !strstr(msg, "Access denied finding property")) {
+			static atomic_t k70_cam_n = ATOMIC_INIT(0);
+			if (atomic_inc_return(&k70_cam_n) <= 1000)
+				pr_emerg("K70CAM: %s(%d) p=%u %.28s: %.170s\n",
+					 comm, task_tgid_nr(current), bytes[11], bytes + 12, msg);
+		}
+	}
+	if (gfx && (bytes[11] >= 5 ||
+		    (bytes[11] >= 4 && !strncmp(bytes + 12, "vermeer-", 8)))) {
+		static atomic_t k70_gfx_n = ATOMIC_INIT(0);
+		pr_info("K70GFX: %s log %.28s: %.135s\n", gfx, bytes + 12, msg);
+		if ((bytes[11] >= 6 || !strncmp(bytes + 12, "vermeer-", 8)) &&
+		    atomic_inc_return(&k70_gfx_n) <= 120)
+			pr_emerg("K70GFX: %s p=%u %.28s: %.160s\n", gfx, bytes[11], bytes + 12, msg);
+	}
+	{
+		const char *comm = current->group_leader->comm;
+		bool is_ba = !strcmp(comm, "bootanimation");
+		if (((is_ba && bytes[11] >= 4) ||
+		     (!is_ba && bytes[11] >= 5 &&
+		      (!strcmp(comm, "system_server") || !strcmp(comm, "main") ||
+		       !strcmp(comm, "zygote64") || !strcmp(comm, "zygote") ||
+		       !strcmp(comm, "netd") ||
+		       !strcmp(comm, "app_process64") || !strcmp(comm, "app_process32")))) &&
+		    !strstr(msg, "Class not found for preloading") &&
+		    !strstr(msg, "Access denied finding property")) {
+			static atomic_t k70_sys_n = ATOMIC_INIT(0);
+			if (atomic_inc_return(&k70_sys_n) <= 120)
+				pr_emerg("K70SYS: %s(%d) p=%u %.28s: %.170s\n",
+					 comm, task_tgid_nr(current), bytes[11], bytes + 12, msg);
+		}
+	}
+	if (service && (bytes[11] >= 5 ||
+			strstr(msg, "fscrypt_initialize_systemwide_keys")) &&
+	    !strstr(msg, "DM_TABLE_LOAD") && !strstr(msg, "ref=")) {
+		for (p = msg; p < end; p++) {
+			if (isxdigit(*p)) {
+				if (++hex_digits == 32)
+					return;
+			} else {
+				hex_digits = 0;
+			}
+		}
+		pr_info("K70BOOT: %s: priority=%u %.180s\n", service, bytes[11], msg);
+		if (trace_vold && bytes[11] >= 6 && !strstr(msg, "/proc/bootprof") &&
+		    !strstr(msg, "[libfs_mgr] __mount"))
+			vermeer_ice_note("vold_error(%.140s); ", msg);
+	}
+	vermeer_diag_log(target, "ALOG", msg, bytes[11]);
+}
 
 static int unix_dgram_sendmsg(struct socket *sock, struct msghdr *msg,
 			      size_t len)
@@ -2191,6 +2380,7 @@ lookup:
 			goto out_free;
 		}
 	}
+
 
 	if (sk_filter(other, skb) < 0) {
 		/* Toss the packet but do not return any error to the sender */
@@ -2714,16 +2904,10 @@ static int unix_read_skb(struct sock *sk, skb_read_actor_t recv_actor)
 	int err;
 
 	mutex_lock(&u->iolock);
-
 	skb = skb_recv_datagram(sk, MSG_DONTWAIT, &err);
-	if (!skb) {
-		mutex_unlock(&u->iolock);
-		return err;
-	}
-
-	unix_orphan_scm(sk, skb);
-
 	mutex_unlock(&u->iolock);
+	if (!skb)
+		return err;
 
 	return recv_actor(sk, skb);
 }
@@ -2732,7 +2916,8 @@ static int unix_read_skb(struct sock *sk, skb_read_actor_t recv_actor)
  *	Sleep until more data has arrived. But check for races..
  */
 static long unix_stream_data_wait(struct sock *sk, long timeo,
-				  struct sk_buff *last, bool freezable)
+				  struct sk_buff *last, unsigned int last_len,
+				  bool freezable)
 {
 	unsigned int state = TASK_INTERRUPTIBLE | freezable * TASK_FREEZABLE;
 	struct sk_buff *tail;
@@ -2745,6 +2930,7 @@ static long unix_stream_data_wait(struct sock *sk, long timeo,
 
 		tail = skb_peek_tail(&sk->sk_receive_queue);
 		if (tail != last ||
+		    (tail && tail->len != last_len) ||
 		    sk->sk_err ||
 		    (sk->sk_shutdown & RCV_SHUTDOWN) ||
 		    signal_pending(current) ||
@@ -2921,9 +3107,6 @@ static int unix_stream_read_skb(struct sock *sk, skb_read_actor_t recv_actor)
 #endif
 
 	spin_unlock(&queue->lock);
-
-	unix_orphan_scm(sk, skb);
-
 	mutex_unlock(&u->iolock);
 
 	return recv_actor(sk, skb);
@@ -2940,6 +3123,7 @@ static int unix_stream_read_generic(struct unix_stream_read_state *state,
 	int flags = state->flags;
 	bool check_creds = false;
 	struct scm_cookie scm;
+	unsigned int last_len;
 	struct unix_sock *u;
 	int copied = 0;
 	int err = 0;
@@ -2985,6 +3169,7 @@ redo:
 			goto unlock;
 		}
 		last = skb = skb_peek(&sk->sk_receive_queue);
+		last_len = last ? last->len : 0;
 
 again:
 #if IS_ENABLED(CONFIG_AF_UNIX_OOB)
@@ -3018,7 +3203,8 @@ again:
 
 			mutex_unlock(&u->iolock);
 
-			timeo = unix_stream_data_wait(sk, timeo, last, freezable);
+			timeo = unix_stream_data_wait(sk, timeo, last,
+						      last_len, freezable);
 
 			if (signal_pending(current)) {
 				err = sock_intr_errno(timeo);
@@ -3035,6 +3221,7 @@ unlock:
 		while (skip >= unix_skb_len(skb)) {
 			skip -= unix_skb_len(skb);
 			last = skb;
+			last_len = skb->len;
 			skb = skb_peek_next(skb, &sk->sk_receive_queue);
 			if (!skb)
 				goto again;
@@ -3110,6 +3297,7 @@ unlock:
 
 			skip = 0;
 			last = skb;
+			last_len = skb->len;
 			unix_state_lock(sk);
 			skb = skb_peek_next(skb, &sk->sk_receive_queue);
 			if (skb)
@@ -3786,15 +3974,15 @@ static int bpf_iter_unix_seq_show(struct seq_file *seq, void *v)
 	struct bpf_prog *prog;
 	struct sock *sk = v;
 	uid_t uid;
+	bool slow;
 	int ret;
 
 	if (v == SEQ_START_TOKEN)
 		return 0;
 
-	lock_sock(sk);
-	unix_state_lock(sk);
+	slow = lock_sock_fast(sk);
 
-	if (unlikely(sock_flag(sk, SOCK_DEAD))) {
+	if (unlikely(sk_unhashed(sk))) {
 		ret = SEQ_SKIP;
 		goto unlock;
 	}
@@ -3804,8 +3992,7 @@ static int bpf_iter_unix_seq_show(struct seq_file *seq, void *v)
 	prog = bpf_iter_get_info(&meta, false);
 	ret = unix_prog_seq_show(prog, &meta, v, uid);
 unlock:
-	unix_state_unlock(sk);
-	release_sock(sk);
+	unlock_sock_fast(sk, slow);
 	return ret;
 }
 

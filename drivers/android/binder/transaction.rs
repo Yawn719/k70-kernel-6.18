@@ -2,13 +2,14 @@
 
 // Copyright (C) 2025 Google LLC.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use kernel::{
     net::netlink::GENLMSG_DEFAULT_SIZE,
     prelude::*,
     seq_file::SeqFile,
     seq_print,
     str::BStr,
-    sync::atomic::{ordering::Relaxed, Atomic, AtomicFlag},
+    sync::atomic::{ordering::Relaxed, Atomic},
     sync::{Arc, SetOnce, SpinLock},
     task::{Kuid, Pid},
     time::{Instant, Monotonic},
@@ -316,7 +317,7 @@ pub(crate) struct Transaction {
     pub(crate) to: Arc<Process>,
     #[pin]
     allocation: SpinLock<Option<Allocation>>,
-    is_outstanding: Atomic<bool>,
+    is_outstanding: AtomicBool,
     code: u32,
     pub(crate) flags: u32,
     data_size: usize,
@@ -325,7 +326,7 @@ pub(crate) struct Transaction {
     sender_euid: Kuid,
     txn_security_ctx_off: Option<usize>,
     start_time: Instant<Monotonic>,
-    set_priority_called: AtomicFlag,
+    set_priority_called: AtomicBool,
     priority: BinderPriority,
     #[pin]
     saved_priority: SpinLock<BinderPriority>,
@@ -389,7 +390,7 @@ impl Transaction {
             offsets_size: info.offsets_size,
             data_address,
             allocation <- kernel::new_spinlock!(Some(alloc.success()), "Transaction::new"),
-            is_outstanding: Atomic::new(false),
+            is_outstanding: AtomicBool::new(false),
             txn_security_ctx_off,
             start_time: Instant::now(),
             priority,
@@ -397,7 +398,7 @@ impl Transaction {
                 BinderPriority::default(),
                 "Transaction::saved_priority"
             ),
-            set_priority_called: AtomicFlag::new(false),
+            set_priority_called: AtomicBool::new(false),
         }))?)
     }
 
@@ -425,7 +426,7 @@ impl Transaction {
             offsets_size: info.offsets_size,
             data_address: alloc.ptr,
             allocation <- kernel::new_spinlock!(Some(alloc.success()), "Transaction::new"),
-            is_outstanding: Atomic::new(false),
+            is_outstanding: AtomicBool::new(false),
             txn_security_ctx_off: None,
             start_time: Instant::now(),
             priority: BinderPriority::default(),
@@ -433,7 +434,7 @@ impl Transaction {
                 BinderPriority::default(),
                 "Transaction::saved_priority"
             ),
-            set_priority_called: AtomicFlag::new(false),
+            set_priority_called: AtomicBool::new(false),
         }))?)
     }
 
@@ -504,8 +505,8 @@ impl Transaction {
 
     pub(crate) fn set_outstanding(&self, to_process: &mut ProcessInner) {
         // No race because this method is only called once.
-        if !self.is_outstanding.load(Relaxed) {
-            self.is_outstanding.store(true, Relaxed);
+        if !self.is_outstanding.load(Ordering::Relaxed) {
+            self.is_outstanding.store(true, Ordering::Relaxed);
             to_process.add_outstanding_txn();
         }
     }
@@ -516,8 +517,8 @@ impl Transaction {
         // destructor, which is guaranteed to not race with any other operations on the
         // transaction. It also cannot race with `set_outstanding`, since submission happens
         // before delivery.
-        if self.is_outstanding.load(Relaxed) {
-            self.is_outstanding.store(false, Relaxed);
+        if self.is_outstanding.load(Ordering::Relaxed) {
+            self.is_outstanding.store(false, Ordering::Relaxed);
             self.to.drop_outstanding_txn();
         }
     }
@@ -776,7 +777,7 @@ impl DeliverToRead for Transaction {
         };
 
         // We only need to do this once.
-        if self.set_priority_called.xchg(true, Relaxed) {
+        if self.set_priority_called.swap(true, Ordering::Relaxed) {
             return;
         }
 
@@ -824,7 +825,7 @@ impl DeliverToRead for Transaction {
         self.flags & TF_ONE_WAY == 0
     }
 
-    fn debug_print(&self, m: &SeqFile, _prefix: &str, tprefix: &str, _hashed: bool) -> Result {
+    fn debug_print(&self, m: &SeqFile, _prefix: &str, tprefix: &str) -> Result<()> {
         self.debug_print_inner(m, tprefix);
         Ok(())
     }

@@ -7,11 +7,11 @@
  */
 #include <linux/fs.h>
 #include <linux/f2fs_fs.h>
+#include <linux/mpage.h>
 #include <linux/sched/mm.h>
 #include <linux/blkdev.h>
 #include <linux/pagevec.h>
 #include <linux/swap.h>
-#include <linux/freezer.h>
 
 #include "f2fs.h"
 #include "node.h"
@@ -84,7 +84,7 @@ bool f2fs_available_free_memory(struct f2fs_sb_info *sbi, int type)
 	} else if (type == DIRTY_DENTS) {
 		if (sbi->sb->s_bdi->wb.dirty_exceeded)
 			return false;
-		mem_size = get_nr_caches(sbi, F2FS_DIRTY_DENTS);
+		mem_size = get_pages(sbi, F2FS_DIRTY_DENTS);
 		res = mem_size < ((avail_ram * nm_i->ram_thresh / 100) >> 1);
 	} else if (type == INO_ENTRIES) {
 		int i;
@@ -108,7 +108,7 @@ bool f2fs_available_free_memory(struct f2fs_sb_info *sbi, int type)
 		mem_size = (atomic_read(&dcc->discard_cmd_cnt) *
 				sizeof(struct discard_cmd)) >> PAGE_SHIFT;
 		res = mem_size < (avail_ram * nm_i->ram_thresh / 100);
-	} else if (type == COMPRESS_BLOCK) {
+	} else if (type == COMPRESS_PAGE) {
 #ifdef CONFIG_F2FS_FS_COMPRESSION
 		unsigned long free_ram = val.freeram;
 
@@ -117,21 +117,11 @@ bool f2fs_available_free_memory(struct f2fs_sb_info *sbi, int type)
 		 * exceed threshold, deny caching compress page.
 		 */
 		res = (free_ram > avail_ram * sbi->compress_watermark / 100) &&
-			(COMPRESS_CACHE(sbi)->num_entries <
+			(COMPRESS_MAPPING(sbi)->nrpages <
 			 free_ram * sbi->compress_percent / 100);
 #else
 		res = false;
 #endif
-	} else if (type == META_BLOCK) {
-		mem_size = (META_CACHE(sbi)->num_entries *
-				(sizeof(struct f2fs_cached_block) +
-				F2FS_BLKSIZE(sbi))) >> PAGE_SHIFT;
-		res = mem_size < ((avail_ram * nm_i->ram_thresh / 100) >> 1);
-	} else if (type == NODE_BLOCK) {
-		mem_size = (NODE_CACHE(sbi)->num_entries *
-				(sizeof(struct f2fs_cached_block) +
-				F2FS_BLKSIZE(sbi))) >> PAGE_SHIFT;
-		res = mem_size < ((avail_ram * nm_i->ram_thresh / 100) >> 1);
 	} else {
 		if (!sbi->sb->s_bdi->wb.dirty_exceeded)
 			return true;
@@ -139,36 +129,48 @@ bool f2fs_available_free_memory(struct f2fs_sb_info *sbi, int type)
 	return res;
 }
 
-static struct f2fs_cached_block *get_current_nat_cache(struct f2fs_sb_info *sbi,
-		nid_t nid)
+static void clear_node_folio_dirty(struct folio *folio)
 {
-	return f2fs_get_meta_cache_retry(sbi, current_nat_addr(sbi, nid));
+	if (folio_test_dirty(folio)) {
+		f2fs_clear_page_cache_dirty_tag(folio);
+		folio_clear_dirty_for_io(folio);
+		dec_page_count(F2FS_F_SB(folio), F2FS_DIRTY_NODES);
+	}
+	folio_clear_uptodate(folio);
 }
 
-static struct f2fs_cached_block *get_next_nat_cache(struct f2fs_sb_info *sbi,
-		nid_t nid)
+static struct folio *get_current_nat_folio(struct f2fs_sb_info *sbi, nid_t nid)
 {
-	struct f2fs_cached_block *src_entry;
-	struct f2fs_cached_block *dst_entry;
+	return f2fs_get_meta_folio_retry(sbi, current_nat_addr(sbi, nid));
+}
+
+static struct folio *get_next_nat_folio(struct f2fs_sb_info *sbi, nid_t nid)
+{
+	struct folio *src_folio;
+	struct folio *dst_folio;
 	pgoff_t dst_off;
+	void *src_addr;
+	void *dst_addr;
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 
 	dst_off = next_nat_addr(sbi, current_nat_addr(sbi, nid));
 
-	/* get current nat cached block with lock */
-	src_entry = get_current_nat_cache(sbi, nid);
-	if (IS_ERR(src_entry))
-		return src_entry;
-	dst_entry = f2fs_grab_meta_cache(sbi, dst_off);
-	f2fs_bug_on(sbi, f2fs_cache_test_dirty(src_entry));
+	/* get current nat block page with lock */
+	src_folio = get_current_nat_folio(sbi, nid);
+	if (IS_ERR(src_folio))
+		return src_folio;
+	dst_folio = f2fs_grab_meta_folio(sbi, dst_off);
+	f2fs_bug_on(sbi, folio_test_dirty(src_folio));
 
-	memcpy(cache_address(dst_entry), cache_address(src_entry), F2FS_BLKSIZE(sbi));
-	f2fs_mark_cache_dirty(dst_entry);
-	f2fs_put_cache(src_entry, true);
+	src_addr = folio_address(src_folio);
+	dst_addr = folio_address(dst_folio);
+	memcpy(dst_addr, src_addr, PAGE_SIZE);
+	folio_mark_dirty(dst_folio);
+	f2fs_folio_put(src_folio, true);
 
-	set_to_next_nat(sbi, nm_i, nid);
+	set_to_next_nat(nm_i, nid);
 
-	return dst_entry;
+	return dst_folio;
 }
 
 static struct nat_entry *__alloc_nat_entry(struct f2fs_sb_info *sbi,
@@ -251,11 +253,10 @@ static void __del_from_nat_cache(struct f2fs_nm_info *nm_i, struct nat_entry *e)
 	__free_nat_entry(e);
 }
 
-static struct nat_entry_set *__grab_nat_entry_set(struct f2fs_sb_info *sbi,
-							struct f2fs_nm_info *nm_i,
+static struct nat_entry_set *__grab_nat_entry_set(struct f2fs_nm_info *nm_i,
 							struct nat_entry *ne)
 {
-	nid_t set = NAT_BLOCK_OFFSET(sbi, ne->ni.nid);
+	nid_t set = NAT_BLOCK_OFFSET(ne->ni.nid);
 	struct nat_entry_set *head;
 
 	head = radix_tree_lookup(&nm_i->nat_set_root, set);
@@ -272,15 +273,14 @@ static struct nat_entry_set *__grab_nat_entry_set(struct f2fs_sb_info *sbi,
 	return head;
 }
 
-static void __set_nat_cache_dirty(struct f2fs_sb_info *sbi,
-		struct f2fs_nm_info *nm_i,
+static void __set_nat_cache_dirty(struct f2fs_nm_info *nm_i,
 		struct nat_entry *ne, bool init_dirty)
 {
 	struct nat_entry_set *head;
 	bool new_ne = nat_get_blkaddr(ne) == NEW_ADDR;
 
 	if (!new_ne)
-		head = __grab_nat_entry_set(sbi, nm_i, ne);
+		head = __grab_nat_entry_set(nm_i, ne);
 
 	/*
 	 * update entry_cnt in below condition:
@@ -329,11 +329,9 @@ static unsigned int __gang_lookup_nat_set(struct f2fs_nm_info *nm_i,
 							start, nr);
 }
 
-bool f2fs_in_warm_node_list(struct f2fs_sb_info *sbi,
-				struct f2fs_cached_block *entry)
+bool f2fs_in_warm_node_list(struct folio *folio)
 {
-	return f2fs_is_node_cache(entry) &&
-		IS_DNODE(sbi, entry) && is_cold_node(sbi, entry);
+	return is_node_folio(folio) && IS_DNODE(folio) && is_cold_node(folio);
 }
 
 void f2fs_init_fsync_node_info(struct f2fs_sb_info *sbi)
@@ -345,7 +343,7 @@ void f2fs_init_fsync_node_info(struct f2fs_sb_info *sbi)
 }
 
 static unsigned int f2fs_add_fsync_node_entry(struct f2fs_sb_info *sbi,
-		struct f2fs_cached_block *entry)
+		struct folio *folio)
 {
 	struct fsync_node_entry *fn;
 	unsigned long flags;
@@ -354,8 +352,8 @@ static unsigned int f2fs_add_fsync_node_entry(struct f2fs_sb_info *sbi,
 	fn = f2fs_kmem_cache_alloc(fsync_node_entry_slab,
 					GFP_NOFS, true, NULL);
 
-	f2fs_cache_get(entry);
-	fn->entry = entry;
+	folio_get(folio);
+	fn->folio = folio;
 	INIT_LIST_HEAD(&fn->list);
 
 	spin_lock_irqsave(&sbi->fsync_node_lock, flags);
@@ -368,19 +366,19 @@ static unsigned int f2fs_add_fsync_node_entry(struct f2fs_sb_info *sbi,
 	return seq_id;
 }
 
-void f2fs_del_fsync_node_entry(struct f2fs_sb_info *sbi, struct f2fs_cached_block *entry)
+void f2fs_del_fsync_node_entry(struct f2fs_sb_info *sbi, struct folio *folio)
 {
 	struct fsync_node_entry *fn;
 	unsigned long flags;
 
 	spin_lock_irqsave(&sbi->fsync_node_lock, flags);
 	list_for_each_entry(fn, &sbi->fsync_node_list, list) {
-		if (fn->entry == entry) {
+		if (fn->folio == folio) {
 			list_del(&fn->list);
 			sbi->fsync_node_num--;
 			spin_unlock_irqrestore(&sbi->fsync_node_lock, flags);
-			f2fs_put_cache(fn->entry, false);
 			kmem_cache_free(fsync_node_entry_slab, fn);
+			folio_put(folio);
 			return;
 		}
 	}
@@ -402,16 +400,15 @@ bool f2fs_need_dentry_mark(struct f2fs_sb_info *sbi, nid_t nid)
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 	struct nat_entry *e;
 	bool need = false;
-	struct f2fs_lock_context lc;
 
-	f2fs_down_read_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_down_read(&nm_i->nat_tree_lock);
 	e = __lookup_nat_cache(nm_i, nid, false);
 	if (e) {
 		if (!get_nat_flag(e, IS_CHECKPOINTED) &&
 				!get_nat_flag(e, HAS_FSYNCED_INODE))
 			need = true;
 	}
-	f2fs_up_read_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_up_read(&nm_i->nat_tree_lock);
 	return need;
 }
 
@@ -420,13 +417,12 @@ bool f2fs_is_checkpointed_node(struct f2fs_sb_info *sbi, nid_t nid)
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 	struct nat_entry *e;
 	bool is_cp = true;
-	struct f2fs_lock_context lc;
 
-	f2fs_down_read_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_down_read(&nm_i->nat_tree_lock);
 	e = __lookup_nat_cache(nm_i, nid, false);
 	if (e && !get_nat_flag(e, IS_CHECKPOINTED))
 		is_cp = false;
-	f2fs_up_read_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_up_read(&nm_i->nat_tree_lock);
 	return is_cp;
 }
 
@@ -435,16 +431,16 @@ bool f2fs_need_inode_block_update(struct f2fs_sb_info *sbi, nid_t ino)
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 	struct nat_entry *e;
 	bool need_update = true;
-	struct f2fs_lock_context lc, nlc;
+	struct f2fs_lock_context lc;
 
 	f2fs_down_read_trace(&sbi->node_write, &lc);
-	f2fs_down_read_trace(&nm_i->nat_tree_lock, &nlc);
+	f2fs_down_read(&nm_i->nat_tree_lock);
 	e = __lookup_nat_cache(nm_i, ino, false);
 	if (e && get_nat_flag(e, HAS_LAST_FSYNC) &&
 			(get_nat_flag(e, IS_CHECKPOINTED) ||
 			 get_nat_flag(e, HAS_FSYNCED_INODE)))
 		need_update = false;
-	f2fs_up_read_trace(&nm_i->nat_tree_lock, &nlc);
+	f2fs_up_read(&nm_i->nat_tree_lock);
 	f2fs_up_read_trace(&sbi->node_write, &lc);
 	return need_update;
 }
@@ -455,7 +451,6 @@ static void cache_nat_entry(struct f2fs_sb_info *sbi, nid_t nid,
 {
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 	struct nat_entry *new, *e;
-	struct f2fs_lock_context lc;
 
 	/* Let's mitigate lock contention of nat_tree_lock during checkpoint */
 	if (f2fs_rwsem_is_locked(&sbi->cp_global_sem))
@@ -465,7 +460,7 @@ static void cache_nat_entry(struct f2fs_sb_info *sbi, nid_t nid,
 	if (!new)
 		return;
 
-	f2fs_down_write_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_down_write(&nm_i->nat_tree_lock);
 	e = __lookup_nat_cache(nm_i, nid, false);
 	if (!e)
 		e = __init_nat_entry(nm_i, new, ne, false, false);
@@ -474,7 +469,7 @@ static void cache_nat_entry(struct f2fs_sb_info *sbi, nid_t nid,
 				nat_get_blkaddr(e) !=
 					le32_to_cpu(ne->block_addr) ||
 				nat_get_version(e) != ne->version);
-	f2fs_up_write_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_up_write(&nm_i->nat_tree_lock);
 	if (e != new)
 		__free_nat_entry(new);
 }
@@ -486,9 +481,8 @@ static void set_node_addr(struct f2fs_sb_info *sbi, struct node_info *ni,
 	struct nat_entry *e;
 	struct nat_entry *new = __alloc_nat_entry(sbi, ni->nid, true);
 	bool init_dirty = false;
-	struct f2fs_lock_context lc;
 
-	f2fs_down_write_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_down_write(&nm_i->nat_tree_lock);
 	e = __lookup_nat_cache(nm_i, ni->nid, true);
 	if (!e) {
 		init_dirty = true;
@@ -528,7 +522,7 @@ static void set_node_addr(struct f2fs_sb_info *sbi, struct node_info *ni,
 	nat_set_blkaddr(e, new_blkaddr);
 	if (!__is_valid_data_blkaddr(new_blkaddr))
 		set_nat_flag(e, IS_CHECKPOINTED, false);
-	__set_nat_cache_dirty(sbi, nm_i, e, init_dirty);
+	__set_nat_cache_dirty(nm_i, e, init_dirty);
 
 	/* update fsync_mark if its inode nat entry is still alive */
 	if (ni->nid != ni->ino)
@@ -538,16 +532,15 @@ static void set_node_addr(struct f2fs_sb_info *sbi, struct node_info *ni,
 			set_nat_flag(e, HAS_FSYNCED_INODE, true);
 		set_nat_flag(e, HAS_LAST_FSYNC, fsync_done);
 	}
-	f2fs_up_write_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_up_write(&nm_i->nat_tree_lock);
 }
 
 int f2fs_try_to_free_nats(struct f2fs_sb_info *sbi, int nr_shrink)
 {
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 	int nr = nr_shrink;
-	struct f2fs_lock_context lc;
 
-	if (!f2fs_down_write_trylock_trace(&nm_i->nat_tree_lock, &lc))
+	if (!f2fs_down_write_trylock(&nm_i->nat_tree_lock))
 		return 0;
 
 	spin_lock(&nm_i->nat_list_lock);
@@ -569,7 +562,7 @@ int f2fs_try_to_free_nats(struct f2fs_sb_info *sbi, int nr_shrink)
 	}
 	spin_unlock(&nm_i->nat_list_lock);
 
-	f2fs_up_write_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_up_write(&nm_i->nat_tree_lock);
 	return nr - nr_shrink;
 }
 
@@ -579,27 +572,26 @@ int f2fs_get_node_info(struct f2fs_sb_info *sbi, nid_t nid,
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 	struct curseg_info *curseg = CURSEG_I(sbi, CURSEG_HOT_DATA);
 	struct f2fs_journal *journal = curseg->journal;
-	nid_t start_nid = f2fs_start_nid(sbi, nid);
+	nid_t start_nid = START_NID(nid);
 	struct f2fs_nat_block *nat_blk;
-	struct f2fs_cached_block *entry = NULL;
+	struct folio *folio = NULL;
 	struct f2fs_nat_entry ne;
 	struct nat_entry *e;
 	pgoff_t index;
 	int i;
 	bool need_cache = true;
-	struct f2fs_lock_context lc;
 
 	ni->flag = 0;
 	ni->nid = nid;
 retry:
 	/* Check nat cache */
-	f2fs_down_read_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_down_read(&nm_i->nat_tree_lock);
 	e = __lookup_nat_cache(nm_i, nid, false);
 	if (e) {
 		ni->ino = nat_get_ino(e);
 		ni->blk_addr = nat_get_blkaddr(e);
 		ni->version = nat_get_version(e);
-		f2fs_up_read_trace(&nm_i->nat_tree_lock, &lc);
+		f2fs_up_read(&nm_i->nat_tree_lock);
 		if (IS_ENABLED(CONFIG_F2FS_CHECK_FS)) {
 			need_cache = false;
 			goto sanity_check;
@@ -617,7 +609,7 @@ retry:
 		down_read(&curseg->journal_rwsem);
 	} else if (f2fs_rwsem_is_contended(&nm_i->nat_tree_lock) ||
 				!down_read_trylock(&curseg->journal_rwsem)) {
-		f2fs_up_read_trace(&nm_i->nat_tree_lock, &lc);
+		f2fs_up_read(&nm_i->nat_tree_lock);
 		goto retry;
 	}
 
@@ -628,22 +620,22 @@ retry:
 	}
 	up_read(&curseg->journal_rwsem);
 	if (i >= 0) {
-		f2fs_up_read_trace(&nm_i->nat_tree_lock, &lc);
+		f2fs_up_read(&nm_i->nat_tree_lock);
 		goto sanity_check;
 	}
 
-	/* Fill node_info from nat block */
+	/* Fill node_info from nat page */
 	index = current_nat_addr(sbi, nid);
-	f2fs_up_read_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_up_read(&nm_i->nat_tree_lock);
 
-	entry = f2fs_get_meta_cache(sbi, index);
-	if (IS_ERR(entry))
-		return PTR_ERR(entry);
+	folio = f2fs_get_meta_folio(sbi, index);
+	if (IS_ERR(folio))
+		return PTR_ERR(folio);
 
-	nat_blk = cache_address(entry);
+	nat_blk = folio_address(folio);
 	ne = nat_blk->entries[nid - start_nid];
 	node_info_from_raw_nat(ni, &ne);
-	f2fs_put_cache(entry, true);
+	f2fs_folio_put(folio, true);
 sanity_check:
 	if (__is_valid_data_blkaddr(ni->blk_addr) &&
 		!f2fs_is_valid_blkaddr(sbi, ni->blk_addr,
@@ -667,7 +659,6 @@ sanity_check:
 			__builtin_return_address(0),
 			ni->ino, ni->nid, ni->blk_addr, ni->version, ni->flag);
 		f2fs_handle_error(sbi, ERROR_INCONSISTENT_NAT);
-		return -EFSCORRUPTED;
 	}
 
 	/* cache nat entry */
@@ -677,11 +668,11 @@ sanity_check:
 }
 
 /*
- * readahead MAX_RA_NODE number of node caches.
+ * readahead MAX_RA_NODE number of node pages.
  */
-static void f2fs_ra_node_caches(struct f2fs_cached_block *parent, int start, int n)
+static void f2fs_ra_node_pages(struct folio *parent, int start, int n)
 {
-	struct f2fs_sb_info *sbi = parent->cache->sbi;
+	struct f2fs_sb_info *sbi = F2FS_F_SB(parent);
 	struct blk_plug plug;
 	int i, end;
 	nid_t nid;
@@ -690,10 +681,10 @@ static void f2fs_ra_node_caches(struct f2fs_cached_block *parent, int start, int
 
 	/* Then, try readahead for siblings of the desired node */
 	end = start + n;
-	end = min_t(int, end, NIDS_PER_BLOCK(sbi));
+	end = min(end, (int)NIDS_PER_BLOCK);
 	for (i = start; i < end; i++) {
-		nid = get_nid(sbi, parent, i, false);
-		f2fs_ra_node_cache(sbi, nid);
+		nid = get_nid(parent, i, false);
+		f2fs_ra_node_page(sbi, nid);
 	}
 
 	blk_finish_plug(&plug);
@@ -701,11 +692,9 @@ static void f2fs_ra_node_caches(struct f2fs_cached_block *parent, int start, int
 
 pgoff_t f2fs_get_next_page_offset(struct dnode_of_data *dn, pgoff_t pgofs)
 {
-	struct f2fs_sb_info *sbi = F2FS_I_SB(dn->inode);
 	const long direct_index = ADDRS_PER_INODE(dn->inode);
 	const long direct_blks = ADDRS_PER_BLOCK(dn->inode);
-	const long indirect_blks = ADDRS_PER_BLOCK(dn->inode) *
-		NIDS_PER_BLOCK(sbi);
+	const long indirect_blks = ADDRS_PER_BLOCK(dn->inode) * NIDS_PER_BLOCK;
 	unsigned int skipped_unit = ADDRS_PER_BLOCK(dn->inode);
 	int cur_level = dn->cur_level;
 	int max_level = dn->max_level;
@@ -715,7 +704,7 @@ pgoff_t f2fs_get_next_page_offset(struct dnode_of_data *dn, pgoff_t pgofs)
 		return pgofs + 1;
 
 	while (max_level-- > cur_level)
-		skipped_unit *= NIDS_PER_BLOCK(sbi);
+		skipped_unit *= NIDS_PER_BLOCK;
 
 	switch (dn->max_level) {
 	case 3:
@@ -741,13 +730,11 @@ pgoff_t f2fs_get_next_page_offset(struct dnode_of_data *dn, pgoff_t pgofs)
 static int get_node_path(struct inode *inode, long block,
 				int offset[4], unsigned int noffset[4])
 {
-	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	const long direct_index = ADDRS_PER_INODE(inode);
 	const long direct_blks = ADDRS_PER_BLOCK(inode);
-	const long dptrs_per_blk = NIDS_PER_BLOCK(sbi);
-	const long indirect_blks = ADDRS_PER_BLOCK(inode) *
-		NIDS_PER_BLOCK(sbi);
-	const long dindirect_blks = indirect_blks * NIDS_PER_BLOCK(sbi);
+	const long dptrs_per_blk = NIDS_PER_BLOCK;
+	const long indirect_blks = ADDRS_PER_BLOCK(inode) * NIDS_PER_BLOCK;
+	const long dindirect_blks = indirect_blks * NIDS_PER_BLOCK;
 	int n = 0;
 	int level = 0;
 
@@ -759,7 +746,7 @@ static int get_node_path(struct inode *inode, long block,
 	}
 	block -= direct_index;
 	if (block < direct_blks) {
-		offset[n++] = NODE_DIR1_BLOCK(sbi);
+		offset[n++] = NODE_DIR1_BLOCK;
 		noffset[n] = 1;
 		offset[n] = block;
 		level = 1;
@@ -767,7 +754,7 @@ static int get_node_path(struct inode *inode, long block,
 	}
 	block -= direct_blks;
 	if (block < direct_blks) {
-		offset[n++] = NODE_DIR2_BLOCK(sbi);
+		offset[n++] = NODE_DIR2_BLOCK;
 		noffset[n] = 2;
 		offset[n] = block;
 		level = 1;
@@ -775,7 +762,7 @@ static int get_node_path(struct inode *inode, long block,
 	}
 	block -= direct_blks;
 	if (block < indirect_blks) {
-		offset[n++] = NODE_IND1_BLOCK(sbi);
+		offset[n++] = NODE_IND1_BLOCK;
 		noffset[n] = 3;
 		offset[n++] = block / direct_blks;
 		noffset[n] = 4 + offset[n - 1];
@@ -785,7 +772,7 @@ static int get_node_path(struct inode *inode, long block,
 	}
 	block -= indirect_blks;
 	if (block < indirect_blks) {
-		offset[n++] = NODE_IND2_BLOCK(sbi);
+		offset[n++] = NODE_IND2_BLOCK;
 		noffset[n] = 4 + dptrs_per_blk;
 		offset[n++] = block / direct_blks;
 		noffset[n] = 5 + dptrs_per_blk + offset[n - 1];
@@ -795,7 +782,7 @@ static int get_node_path(struct inode *inode, long block,
 	}
 	block -= indirect_blks;
 	if (block < dindirect_blks) {
-		offset[n++] = NODE_DIND_BLOCK(sbi);
+		offset[n++] = NODE_DIND_BLOCK;
 		noffset[n] = 5 + (dptrs_per_blk * 2);
 		offset[n++] = block / indirect_blks;
 		noffset[n] = 6 + (dptrs_per_blk * 2) +
@@ -814,8 +801,7 @@ got:
 	return level;
 }
 
-static struct f2fs_cached_block *f2fs_get_node_cache_ra(
-		struct f2fs_cached_block *parent, int start);
+static struct folio *f2fs_get_node_folio_ra(struct folio *parent, int start);
 
 /*
  * Caller should call f2fs_put_dnode(dn).
@@ -825,8 +811,8 @@ static struct f2fs_cached_block *f2fs_get_node_cache_ra(
 int f2fs_get_dnode_of_data(struct dnode_of_data *dn, pgoff_t index, int mode)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(dn->inode);
-	struct f2fs_cached_block *nentry[4];
-	struct f2fs_cached_block *parent = NULL;
+	struct folio *nfolio[4];
+	struct folio *parent = NULL;
 	int offset[4];
 	unsigned int noffset[4];
 	nid_t nids[4];
@@ -839,38 +825,26 @@ int f2fs_get_dnode_of_data(struct dnode_of_data *dn, pgoff_t index, int mode)
 
 	nids[0] = dn->inode->i_ino;
 
-	if (!dn->inode_entry) {
-		nentry[0] = f2fs_get_inode_cache(sbi, nids[0]);
-		if (IS_ERR(nentry[0])) {
-			err = PTR_ERR(nentry[0]);
-			/*
-			 * cp_error drops dirty node caches, so the inode block
-			 * of an inode that was never written reads as NEW_ADDR
-			 * and returns -ENOENT. It is not a hole; the inode is
-			 * gone. Callers treat -ENOENT as a hole and keep
-			 * looking block by block (e.g. fiemap up to maxbytes).
-			 */
-			if (err == -ENOENT && (f2fs_cp_error(sbi) ||
-					is_sbi_flag_set(sbi, SBI_IS_SHUTDOWN)))
-				err = -EIO;
-			return err;
-		}
+	if (!dn->inode_folio) {
+		nfolio[0] = f2fs_get_inode_folio(sbi, nids[0]);
+		if (IS_ERR(nfolio[0]))
+			return PTR_ERR(nfolio[0]);
 	} else {
-		nentry[0] = dn->inode_entry;
+		nfolio[0] = dn->inode_folio;
 	}
 
 	/* if inline_data is set, should not report any block indices */
 	if (f2fs_has_inline_data(dn->inode) && index) {
 		err = -ENOENT;
-		f2fs_put_cache(nentry[0], true);
+		f2fs_folio_put(nfolio[0], true);
 		goto release_out;
 	}
 
-	parent = nentry[0];
+	parent = nfolio[0];
 	if (level != 0)
-		nids[1] = get_nid(sbi, parent, offset[0], true);
-	dn->inode_entry = nentry[0];
-	dn->inode_entry_locked = true;
+		nids[1] = get_nid(parent, offset[0], true);
+	dn->inode_folio = nfolio[0];
+	dn->inode_folio_locked = true;
 
 	/* get indirect or direct nodes */
 	for (i = 1; i <= level; i++) {
@@ -883,59 +857,59 @@ int f2fs_get_dnode_of_data(struct dnode_of_data *dn, pgoff_t index, int mode)
 				"ino:%lu, nid:%u, level:%d, offset:%d",
 				dn->inode->i_ino, nids[i], level, offset[level]);
 			set_sbi_flag(sbi, SBI_NEED_FSCK);
-			goto release_caches;
+			goto release_pages;
 		}
 
 		if (!nids[i] && mode == ALLOC_NODE) {
 			/* alloc new node */
 			if (!f2fs_alloc_nid(sbi, &(nids[i]))) {
 				err = -ENOSPC;
-				goto release_caches;
+				goto release_pages;
 			}
 
 			dn->nid = nids[i];
-			nentry[i] = f2fs_new_node_cache(dn, noffset[i]);
-			if (IS_ERR(nentry[i])) {
+			nfolio[i] = f2fs_new_node_folio(dn, noffset[i]);
+			if (IS_ERR(nfolio[i])) {
 				f2fs_alloc_nid_failed(sbi, nids[i]);
-				err = PTR_ERR(nentry[i]);
-				goto release_caches;
+				err = PTR_ERR(nfolio[i]);
+				goto release_pages;
 			}
 
-			set_nid(sbi, parent, offset[i - 1], nids[i], i == 1);
+			set_nid(parent, offset[i - 1], nids[i], i == 1);
 			f2fs_alloc_nid_done(sbi, nids[i]);
 			done = true;
 		} else if (mode == LOOKUP_NODE_RA && i == level && level > 1) {
-			nentry[i] = f2fs_get_node_cache_ra(parent, offset[i - 1]);
-			if (IS_ERR(nentry[i])) {
-				err = PTR_ERR(nentry[i]);
-				goto release_caches;
+			nfolio[i] = f2fs_get_node_folio_ra(parent, offset[i - 1]);
+			if (IS_ERR(nfolio[i])) {
+				err = PTR_ERR(nfolio[i]);
+				goto release_pages;
 			}
 			done = true;
 		}
 		if (i == 1) {
-			dn->inode_entry_locked = false;
-			f2fs_unlock_cache(parent);
+			dn->inode_folio_locked = false;
+			folio_unlock(parent);
 		} else {
-			f2fs_put_cache(parent, true);
+			f2fs_folio_put(parent, true);
 		}
 
 		if (!done) {
-			nentry[i] = f2fs_get_node_cache(sbi, nids[i],
+			nfolio[i] = f2fs_get_node_folio(sbi, nids[i],
 						NODE_TYPE_NON_INODE);
-			if (IS_ERR(nentry[i])) {
-				err = PTR_ERR(nentry[i]);
-				f2fs_put_cache(nentry[0], false);
+			if (IS_ERR(nfolio[i])) {
+				err = PTR_ERR(nfolio[i]);
+				f2fs_folio_put(nfolio[0], false);
 				goto release_out;
 			}
 		}
 		if (i < level) {
-			parent = nentry[i];
-			nids[i + 1] = get_nid(sbi, parent, offset[i], false);
+			parent = nfolio[i];
+			nids[i + 1] = get_nid(parent, offset[i], false);
 		}
 	}
 	dn->nid = nids[level];
 	dn->ofs_in_node = offset[level];
-	dn->node_entry = nentry[level];
+	dn->node_folio = nfolio[level];
 	dn->data_blkaddr = f2fs_data_blkaddr(dn);
 
 	if (is_inode_flag_set(dn->inode, FI_COMPRESSED_FILE) &&
@@ -956,9 +930,9 @@ int f2fs_get_dnode_of_data(struct dnode_of_data *dn, pgoff_t index, int mode)
 		if (!c_len)
 			goto out;
 
-		blkaddr = data_blkaddr(dn->inode, dn->node_entry, ofs_in_node);
+		blkaddr = data_blkaddr(dn->inode, dn->node_folio, ofs_in_node);
 		if (blkaddr == COMPRESS_ADDR)
-			blkaddr = data_blkaddr(dn->inode, dn->node_entry,
+			blkaddr = data_blkaddr(dn->inode, dn->node_folio,
 						ofs_in_node + 1);
 
 		f2fs_update_read_extent_tree_range_compressed(dn->inode,
@@ -967,13 +941,13 @@ int f2fs_get_dnode_of_data(struct dnode_of_data *dn, pgoff_t index, int mode)
 out:
 	return 0;
 
-release_caches:
-	f2fs_put_cache(parent, true);
+release_pages:
+	f2fs_folio_put(parent, true);
 	if (i > 1)
-		f2fs_put_cache(nentry[0], false);
+		f2fs_folio_put(nfolio[0], false);
 release_out:
-	dn->inode_entry = NULL;
-	dn->node_entry = NULL;
+	dn->inode_folio = NULL;
+	dn->node_folio = NULL;
 	if (err == -ENOENT) {
 		dn->cur_level = i;
 		dn->max_level = level;
@@ -1014,15 +988,16 @@ static int truncate_node(struct dnode_of_data *dn)
 		f2fs_inode_synced(dn->inode);
 	}
 
-	f2fs_drop_cache_dirty(dn->node_entry);
+	clear_node_folio_dirty(dn->node_folio);
 	set_sbi_flag(sbi, SBI_IS_DIRTY);
 
-	index = dn->node_entry->index;
-	f2fs_put_cache(dn->node_entry, true);
+	index = dn->node_folio->index;
+	f2fs_folio_put(dn->node_folio, true);
 
-	f2fs_invalidate_node_cache(sbi, index);
+	invalidate_mapping_pages(NODE_MAPPING(sbi),
+			index, index);
 
-	dn->node_entry = NULL;
+	dn->node_folio = NULL;
 	trace_f2fs_truncate_node(dn->inode, dn->nid, ni.blk_addr);
 
 	return 0;
@@ -1031,35 +1006,35 @@ static int truncate_node(struct dnode_of_data *dn)
 static int truncate_dnode(struct dnode_of_data *dn)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(dn->inode);
-	struct f2fs_cached_block *entry;
+	struct folio *folio;
 	int err;
 
 	if (dn->nid == 0)
 		return 1;
 
 	/* get direct node */
-	entry = f2fs_get_node_cache(sbi, dn->nid, NODE_TYPE_NON_INODE);
-	if (PTR_ERR(entry) == -ENOENT)
+	folio = f2fs_get_node_folio(sbi, dn->nid, NODE_TYPE_NON_INODE);
+	if (PTR_ERR(folio) == -ENOENT)
 		return 1;
-	else if (IS_ERR(entry))
-		return PTR_ERR(entry);
+	else if (IS_ERR(folio))
+		return PTR_ERR(folio);
 
-	if (IS_INODE(sbi, entry) || ino_of_node(sbi, entry) != dn->inode->i_ino) {
+	if (IS_INODE(folio) || ino_of_node(folio) != dn->inode->i_ino) {
 		f2fs_err(sbi, "incorrect node reference, ino: %lu, nid: %u, ino_of_node: %u",
-				dn->inode->i_ino, dn->nid, ino_of_node(sbi, entry));
+				dn->inode->i_ino, dn->nid, ino_of_node(folio));
 		set_sbi_flag(sbi, SBI_NEED_FSCK);
 		f2fs_handle_error(sbi, ERROR_INVALID_NODE_REFERENCE);
-		f2fs_put_cache(entry, true);
+		f2fs_folio_put(folio, true);
 		return -EFSCORRUPTED;
 	}
 
 	/* Make dnode_of_data for parameter */
-	dn->node_entry = entry;
+	dn->node_folio = folio;
 	dn->ofs_in_node = 0;
 	f2fs_truncate_data_blocks_range(dn, ADDRS_PER_BLOCK(dn->inode));
 	err = truncate_node(dn);
 	if (err) {
-		f2fs_put_cache(entry, true);
+		f2fs_folio_put(folio, true);
 		return err;
 	}
 
@@ -1069,9 +1044,8 @@ static int truncate_dnode(struct dnode_of_data *dn)
 static int truncate_nodes(struct dnode_of_data *dn, unsigned int nofs,
 						int ofs, int depth)
 {
-	struct f2fs_sb_info *sbi = F2FS_I_SB(dn->inode);
 	struct dnode_of_data rdn = *dn;
-	struct f2fs_cached_block *entry;
+	struct folio *folio;
 	struct f2fs_node *rn;
 	nid_t child_nid;
 	unsigned int child_nofs;
@@ -1079,22 +1053,22 @@ static int truncate_nodes(struct dnode_of_data *dn, unsigned int nofs,
 	int i, ret;
 
 	if (dn->nid == 0)
-		return NIDS_PER_BLOCK(sbi) + 1;
+		return NIDS_PER_BLOCK + 1;
 
 	trace_f2fs_truncate_nodes_enter(dn->inode, dn->nid, dn->data_blkaddr);
 
-	entry = f2fs_get_node_cache(F2FS_I_SB(dn->inode), dn->nid,
+	folio = f2fs_get_node_folio(F2FS_I_SB(dn->inode), dn->nid,
 						NODE_TYPE_NON_INODE);
-	if (IS_ERR(entry)) {
-		trace_f2fs_truncate_nodes_exit(dn->inode, PTR_ERR(entry));
-		return PTR_ERR(entry);
+	if (IS_ERR(folio)) {
+		trace_f2fs_truncate_nodes_exit(dn->inode, PTR_ERR(folio));
+		return PTR_ERR(folio);
 	}
 
-	f2fs_ra_node_caches(entry, ofs, NIDS_PER_BLOCK(sbi));
+	f2fs_ra_node_pages(folio, ofs, NIDS_PER_BLOCK);
 
-	rn = CACHED_NODE(entry);
+	rn = F2FS_NODE(folio);
 	if (depth < 3) {
-		for (i = ofs; i < NIDS_PER_BLOCK(sbi); i++, freed++) {
+		for (i = ofs; i < NIDS_PER_BLOCK; i++, freed++) {
 			child_nid = le32_to_cpu(rn->in.nid[i]);
 			if (child_nid == 0)
 				continue;
@@ -1102,21 +1076,21 @@ static int truncate_nodes(struct dnode_of_data *dn, unsigned int nofs,
 			ret = truncate_dnode(&rdn);
 			if (ret < 0)
 				goto out_err;
-			if (set_nid(sbi, entry, i, 0, false))
+			if (set_nid(folio, i, 0, false))
 				dn->node_changed = true;
 		}
 	} else {
-		child_nofs = nofs + ofs * (NIDS_PER_BLOCK(sbi) + 1) + 1;
-		for (i = ofs; i < NIDS_PER_BLOCK(sbi); i++) {
+		child_nofs = nofs + ofs * (NIDS_PER_BLOCK + 1) + 1;
+		for (i = ofs; i < NIDS_PER_BLOCK; i++) {
 			child_nid = le32_to_cpu(rn->in.nid[i]);
 			if (child_nid == 0) {
-				child_nofs += NIDS_PER_BLOCK(sbi) + 1;
+				child_nofs += NIDS_PER_BLOCK + 1;
 				continue;
 			}
 			rdn.nid = child_nid;
 			ret = truncate_nodes(&rdn, child_nofs, 0, depth - 1);
-			if (ret == (NIDS_PER_BLOCK(sbi) + 1)) {
-				if (set_nid(sbi, entry, i, 0, false))
+			if (ret == (NIDS_PER_BLOCK + 1)) {
+				if (set_nid(folio, i, 0, false))
 					dn->node_changed = true;
 				child_nofs += ret;
 			} else if (ret < 0 && ret != -ENOENT) {
@@ -1128,19 +1102,19 @@ static int truncate_nodes(struct dnode_of_data *dn, unsigned int nofs,
 
 	if (!ofs) {
 		/* remove current indirect node */
-		dn->node_entry = entry;
+		dn->node_folio = folio;
 		ret = truncate_node(dn);
 		if (ret)
 			goto out_err;
 		freed++;
 	} else {
-		f2fs_put_cache(entry, true);
+		f2fs_folio_put(folio, true);
 	}
 	trace_f2fs_truncate_nodes_exit(dn->inode, freed);
 	return freed;
 
 out_err:
-	f2fs_put_cache(entry, true);
+	f2fs_folio_put(folio, true);
 	trace_f2fs_truncate_nodes_exit(dn->inode, ret);
 	return ret;
 }
@@ -1148,62 +1122,60 @@ out_err:
 static int truncate_partial_nodes(struct dnode_of_data *dn,
 			int *offset, int depth)
 {
-	struct f2fs_cached_block *entries[2];
+	struct folio *folios[2];
 	nid_t nid[3];
 	nid_t child_nid;
 	int err = 0;
 	int i;
 	int idx = depth - 2;
 
-	nid[0] = get_nid(F2FS_I_SB(dn->inode), dn->inode_entry, offset[0], true);
+	nid[0] = get_nid(dn->inode_folio, offset[0], true);
 	if (!nid[0])
 		return 0;
 
 	/* get indirect nodes in the path */
 	for (i = 0; i < idx + 1; i++) {
 		/* reference count'll be increased */
-		entries[i] = f2fs_get_node_cache(F2FS_I_SB(dn->inode), nid[i],
+		folios[i] = f2fs_get_node_folio(F2FS_I_SB(dn->inode), nid[i],
 							NODE_TYPE_NON_INODE);
-		if (IS_ERR(entries[i])) {
-			err = PTR_ERR(entries[i]);
+		if (IS_ERR(folios[i])) {
+			err = PTR_ERR(folios[i]);
 			idx = i - 1;
 			goto fail;
 		}
-		nid[i + 1] = get_nid(F2FS_I_SB(dn->inode), entries[i], offset[i + 1], false);
+		nid[i + 1] = get_nid(folios[i], offset[i + 1], false);
 	}
 
-	f2fs_ra_node_caches(entries[idx], offset[idx + 1],
-			   NIDS_PER_BLOCK(F2FS_I_SB(dn->inode)));
+	f2fs_ra_node_pages(folios[idx], offset[idx + 1], NIDS_PER_BLOCK);
 
 	/* free direct nodes linked to a partial indirect node */
-	for (i = offset[idx + 1];
-			i < NIDS_PER_BLOCK(F2FS_I_SB(dn->inode)); i++) {
-		child_nid = get_nid(F2FS_I_SB(dn->inode), entries[idx], i, false);
+	for (i = offset[idx + 1]; i < NIDS_PER_BLOCK; i++) {
+		child_nid = get_nid(folios[idx], i, false);
 		if (!child_nid)
 			continue;
 		dn->nid = child_nid;
 		err = truncate_dnode(dn);
 		if (err < 0)
 			goto fail;
-		if (set_nid(F2FS_I_SB(dn->inode), entries[idx], i, 0, false))
+		if (set_nid(folios[idx], i, 0, false))
 			dn->node_changed = true;
 	}
 
 	if (offset[idx + 1] == 0) {
-		dn->node_entry = entries[idx];
+		dn->node_folio = folios[idx];
 		dn->nid = nid[idx];
 		err = truncate_node(dn);
 		if (err)
 			goto fail;
 	} else {
-		f2fs_put_cache(entries[idx], true);
+		f2fs_folio_put(folios[idx], true);
 	}
 	offset[idx]++;
 	offset[idx + 1] = 0;
 	idx--;
 fail:
 	for (i = idx; i >= 0; i--)
-		f2fs_put_cache(entries[i], true);
+		f2fs_folio_put(folios[i], true);
 
 	trace_f2fs_truncate_partial_nodes(dn->inode, nid, depth, err);
 
@@ -1211,9 +1183,7 @@ fail:
 }
 
 /*
- * All the node blocks actually belong to the inode will be released.
- * If the level is 0, we will simply truncate the dnode,
- * or else we should do dynamic truncate for the node pointers with the depth.
+ * All the block addresses of data and nodes should be nullified.
  */
 int f2fs_truncate_inode_blocks(struct inode *inode, pgoff_t from)
 {
@@ -1222,7 +1192,7 @@ int f2fs_truncate_inode_blocks(struct inode *inode, pgoff_t from)
 	int level, offset[4], noffset[4];
 	unsigned int nofs = 0;
 	struct dnode_of_data dn;
-	struct f2fs_cached_block *entry;
+	struct folio *folio;
 
 	trace_f2fs_truncate_inode_blocks_enter(inode, from);
 
@@ -1239,14 +1209,14 @@ int f2fs_truncate_inode_blocks(struct inode *inode, pgoff_t from)
 		return level;
 	}
 
-	entry = f2fs_get_inode_cache(sbi, inode->i_ino);
-	if (IS_ERR(entry)) {
-		trace_f2fs_truncate_inode_blocks_exit(inode, PTR_ERR(entry));
-		return PTR_ERR(entry);
+	folio = f2fs_get_inode_folio(sbi, inode->i_ino);
+	if (IS_ERR(folio)) {
+		trace_f2fs_truncate_inode_blocks_exit(inode, PTR_ERR(folio));
+		return PTR_ERR(folio);
 	}
 
-	set_new_dnode(&dn, inode, entry, NULL, 0);
-	f2fs_unlock_cache(entry);
+	set_new_dnode(&dn, inode, folio, NULL, 0);
+	folio_unlock(folio);
 
 	switch (level) {
 	case 0:
@@ -1260,10 +1230,10 @@ int f2fs_truncate_inode_blocks(struct inode *inode, pgoff_t from)
 		err = truncate_partial_nodes(&dn, offset, level);
 		if (err < 0 && err != -ENOENT)
 			goto fail;
-		nofs += 1 + NIDS_PER_BLOCK(sbi);
+		nofs += 1 + NIDS_PER_BLOCK;
 		break;
 	case 3:
-		nofs = 5 + 2 * NIDS_PER_BLOCK(sbi);
+		nofs = 5 + 2 * NIDS_PER_BLOCK;
 		if (!offset[level - 1])
 			goto skip_partial;
 		err = truncate_partial_nodes(&dn, offset, level);
@@ -1276,21 +1246,28 @@ int f2fs_truncate_inode_blocks(struct inode *inode, pgoff_t from)
 
 skip_partial:
 	while (cont) {
-		dn.nid = get_nid(sbi, entry, offset[0], true);
-		if (offset[0] == NODE_DIR1_BLOCK(sbi) ||
-		    offset[0] == NODE_DIR2_BLOCK(sbi)) {
+		dn.nid = get_nid(folio, offset[0], true);
+		switch (offset[0]) {
+		case NODE_DIR1_BLOCK:
+		case NODE_DIR2_BLOCK:
 			err = truncate_dnode(&dn);
-		} else if (offset[0] == NODE_IND1_BLOCK(sbi) ||
-				offset[0] == NODE_IND2_BLOCK(sbi)) {
+			break;
+
+		case NODE_IND1_BLOCK:
+		case NODE_IND2_BLOCK:
 			err = truncate_nodes(&dn, nofs, offset[1], 2);
-		} else if (offset[0] == NODE_DIND_BLOCK(sbi)) {
+			break;
+
+		case NODE_DIND_BLOCK:
 			err = truncate_nodes(&dn, nofs, offset[1], 3);
 			cont = 0;
-		} else {
+			break;
+
+		default:
 			BUG();
 		}
 		if (err == -ENOENT) {
-			set_sbi_flag(sbi, SBI_NEED_FSCK);
+			set_sbi_flag(F2FS_F_SB(folio), SBI_NEED_FSCK);
 			f2fs_handle_error(sbi, ERROR_INVALID_BLKADDR);
 			f2fs_err_ratelimited(sbi,
 				"truncate node fail, ino:%lu, nid:%u, "
@@ -1301,42 +1278,42 @@ skip_partial:
 		}
 		if (err < 0)
 			goto fail;
-		if (offset[1] == 0 && get_nid(sbi, entry, offset[0], true)) {
-			f2fs_lock_cache(entry);
-			f2fs_bug_on(sbi, !f2fs_is_node_cache(entry));
-			set_nid(sbi, entry, offset[0], 0, true);
-			f2fs_unlock_cache(entry);
+		if (offset[1] == 0 && get_nid(folio, offset[0], true)) {
+			folio_lock(folio);
+			BUG_ON(!is_node_folio(folio));
+			set_nid(folio, offset[0], 0, true);
+			folio_unlock(folio);
 		}
 		offset[1] = 0;
 		offset[0]++;
 		nofs += err;
 	}
 fail:
-	f2fs_put_cache(entry, false);
+	f2fs_folio_put(folio, false);
 	trace_f2fs_truncate_inode_blocks_exit(inode, err);
 	return err > 0 ? 0 : err;
 }
 
-/* caller must lock inode cached block */
+/* caller must lock inode page */
 int f2fs_truncate_xattr_node(struct inode *inode)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	nid_t nid = F2FS_I(inode)->i_xattr_nid;
 	struct dnode_of_data dn;
-	struct f2fs_cached_block *nentry;
+	struct folio *nfolio;
 	int err;
 
 	if (!nid)
 		return 0;
 
-	nentry = f2fs_get_xnode_cache(sbi, nid);
-	if (IS_ERR(nentry))
-		return PTR_ERR(nentry);
+	nfolio = f2fs_get_xnode_folio(sbi, nid);
+	if (IS_ERR(nfolio))
+		return PTR_ERR(nfolio);
 
-	set_new_dnode(&dn, inode, NULL, nentry, nid);
+	set_new_dnode(&dn, inode, NULL, nfolio, nid);
 	err = truncate_node(&dn);
 	if (err) {
-		f2fs_put_cache(nentry, true);
+		f2fs_folio_put(nfolio, true);
 		return err;
 	}
 
@@ -1349,7 +1326,7 @@ int f2fs_truncate_xattr_node(struct inode *inode)
  * Caller should grab and release a rwsem by calling f2fs_lock_op() and
  * f2fs_unlock_op().
  */
-int f2fs_remove_inode_cache(struct inode *inode)
+int f2fs_remove_inode_page(struct inode *inode)
 {
 	struct dnode_of_data dn;
 	int err;
@@ -1379,12 +1356,12 @@ int f2fs_remove_inode_cache(struct inode *inode)
 
 	if (unlikely(inode->i_blocks != 0 && inode->i_blocks != 8)) {
 		f2fs_warn(F2FS_I_SB(inode),
-			"f2fs_remove_inode_cache: inconsistent i_blocks, ino:%lu, iblocks:%llu",
+			"f2fs_remove_inode_page: inconsistent i_blocks, ino:%lu, iblocks:%llu",
 			inode->i_ino, (unsigned long long)inode->i_blocks);
 		set_sbi_flag(F2FS_I_SB(inode), SBI_NEED_FSCK);
 	}
 
-	/* will put inode & node cached blocks */
+	/* will put inode & node pages */
 	err = truncate_node(&dn);
 	if (err) {
 		f2fs_put_dnode(&dn);
@@ -1393,30 +1370,30 @@ int f2fs_remove_inode_cache(struct inode *inode)
 	return 0;
 }
 
-struct f2fs_cached_block *f2fs_new_inode_cache(struct inode *inode)
+struct folio *f2fs_new_inode_folio(struct inode *inode)
 {
 	struct dnode_of_data dn;
 
-	/* allocate inode block for new inode */
+	/* allocate inode page for new inode */
 	set_new_dnode(&dn, inode, NULL, NULL, inode->i_ino);
 
-	/* caller should f2fs_put_cache(entry, true); */
-	return f2fs_new_node_cache(&dn, 0);
+	/* caller should f2fs_folio_put(folio, true); */
+	return f2fs_new_node_folio(&dn, 0);
 }
 
-struct f2fs_cached_block *f2fs_new_node_cache(struct dnode_of_data *dn, unsigned int ofs)
+struct folio *f2fs_new_node_folio(struct dnode_of_data *dn, unsigned int ofs)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(dn->inode);
 	struct node_info new_ni;
-	struct f2fs_cached_block *entry;
+	struct folio *folio;
 	int err;
 
 	if (unlikely(is_inode_flag_set(dn->inode, FI_NO_ALLOC)))
 		return ERR_PTR(-EPERM);
 
-	entry = f2fs_grab_node_cache(sbi, dn->nid);
-	if (IS_ERR(entry))
-		return entry;
+	folio = f2fs_grab_cache_folio(NODE_MAPPING(sbi), dn->nid, false);
+	if (IS_ERR(folio))
+		return folio;
 
 	if (unlikely((err = inc_valid_node_count(sbi, dn->inode, !ofs))))
 		goto fail;
@@ -1432,7 +1409,7 @@ struct f2fs_cached_block *f2fs_new_node_cache(struct dnode_of_data *dn, unsigned
 		dec_valid_node_count(sbi, dn->inode, !ofs);
 		set_sbi_flag(sbi, SBI_NEED_FSCK);
 		f2fs_warn_ratelimited(sbi,
-			"f2fs_new_node_cache: inconsistent nat entry, "
+			"f2fs_new_node_folio: inconsistent nat entry, "
 			"ino:%u, nid:%u, blkaddr:%u, ver:%u, flag:%u",
 			new_ni.ino, new_ni.nid, new_ni.blk_addr,
 			new_ni.version, new_ni.flag);
@@ -1447,11 +1424,12 @@ struct f2fs_cached_block *f2fs_new_node_cache(struct dnode_of_data *dn, unsigned
 	new_ni.version = 0;
 	set_node_addr(sbi, &new_ni, NEW_ADDR, false);
 
-	f2fs_cache_wait_writeback(entry);
-	fill_node_footer(sbi, entry, dn->nid, dn->inode->i_ino, ofs, true);
-	set_cold_node(sbi, entry, S_ISDIR(dn->inode->i_mode));
-	f2fs_cache_set_uptodate(entry);
-	if (f2fs_mark_cache_dirty(entry))
+	f2fs_folio_wait_writeback(folio, NODE, true, true);
+	fill_node_footer(folio, dn->nid, dn->inode->i_ino, ofs, true);
+	set_cold_node(folio, S_ISDIR(dn->inode->i_mode));
+	if (!folio_test_uptodate(folio))
+		folio_mark_uptodate(folio);
+	if (folio_mark_dirty(folio))
 		dn->node_changed = true;
 
 	if (f2fs_has_xattr_block(ofs))
@@ -1459,67 +1437,66 @@ struct f2fs_cached_block *f2fs_new_node_cache(struct dnode_of_data *dn, unsigned
 
 	if (ofs == 0)
 		inc_valid_inode_count(sbi);
-	return entry;
+	return folio;
 fail:
-	f2fs_drop_cache_dirty(entry);
-	f2fs_put_cache(entry, true);
+	clear_node_folio_dirty(folio);
+	f2fs_folio_put(folio, true);
 	return ERR_PTR(err);
 }
 
 /*
  * Caller should do after getting the following values.
- * 0: f2fs_put_cache(cache, false)
- * LOCKED_CACHE or error: f2fs_put_cache(entry, true)
+ * 0: f2fs_folio_put(folio, false)
+ * LOCKED_PAGE or error: f2fs_folio_put(folio, true)
  */
-static int read_node_cache(struct f2fs_cached_block *entry, blk_opf_t op_flags)
+static int read_node_folio(struct folio *folio, blk_opf_t op_flags)
 {
-	struct f2fs_sb_info *sbi = entry->cache->sbi;
+	struct f2fs_sb_info *sbi = F2FS_F_SB(folio);
 	struct node_info ni;
 	struct f2fs_io_info fio = {
 		.sbi = sbi,
 		.type = NODE,
 		.op = REQ_OP_READ,
 		.op_flags = op_flags,
+		.folio = folio,
 		.encrypted_page = NULL,
-		.cache_entry = entry,
-		.is_cache = 1,
 	};
 	int err;
 
-	if (f2fs_cache_test_uptodate(entry)) {
-		if (!f2fs_inode_chksum_verify(sbi, entry)) {
-			f2fs_cache_clear_uptodate(entry);
+	if (folio_test_uptodate(folio)) {
+		if (!f2fs_inode_chksum_verify(sbi, folio)) {
+			folio_clear_uptodate(folio);
 			return -EFSBADCRC;
 		}
-		return LOCKED_CACHE;
+		return LOCKED_PAGE;
 	}
 
-	err = f2fs_get_node_info(sbi, entry->index, &ni, false);
+	err = f2fs_get_node_info(sbi, folio->index, &ni, false);
 	if (err)
 		return err;
 
-	/* NEW_ADDR can be seen, after cp_error drops some dirty node caches */
+	/* NEW_ADDR can be seen, after cp_error drops some dirty node pages */
 	if (unlikely(ni.blk_addr == NULL_ADDR || ni.blk_addr == NEW_ADDR)) {
-		f2fs_cache_clear_uptodate(entry);
+		folio_clear_uptodate(folio);
 		return -ENOENT;
 	}
 
 	fio.new_blkaddr = fio.old_blkaddr = ni.blk_addr;
 
-	err = f2fs_submit_cache_read(&fio);
+	err = f2fs_submit_page_bio(&fio);
+
 	if (!err)
-		f2fs_update_iostat(sbi, NULL, FS_NODE_READ_IO,
-				   F2FS_BLKSIZE(sbi));
+		f2fs_update_iostat(sbi, NULL, FS_NODE_READ_IO, F2FS_BLKSIZE);
 
 	return err;
 }
 
 /*
- * Readahead a node cache
+ * Readahead a node page
  */
-void f2fs_ra_node_cache(struct f2fs_sb_info *sbi, nid_t nid)
+void f2fs_ra_node_page(struct f2fs_sb_info *sbi, nid_t nid)
 {
-	struct f2fs_cached_block *entry;
+	struct folio *afolio;
 	int err;
 
 	if (!nid)
@@ -1527,29 +1504,29 @@ void f2fs_ra_node_cache(struct f2fs_sb_info *sbi, nid_t nid)
 	if (f2fs_check_nid_range(sbi, nid))
 		return;
 
-	entry = xa_load(&NODE_CACHE(sbi)->root, nid);
-	if (entry)
+	afolio = xa_load(&NODE_MAPPING(sbi)->i_pages, nid);
+	if (afolio)
 		return;
 
-	entry = f2fs_grab_node_cache(sbi, nid);
-	if (IS_ERR(entry))
+	afolio = f2fs_grab_cache_folio(NODE_MAPPING(sbi), nid, false);
+	if (IS_ERR(afolio))
 		return;
 
-	err = read_node_cache(entry, REQ_RAHEAD);
-	f2fs_put_cache(entry, err ? true : false);
+	err = read_node_folio(afolio, REQ_RAHEAD);
+	f2fs_folio_put(afolio, err ? true : false);
 }
 
 int f2fs_sanity_check_node_footer(struct f2fs_sb_info *sbi,
-					struct f2fs_cached_block *entry, pgoff_t nid,
+					struct folio *folio, pgoff_t nid,
 					enum node_type ntype, bool in_irq)
 {
 	bool is_inode, is_xnode;
 
-	if (unlikely(nid != nid_of_node(sbi, entry)))
+	if (unlikely(nid != nid_of_node(folio)))
 		goto out_err;
 
-	is_inode = IS_INODE(sbi, entry);
-	is_xnode = f2fs_has_xattr_block(ofs_of_node(sbi, entry));
+	is_inode = IS_INODE(folio);
+	is_xnode = f2fs_has_xattr_block(ofs_of_node(folio));
 
 	switch (ntype) {
 	case NODE_TYPE_REGULAR:
@@ -1582,18 +1559,18 @@ out_err:
 	set_sbi_flag(sbi, SBI_NEED_FSCK);
 	f2fs_warn_ratelimited(sbi, "inconsistent node block, node_type:%d, nid:%lu, "
 		"node_footer[nid:%u,ino:%u,ofs:%u,cpver:%llu,blkaddr:%u]",
-		ntype, nid, nid_of_node(sbi, entry), ino_of_node(sbi, entry),
-		ofs_of_node(sbi, entry), cpver_of_node(sbi, entry),
-		next_blkaddr_of_node(sbi, entry));
+		ntype, nid, nid_of_node(folio), ino_of_node(folio),
+		ofs_of_node(folio), cpver_of_node(folio),
+		next_blkaddr_of_node(folio));
 
 	f2fs_handle_error(sbi, ERROR_INCONSISTENT_FOOTER);
 	return -EFSCORRUPTED;
 }
 
-static struct f2fs_cached_block *__get_node_cache(struct f2fs_sb_info *sbi, pgoff_t nid,
-		struct f2fs_cached_block *parent, int start, enum node_type ntype)
+static struct folio *__get_node_folio(struct f2fs_sb_info *sbi, pgoff_t nid,
+		struct folio *parent, int start, enum node_type ntype)
 {
-	struct f2fs_cached_block *entry;
+	struct folio *folio;
 	int err;
 
 	if (!nid)
@@ -1601,71 +1578,71 @@ static struct f2fs_cached_block *__get_node_cache(struct f2fs_sb_info *sbi, pgof
 	if (f2fs_check_nid_range(sbi, nid))
 		return ERR_PTR(-EINVAL);
 repeat:
-	entry = f2fs_grab_node_cache(sbi, nid);
-	if (IS_ERR(entry))
-		return entry;
+	folio = f2fs_grab_cache_folio(NODE_MAPPING(sbi), nid, false);
+	if (IS_ERR(folio))
+		return folio;
 
-	err = read_node_cache(entry, 0);
+	err = read_node_folio(folio, 0);
 	if (err < 0)
 		goto out_put_err;
-	if (err == LOCKED_CACHE)
-		goto entry_hit;
+	if (err == LOCKED_PAGE)
+		goto page_hit;
 
 	if (parent)
-		f2fs_ra_node_caches(parent, start + 1, MAX_RA_NODE);
+		f2fs_ra_node_pages(parent, start + 1, MAX_RA_NODE);
 
-	f2fs_lock_cache(entry);
+	folio_lock(folio);
 
-	if (unlikely(!f2fs_is_node_cache(entry))) {
-		f2fs_put_cache(entry, true);
+	if (unlikely(!is_node_folio(folio))) {
+		f2fs_folio_put(folio, true);
 		goto repeat;
 	}
 
-	if (unlikely(!f2fs_cache_test_uptodate(entry))) {
+	if (unlikely(!folio_test_uptodate(folio))) {
 		err = -EIO;
 		goto out_put_err;
 	}
 
-	if (!f2fs_inode_chksum_verify(sbi, entry)) {
+	if (!f2fs_inode_chksum_verify(sbi, folio)) {
 		err = -EFSBADCRC;
 		goto out_err;
 	}
-entry_hit:
-	err = f2fs_sanity_check_node_footer(sbi, entry, nid, ntype, false);
+page_hit:
+	err = f2fs_sanity_check_node_footer(sbi, folio, nid, ntype, false);
 	if (!err)
-		return entry;
+		return folio;
 out_err:
-	f2fs_drop_cache_dirty(entry);
+	folio_clear_uptodate(folio);
 out_put_err:
 	/* ENOENT comes from read_node_folio which is not an error. */
 	if (err != -ENOENT)
-		f2fs_handle_page_eio(sbi, entry->index, NODE);
-	f2fs_put_cache(entry, true);
+		f2fs_handle_page_eio(sbi, folio, NODE);
+	f2fs_folio_put(folio, true);
 	return ERR_PTR(err);
 }
 
-struct f2fs_cached_block *f2fs_get_node_cache(struct f2fs_sb_info *sbi, pgoff_t nid,
+struct folio *f2fs_get_node_folio(struct f2fs_sb_info *sbi, pgoff_t nid,
 						enum node_type node_type)
 {
-	return __get_node_cache(sbi, nid, NULL, 0, node_type);
+	return __get_node_folio(sbi, nid, NULL, 0, node_type);
 }
 
-struct f2fs_cached_block *f2fs_get_inode_cache(struct f2fs_sb_info *sbi, pgoff_t ino)
+struct folio *f2fs_get_inode_folio(struct f2fs_sb_info *sbi, pgoff_t ino)
 {
-	return __get_node_cache(sbi, ino, NULL, 0, NODE_TYPE_INODE);
+	return __get_node_folio(sbi, ino, NULL, 0, NODE_TYPE_INODE);
 }
 
-struct f2fs_cached_block *f2fs_get_xnode_cache(struct f2fs_sb_info *sbi, pgoff_t xnid)
+struct folio *f2fs_get_xnode_folio(struct f2fs_sb_info *sbi, pgoff_t xnid)
 {
-	return __get_node_cache(sbi, xnid, NULL, 0, NODE_TYPE_XATTR);
+	return __get_node_folio(sbi, xnid, NULL, 0, NODE_TYPE_XATTR);
 }
 
-static struct f2fs_cached_block *f2fs_get_node_cache_ra(struct f2fs_cached_block *parent, int start)
+static struct folio *f2fs_get_node_folio_ra(struct folio *parent, int start)
 {
-	struct f2fs_sb_info *sbi = parent->cache->sbi;
-	nid_t nid = get_nid(sbi, parent, start, false);
+	struct f2fs_sb_info *sbi = F2FS_F_SB(parent);
+	nid_t nid = get_nid(parent, start, false);
 
-	return __get_node_cache(sbi, nid, parent, start, NODE_TYPE_NON_IXNODE);
+	return __get_node_folio(sbi, nid, parent, start, NODE_TYPE_NON_IXNODE);
 }
 
 static void flush_inline_data(struct f2fs_sb_info *sbi, nid_t ino)
@@ -1704,106 +1681,110 @@ iput_out:
 	iput(inode);
 }
 
-static struct f2fs_cached_block *last_fsync_dnode(struct f2fs_sb_info *sbi, nid_t ino)
+static struct folio *last_fsync_dnode(struct f2fs_sb_info *sbi, nid_t ino)
 {
-	pgoff_t index = 0;
-	struct f2fs_cached_block *entries[F2FS_ONSTACK_CACHES];
-	struct f2fs_cached_block *last_entry = NULL;
-	unsigned int nr;
+	pgoff_t index;
+	struct folio_batch fbatch;
+	struct folio *last_folio = NULL;
+	int nr_folios;
 
-	while ((nr = f2fs_cache_gang_lookup_tag(NODE_CACHE(sbi),
-				entries, &index, F2FS_ONSTACK_CACHES,
-				F2FS_CACHE_TAG_DIRTY))) {
+	folio_batch_init(&fbatch);
+	index = 0;
+
+	while ((nr_folios = filemap_get_folios_tag(NODE_MAPPING(sbi), &index,
+					(pgoff_t)-1, PAGECACHE_TAG_DIRTY,
+					&fbatch))) {
 		int i;
 
-		for (i = 0; i < nr; i++) {
-			struct f2fs_cached_block *entry = entries[i];
+		for (i = 0; i < nr_folios; i++) {
+			struct folio *folio = fbatch.folios[i];
 
 			if (unlikely(f2fs_cp_error(sbi))) {
-				f2fs_put_cache(last_entry, false);
-				f2fs_cache_gang_release(entries, nr);
+				f2fs_folio_put(last_folio, false);
+				folio_batch_release(&fbatch);
 				return ERR_PTR(-EIO);
 			}
 
-			if (!IS_DNODE(sbi, entry) || !is_cold_node(sbi, entry))
+			if (!IS_DNODE(folio) || !is_cold_node(folio))
 				continue;
-			if (ino_of_node(sbi, entry) != ino)
+			if (ino_of_node(folio) != ino)
 				continue;
 
-			f2fs_lock_cache(entry);
+			folio_lock(folio);
 
-			if (unlikely(!f2fs_is_node_cache(entry))) {
+			if (unlikely(!is_node_folio(folio))) {
 continue_unlock:
-				f2fs_unlock_cache(entry);
+				folio_unlock(folio);
 				continue;
 			}
-			if (ino_of_node(sbi, entry) != ino)
+			if (ino_of_node(folio) != ino)
 				goto continue_unlock;
 
-			if (!f2fs_cache_test_dirty(entry)) {
+			if (!folio_test_dirty(folio)) {
 				/* someone wrote it for us */
 				goto continue_unlock;
 			}
 
-			if (last_entry)
-				f2fs_put_cache(last_entry, false);
+			if (last_folio)
+				f2fs_folio_put(last_folio, false);
 
-			f2fs_cache_get(entry);
-			last_entry = entry;
-			f2fs_unlock_cache(entry);
+			folio_get(folio);
+			last_folio = folio;
+			folio_unlock(folio);
 		}
-		f2fs_cache_gang_release(entries, nr);
+		folio_batch_release(&fbatch);
 		cond_resched();
 	}
-	return last_entry;
+	return last_folio;
 }
 
-static bool __write_node_cache(struct f2fs_cached_block *entry,
-				bool atomic, bool do_fsync, bool *submitted,
-				bool sync, bool do_balance,
-				enum iostat_type io_type, unsigned int *seq_id)
+static bool __write_node_folio(struct folio *folio, bool atomic, bool do_fsync,
+				bool *submitted, struct writeback_control *wbc,
+				bool do_balance, enum iostat_type io_type,
+				unsigned int *seq_id)
 {
-	struct f2fs_sb_info *sbi = entry->cache->sbi;
+	struct f2fs_sb_info *sbi = F2FS_F_SB(folio);
 	nid_t nid;
 	struct node_info ni;
 	struct f2fs_io_info fio = {
 		.sbi = sbi,
-		.ino = ino_of_node(sbi, entry),
+		.ino = ino_of_node(folio),
 		.type = NODE,
 		.op = REQ_OP_WRITE,
-		.op_flags = sync ? REQ_SYNC : REQ_BACKGROUND,
-		.cache_entry = entry,
+		.op_flags = wbc_to_write_flags(wbc),
+		.folio = folio,
 		.encrypted_page = NULL,
 		.submitted = 0,
 		.io_type = io_type,
-		.is_cache = true,
+		.io_wbc = wbc,
 	};
 	struct f2fs_lock_context lc;
 	unsigned int seq;
 
+	trace_f2fs_writepage(folio, NODE);
+
 	if (unlikely(f2fs_cp_error(sbi))) {
-		/* keep node caches in remount-ro mode */
+		/* keep node pages in remount-ro mode */
 		if (F2FS_OPTION(sbi).errors == MOUNT_ERRORS_READONLY)
 			goto redirty_out;
-		f2fs_cache_clear_uptodate(entry);
-		f2fs_cache_update_tag(entry, F2FS_CACHE_TAG_DIRTY,
-					F2FS_CACHE_TAG_NONE);
-		dec_cache_count(entry->cache->sbi, F2FS_DIRTY_NODES);
-		f2fs_unlock_cache(entry);
+		folio_clear_uptodate(folio);
+		dec_page_count(sbi, F2FS_DIRTY_NODES);
+		folio_unlock(folio);
 		return true;
 	}
 
 	if (unlikely(is_sbi_flag_set(sbi, SBI_POR_DOING)))
 		goto redirty_out;
 
-	if (!is_sbi_flag_set(sbi, SBI_CP_DISABLED) && !sync &&
-			IS_DNODE(sbi, entry) && is_cold_node(sbi, entry))
+	if (!is_sbi_flag_set(sbi, SBI_CP_DISABLED) &&
+			wbc->sync_mode == WB_SYNC_NONE &&
+			IS_DNODE(folio) && is_cold_node(folio))
 		goto redirty_out;
 
-	/* get old block addr of this node cache */
-	nid = nid_of_node(sbi, entry);
+	/* get old block addr of this node page */
+	nid = nid_of_node(folio);
 
-	if (f2fs_sanity_check_node_footer(sbi, entry, entry->index,
+	if (f2fs_sanity_check_node_footer(sbi, folio, nid,
 					NODE_TYPE_REGULAR, false)) {
 		f2fs_stop_checkpoint(sbi, false, STOP_CP_REASON_CORRUPTED_NID);
 		goto redirty_out;
@@ -1814,14 +1795,12 @@ static bool __write_node_cache(struct f2fs_cached_block *entry,
 
 	f2fs_down_read_trace(&sbi->node_write, &lc);
 
-	/* This cache is already truncated */
+	/* This page is already truncated */
 	if (unlikely(ni.blk_addr == NULL_ADDR)) {
-		f2fs_cache_clear_uptodate(entry);
-		f2fs_cache_update_tag(entry, F2FS_CACHE_TAG_DIRTY,
-					F2FS_CACHE_TAG_NONE);
-		dec_cache_count(entry->cache->sbi, F2FS_DIRTY_NODES);
+		folio_clear_uptodate(folio);
+		dec_page_count(sbi, F2FS_DIRTY_NODES);
 		f2fs_up_read_trace(&sbi->node_write, &lc);
-		f2fs_unlock_cache(entry);
+		folio_unlock(folio);
 		return true;
 	}
 
@@ -1835,28 +1814,28 @@ static bool __write_node_cache(struct f2fs_cached_block *entry,
 	if (atomic && !test_opt(sbi, NOBARRIER))
 		fio.op_flags |= REQ_PREFLUSH | REQ_FUA;
 
-	set_dentry_mark(sbi, entry, false);
-	set_fsync_mark(sbi, entry, do_fsync);
-	if (IS_INODE(sbi, entry) && (atomic || is_fsync_dnode(sbi, entry)))
-		set_dentry_mark(sbi, entry,
-			f2fs_need_dentry_mark(sbi, ino_of_node(sbi, entry)));
+	set_dentry_mark(folio, false);
+	set_fsync_mark(folio, do_fsync);
+	if (IS_INODE(folio) && (atomic || is_fsync_dnode(folio)))
+		set_dentry_mark(folio,
+				f2fs_need_dentry_mark(sbi, ino_of_node(folio)));
 
-	/* should add to global list before clearing CACHE status */
-	if (f2fs_in_warm_node_list(sbi, entry)) {
-		seq = f2fs_add_fsync_node_entry(sbi, entry);
+	/* should add to global list before clearing PAGECACHE status */
+	if (f2fs_in_warm_node_list(folio)) {
+		seq = f2fs_add_fsync_node_entry(sbi, folio);
 		if (seq_id)
 			*seq_id = seq;
 	}
 
-	f2fs_start_cache_writeback(entry);
+	folio_start_writeback(folio);
 
 	fio.old_blkaddr = ni.blk_addr;
-	f2fs_do_write_node_cache(nid, &fio);
-	set_node_addr(sbi, &ni, fio.new_blkaddr, is_fsync_dnode(sbi, entry));
-	dec_cache_count(sbi, F2FS_DIRTY_NODES);
+	f2fs_do_write_node_page(nid, &fio);
+	set_node_addr(sbi, &ni, fio.new_blkaddr, is_fsync_dnode(folio));
+	dec_page_count(sbi, F2FS_DIRTY_NODES);
 	f2fs_up_read_trace(&sbi->node_write, &lc);
 
-	f2fs_unlock_cache(entry);
+	folio_unlock(folio);
 
 	if (unlikely(f2fs_cp_error(sbi))) {
 		f2fs_submit_merged_write(sbi, NODE);
@@ -1870,167 +1849,168 @@ static bool __write_node_cache(struct f2fs_cached_block *entry,
 	return true;
 
 redirty_out:
-	f2fs_cache_set_dirty(entry);
-	f2fs_unlock_cache(entry);
+	folio_redirty_for_writepage(wbc, folio);
+	folio_unlock(folio);
 	return false;
 }
 
-int f2fs_write_node_cache(struct f2fs_cached_block *node_entry, int sync_mode,
+int f2fs_write_single_node_folio(struct folio *node_folio, int sync_mode,
 			bool mark_dirty, enum iostat_type io_type)
 {
 	int err = 0;
+	struct writeback_control wbc = {
+		.sync_mode = WB_SYNC_ALL,
+		.nr_to_write = 1,
+	};
 
 	if (!sync_mode) {
-		/* set cache dirty and write it */
-		if (!f2fs_cache_test_writeback(node_entry))
-			f2fs_mark_cache_dirty(node_entry);
-		goto out_entry;
+		/* set page dirty and write it */
+		if (!folio_test_writeback(node_folio))
+			folio_mark_dirty(node_folio);
+		goto out_folio;
 	}
 
-	f2fs_cache_wait_writeback(node_entry);
+	f2fs_folio_wait_writeback(node_folio, NODE, true, true);
 
 	if (mark_dirty)
-		f2fs_mark_cache_dirty(node_entry);
-	else if (!f2fs_cache_test_dirty(node_entry))
-		goto out_entry;
+		folio_mark_dirty(node_folio);
+	else if (!folio_test_dirty(node_folio))
+		goto out_folio;
 
-	if (!f2fs_cache_test_and_clear_dirty(node_entry)) {
+	if (!folio_clear_dirty_for_io(node_folio)) {
 		err = -EAGAIN;
-		goto out_entry;
+		goto out_folio;
 	}
 
-	if (!__write_node_cache(node_entry, false, false, NULL,
-				true, false, io_type, NULL))
+	if (!__write_node_folio(node_folio, false, false, NULL,
+				&wbc, false, io_type, NULL))
 		err = -EAGAIN;
-	goto release_entry;
-out_entry:
-	f2fs_unlock_cache(node_entry);
-release_entry:
-	f2fs_put_cache(node_entry, false);
+	goto release_folio;
+out_folio:
+	folio_unlock(node_folio);
+release_folio:
+	f2fs_folio_put(node_folio, false);
 	return err;
 }
 
-int f2fs_move_node_cache(struct f2fs_cached_block *entry, int gc_type)
+int f2fs_move_node_folio(struct folio *node_folio, int gc_type)
 {
-	return f2fs_write_node_cache(entry, gc_type == FG_GC,
+	return f2fs_write_single_node_folio(node_folio, gc_type == FG_GC,
 			true, FS_GC_NODE_IO);
 }
 
-int f2fs_fsync_node_caches(struct f2fs_sb_info *sbi, struct inode *inode,
-					bool atomic, unsigned int *seq_id)
+int f2fs_fsync_node_pages(struct f2fs_sb_info *sbi, struct inode *inode,
+			struct writeback_control *wbc, bool atomic,
+			unsigned int *seq_id)
 {
 	pgoff_t index;
-	struct f2fs_cached_block *entries[F2FS_ONSTACK_CACHES];
+	struct folio_batch fbatch;
 	int ret = 0;
-	struct f2fs_cached_block *last_entry = NULL;
+	struct folio *last_folio = NULL;
 	bool marked = false;
 	nid_t ino = inode->i_ino;
-	int nr;
+	int nr_folios;
 	int nwritten = 0;
 
 	if (atomic) {
-		last_entry = last_fsync_dnode(sbi, ino);
-		if (IS_ERR_OR_NULL(last_entry))
-			return PTR_ERR_OR_ZERO(last_entry);
+		last_folio = last_fsync_dnode(sbi, ino);
+		if (IS_ERR_OR_NULL(last_folio))
+			return PTR_ERR_OR_ZERO(last_folio);
 	}
 retry:
+	folio_batch_init(&fbatch);
 	index = 0;
 
-	while ((nr = f2fs_cache_gang_lookup_tag(NODE_CACHE(sbi),
-				entries, &index, F2FS_ONSTACK_CACHES,
-				F2FS_CACHE_TAG_DIRTY))) {
+	while ((nr_folios = filemap_get_folios_tag(NODE_MAPPING(sbi), &index,
+					(pgoff_t)-1, PAGECACHE_TAG_DIRTY,
+					&fbatch))) {
 		int i;
 
-		for (i = 0; i < nr; i++) {
-			struct f2fs_cached_block *entry = entries[i];
+		for (i = 0; i < nr_folios; i++) {
+			struct folio *folio = fbatch.folios[i];
 			bool submitted = false;
 			bool do_fsync = false;
 
 			if (unlikely(f2fs_cp_error(sbi))) {
-				f2fs_put_cache(last_entry, false);
-				f2fs_cache_gang_release(entries, nr);
+				f2fs_folio_put(last_folio, false);
+				folio_batch_release(&fbatch);
 				ret = -EIO;
 				goto out;
 			}
 
-			if (!IS_DNODE(sbi, entry) || !is_cold_node(sbi, entry))
+			if (!IS_DNODE(folio) || !is_cold_node(folio))
 				continue;
-			if (ino_of_node(sbi, entry) != ino)
+			if (ino_of_node(folio) != ino)
 				continue;
 
-			f2fs_lock_cache(entry);
+			folio_lock(folio);
 
-			if (unlikely(!f2fs_is_node_cache(entry))) {
+			if (unlikely(!is_node_folio(folio))) {
 continue_unlock:
-				f2fs_unlock_cache(entry);
+				folio_unlock(folio);
 				continue;
 			}
-			if (ino_of_node(sbi, entry) != ino)
+			if (ino_of_node(folio) != ino)
 				goto continue_unlock;
 
-			if (!f2fs_cache_test_dirty(entry) && entry != last_entry) {
+			if (!folio_test_dirty(folio) && folio != last_folio) {
 				/* someone wrote it for us */
 				goto continue_unlock;
 			}
 
-			f2fs_cache_wait_writeback(entry);
+			f2fs_folio_wait_writeback(folio, NODE, true, true);
 
-			if (!atomic || entry == last_entry) {
+			if (!atomic || folio == last_folio) {
 				do_fsync = true;
 				percpu_counter_inc(&sbi->rf_node_block_count);
-				if (IS_INODE(sbi, entry)) {
+				if (IS_INODE(folio)) {
 					if (is_inode_flag_set(inode,
 								FI_DIRTY_INODE))
-						f2fs_update_inode(inode, entry);
+						f2fs_update_inode(inode, folio);
 				}
 				/* may be written by other thread */
-				if (!f2fs_cache_test_dirty(entry))
-					f2fs_mark_cache_dirty(entry);
+				if (!folio_test_dirty(folio))
+					folio_mark_dirty(folio);
 			}
 
-			if (!f2fs_cache_test_and_clear_dirty(entry))
+			if (!folio_clear_dirty_for_io(folio))
 				goto continue_unlock;
 
-			if (!__write_node_cache(entry, atomic &&
-						entry == last_entry,
+			if (!__write_node_folio(folio, atomic &&
+						folio == last_folio,
 						do_fsync, &submitted,
-						true, true, FS_NODE_IO,
+						wbc, true, FS_NODE_IO,
 						seq_id)) {
-				f2fs_put_cache(last_entry, false);
-				f2fs_cache_gang_release(entries, nr);
+				f2fs_folio_put(last_folio, false);
+				folio_batch_release(&fbatch);
 				ret = -EIO;
 				goto out;
 			}
 			if (submitted)
 				nwritten++;
 
-			if (entry == last_entry) {
-				f2fs_put_cache(entry, false);
-				f2fs_cache_gang_release(entries, nr);
+			if (folio == last_folio) {
+				f2fs_folio_put(folio, false);
+				folio_batch_release(&fbatch);
 				marked = true;
 				goto out;
 			}
 		}
-		f2fs_cache_gang_release(entries, nr);
+		folio_batch_release(&fbatch);
 		cond_resched();
 	}
 	if (atomic && !marked) {
 		f2fs_debug(sbi, "Retry to write fsync mark: ino=%u, idx=%lx",
-			   ino, last_entry->index);
-		f2fs_lock_cache(last_entry);
-		if (unlikely(!f2fs_is_node_cache(last_entry))) {
-			f2fs_put_cache(last_entry, true);
-			ret = -EAGAIN;
-			goto out;
-		}
-		f2fs_cache_wait_writeback(last_entry);
-		f2fs_mark_cache_dirty(last_entry);
-		f2fs_unlock_cache(last_entry);
+			   ino, last_folio->index);
+		folio_lock(last_folio);
+		f2fs_folio_wait_writeback(last_folio, NODE, true, true);
+		folio_mark_dirty(last_folio);
+		folio_unlock(last_folio);
 		goto retry;
 	}
 out:
 	if (nwritten)
-		f2fs_submit_merged_write_cache(sbi, NULL, ino, NODE);
+		f2fs_submit_merged_write_cond(sbi, NULL, NULL, ino, NODE);
 	return ret;
 }
 
@@ -2058,18 +2038,18 @@ static int f2fs_match_ino(struct inode *inode, unsigned long ino, void *data)
 	return 1;
 }
 
-static bool flush_dirty_cache_inode(struct f2fs_cached_block *entry)
+static bool flush_dirty_inode(struct folio *folio)
 {
-	struct f2fs_sb_info *sbi = entry->cache->sbi;
+	struct f2fs_sb_info *sbi = F2FS_F_SB(folio);
 	struct inode *inode;
-	nid_t ino = ino_of_node(sbi, entry);
+	nid_t ino = ino_of_node(folio);
 
 	inode = find_inode_nowait(sbi->sb, ino, f2fs_match_ino, NULL);
 	if (!inode)
 		return false;
 
-	f2fs_update_inode(inode, entry);
-	f2fs_unlock_cache(entry);
+	f2fs_update_inode(inode, folio);
+	folio_unlock(folio);
 
 	iput(inode);
 	return true;
@@ -2078,75 +2058,72 @@ static bool flush_dirty_cache_inode(struct f2fs_cached_block *entry)
 void f2fs_flush_inline_data(struct f2fs_sb_info *sbi)
 {
 	pgoff_t index = 0;
-	struct f2fs_cached_block *entries[F2FS_ONSTACK_CACHES];
-	unsigned int nr;
+	struct folio_batch fbatch;
+	int nr_folios;
 
-	while ((nr = f2fs_cache_gang_lookup_tag(NODE_CACHE(sbi),
-				entries, &index, F2FS_ONSTACK_CACHES,
-				F2FS_CACHE_TAG_DIRTY))) {
+	folio_batch_init(&fbatch);
+
+	while ((nr_folios = filemap_get_folios_tag(NODE_MAPPING(sbi), &index,
+					(pgoff_t)-1, PAGECACHE_TAG_DIRTY,
+					&fbatch))) {
 		int i;
 
-		for (i = 0; i < nr; i++) {
-			struct f2fs_cached_block *entry = entries[i];
+		for (i = 0; i < nr_folios; i++) {
+			struct folio *folio = fbatch.folios[i];
 
-			f2fs_lock_cache(entry);
+			if (!IS_INODE(folio))
+				continue;
 
-			if (unlikely(!f2fs_is_node_cache(entry)))
+			folio_lock(folio);
+
+			if (unlikely(!is_node_folio(folio)))
 				goto unlock;
-			if (!IS_INODE(sbi, entry))
-				goto unlock;
-			if (!f2fs_cache_test_dirty(entry))
+			if (!folio_test_dirty(folio))
 				goto unlock;
 
 			/* flush inline_data, if it's async context. */
-			if (f2fs_cache_test_inline(entry)) {
-				nid_t ino = ino_of_node(sbi, entry);
-
-				f2fs_cache_clear_inline(entry);
-				f2fs_unlock_cache(entry);
-				flush_inline_data(sbi, ino);
+			if (folio_test_f2fs_inline(folio)) {
+				folio_clear_f2fs_inline(folio);
+				folio_unlock(folio);
+				flush_inline_data(sbi, ino_of_node(folio));
 				continue;
 			}
 unlock:
-			f2fs_unlock_cache(entry);
+			folio_unlock(folio);
 		}
-		f2fs_cache_gang_release(entries, nr);
+		folio_batch_release(&fbatch);
 		cond_resched();
 	}
 }
 
-int f2fs_writeback_node_caches(struct f2fs_sb_info *sbi, long nr_to_write,
-			bool sync, bool do_balance, enum iostat_type io_type,
-			long *nr_written)
+int f2fs_sync_node_pages(struct f2fs_sb_info *sbi,
+				struct writeback_control *wbc,
+				bool do_balance, enum iostat_type io_type)
 {
 	pgoff_t index;
-	struct f2fs_cached_block *entries[F2FS_ONSTACK_CACHES];
+	struct folio_batch fbatch;
 	int step = 0;
 	int nwritten = 0;
 	int ret = 0;
-	int nr, done = 0;
+	int nr_folios, done = 0;
 
-	trace_f2fs_write_caches(sbi, nr_to_write, 0, NODE);
+	folio_batch_init(&fbatch);
 
 next_step:
 	index = 0;
 
-	while (!done && (nr = f2fs_cache_gang_lookup_tag(NODE_CACHE(sbi),
-				entries, &index, F2FS_ONSTACK_CACHES,
-				F2FS_CACHE_TAG_DIRTY))) {
+	while (!done && (nr_folios = filemap_get_folios_tag(NODE_MAPPING(sbi),
+				&index, (pgoff_t)-1, PAGECACHE_TAG_DIRTY,
+				&fbatch))) {
 		int i;
 
-		for (i = 0; i < nr; i++) {
-			struct f2fs_cached_block *entry = entries[i];
+		for (i = 0; i < nr_folios; i++) {
+			struct folio *folio = fbatch.folios[i];
 			bool submitted = false;
 
-			if (!sync && unlikely(freezing(current))) {
-				done = 1;
-				break;
-			}
-
 			/* give a priority to WB_SYNC threads */
-			if (atomic_read(&sbi->wb_sync_req[NODE]) && !sync) {
+			if (atomic_read(&sbi->wb_sync_req[NODE]) &&
+					wbc->sync_mode == WB_SYNC_NONE) {
 				done = 1;
 				break;
 			}
@@ -2157,27 +2134,27 @@ next_step:
 			 * 1. dentry dnodes
 			 * 2. file dnodes
 			 */
-			if (step == 0 && IS_DNODE(sbi, entry))
+			if (step == 0 && IS_DNODE(folio))
 				continue;
-			if (step == 1 && (!IS_DNODE(sbi, entry) ||
-						is_cold_node(sbi, entry)))
+			if (step == 1 && (!IS_DNODE(folio) ||
+						is_cold_node(folio)))
 				continue;
-			if (step == 2 && (!IS_DNODE(sbi, entry) ||
-						!is_cold_node(sbi, entry)))
+			if (step == 2 && (!IS_DNODE(folio) ||
+						!is_cold_node(folio)))
 				continue;
 lock_node:
-			if (sync)
-				f2fs_lock_cache(entry);
-			else if (!f2fs_trylock_cache(entry))
+			if (wbc->sync_mode == WB_SYNC_ALL)
+				folio_lock(folio);
+			else if (!folio_trylock(folio))
 				continue;
 
-			if (unlikely(!f2fs_is_node_cache(entry))) {
+			if (unlikely(!is_node_folio(folio))) {
 continue_unlock:
-				f2fs_unlock_cache(entry);
+				folio_unlock(folio);
 				continue;
 			}
 
-			if (!f2fs_cache_test_dirty(entry)) {
+			if (!folio_test_dirty(folio)) {
 				/* someone wrote it for us */
 				goto continue_unlock;
 			}
@@ -2187,40 +2164,38 @@ continue_unlock:
 				goto write_node;
 
 			/* flush inline_data */
-			if (f2fs_cache_test_inline(entry)) {
-				nid_t ino = ino_of_node(sbi, entry);
-
-				f2fs_cache_clear_inline(entry);
-				f2fs_unlock_cache(entry);
-				flush_inline_data(sbi, ino);
+			if (folio_test_f2fs_inline(folio)) {
+				folio_clear_f2fs_inline(folio);
+				folio_unlock(folio);
+				flush_inline_data(sbi, ino_of_node(folio));
 				goto lock_node;
 			}
 
 			/* flush dirty inode */
-			if (IS_INODE(sbi, entry) && flush_dirty_cache_inode(entry))
+			if (IS_INODE(folio) && flush_dirty_inode(folio))
 				goto lock_node;
 write_node:
-			f2fs_cache_wait_writeback(entry);
+			f2fs_folio_wait_writeback(folio, NODE, true, true);
 
-			if (!f2fs_cache_test_and_clear_dirty(entry))
+			if (!folio_clear_dirty_for_io(folio))
 				goto continue_unlock;
 
-			if (!__write_node_cache(entry, false, false, &submitted,
-					sync, do_balance, io_type, NULL)) {
-				f2fs_cache_gang_release(entries, nr);
+			if (!__write_node_folio(folio, false, false, &submitted,
+					wbc, do_balance, io_type, NULL)) {
+				folio_batch_release(&fbatch);
 				ret = -EIO;
 				goto out;
 			}
 			if (submitted)
 				nwritten++;
 
-			if (nwritten >= nr_to_write)
+			if (--wbc->nr_to_write == 0)
 				break;
 		}
-		f2fs_cache_gang_release(entries, nr);
+		folio_batch_release(&fbatch);
 		cond_resched();
 
-		if (nwritten >= nr_to_write) {
+		if (wbc->nr_to_write == 0) {
 			step = 2;
 			break;
 		}
@@ -2228,7 +2203,7 @@ write_node:
 
 	if (step < 2) {
 		if (!is_sbi_flag_set(sbi, SBI_CP_DISABLED) &&
-				!sync && step == 1)
+				wbc->sync_mode == WB_SYNC_NONE && step == 1)
 			goto out;
 		step++;
 		goto next_step;
@@ -2237,17 +2212,12 @@ out:
 	if (nwritten)
 		f2fs_submit_merged_write(sbi, NODE);
 
-	trace_f2fs_write_caches(sbi, nr_to_write, nwritten, NODE);
-
-	if (nr_written)
-		*nr_written = nwritten;
-
 	if (unlikely(f2fs_cp_error(sbi)))
 		return -EIO;
 	return ret;
 }
 
-int f2fs_wait_on_node_caches_writeback(struct f2fs_sb_info *sbi,
+int f2fs_wait_on_node_pages_writeback(struct f2fs_sb_info *sbi,
 						unsigned int seq_id)
 {
 	struct fsync_node_entry *fn;
@@ -2256,7 +2226,7 @@ int f2fs_wait_on_node_caches_writeback(struct f2fs_sb_info *sbi,
 	unsigned int cur_seq_id = 0;
 
 	while (seq_id && cur_seq_id < seq_id) {
-		struct f2fs_cached_block *entry;
+		struct folio *folio;
 
 		spin_lock_irqsave(&sbi->fsync_node_lock, flags);
 		if (list_empty(head)) {
@@ -2269,49 +2239,93 @@ int f2fs_wait_on_node_caches_writeback(struct f2fs_sb_info *sbi,
 			break;
 		}
 		cur_seq_id = fn->seq_id;
-		entry = fn->entry;
-		f2fs_cache_get(entry);
+		folio = fn->folio;
+		folio_get(folio);
 		spin_unlock_irqrestore(&sbi->fsync_node_lock, flags);
 
-		f2fs_lock_cache(entry);
-		f2fs_cache_wait_writeback(entry);
+		f2fs_folio_wait_writeback(folio, NODE, true, false);
 
-		f2fs_put_cache(entry, true);
+		folio_put(folio);
 	}
 
-	return f2fs_cp_error(sbi) ? -EIO : 0;
+	return filemap_check_errors(NODE_MAPPING(sbi));
 }
 
-int f2fs_write_node_caches(struct f2fs_sb_info *sbi, long *nr_written)
+static int f2fs_write_node_pages(struct address_space *mapping,
+			    struct writeback_control *wbc)
 {
+	struct f2fs_sb_info *sbi = F2FS_M_SB(mapping);
 	struct blk_plug plug;
-	long nr_to_write = LONG_MAX;
+	long diff;
 
 	if (unlikely(is_sbi_flag_set(sbi, SBI_POR_DOING)))
-		return -EAGAIN;
+		goto skip_write;
 
 	/* balancing f2fs's metadata in background */
 	f2fs_balance_fs_bg(sbi, true);
 
-	/* collect a number of dirty node caches and write together */
-	if (get_nr_caches(sbi, F2FS_DIRTY_NODES) <
-					nr_caches_to_skip(sbi, NODE))
-		return -EAGAIN;
+	/* collect a number of dirty node pages and write together */
+	if (wbc->sync_mode != WB_SYNC_ALL &&
+			get_pages(sbi, F2FS_DIRTY_NODES) <
+					nr_pages_to_skip(sbi, NODE))
+		goto skip_write;
 
-	if (atomic_read(&sbi->wb_sync_req[NODE])) {
+	if (wbc->sync_mode == WB_SYNC_ALL)
+		atomic_inc(&sbi->wb_sync_req[NODE]);
+	else if (atomic_read(&sbi->wb_sync_req[NODE])) {
 		/* to avoid potential deadlock */
 		if (current->plug)
 			blk_finish_plug(current->plug);
-		return -EAGAIN;
+		goto skip_write;
 	}
 
-	nr_to_write = adjust_flush_cache_number(sbi, NODE);
+	trace_f2fs_writepages(mapping->host, wbc, NODE);
+
+	diff = nr_pages_to_write(sbi, NODE, wbc);
 	blk_start_plug(&plug);
-	f2fs_writeback_node_caches(sbi, nr_to_write, false, true, FS_NODE_IO,
-								nr_written);
+	f2fs_sync_node_pages(sbi, wbc, true, FS_NODE_IO);
 	blk_finish_plug(&plug);
+	wbc->nr_to_write = max((long)0, wbc->nr_to_write - diff);
+
+	if (wbc->sync_mode == WB_SYNC_ALL)
+		atomic_dec(&sbi->wb_sync_req[NODE]);
+	return 0;
+
+skip_write:
+	wbc->pages_skipped += get_pages(sbi, F2FS_DIRTY_NODES);
+	trace_f2fs_writepages(mapping->host, wbc, NODE);
 	return 0;
 }
+
+static bool f2fs_dirty_node_folio(struct address_space *mapping,
+		struct folio *folio)
+{
+	trace_f2fs_set_page_dirty(folio, NODE);
+
+	if (!folio_test_uptodate(folio))
+		folio_mark_uptodate(folio);
+#ifdef CONFIG_F2FS_CHECK_FS
+	if (IS_INODE(folio))
+		f2fs_inode_chksum_set(F2FS_M_SB(mapping), folio);
+#endif
+	if (filemap_dirty_folio(mapping, folio)) {
+		inc_page_count(F2FS_M_SB(mapping), F2FS_DIRTY_NODES);
+		folio_set_f2fs_reference(folio);
+		return true;
+	}
+	return false;
+}
+
+/*
+ * Structure of the f2fs node operations
+ */
+const struct address_space_operations f2fs_node_aops = {
+	.writepages	= f2fs_write_node_pages,
+	.dirty_folio	= f2fs_dirty_node_folio,
+	.invalidate_folio = f2fs_invalidate_folio,
+	.release_folio	= f2fs_release_folio,
+	.migrate_folio	= filemap_migrate_folio,
+};
 
 static struct free_nid *__lookup_free_nid_list(struct f2fs_nm_info *nm_i,
 						nid_t n)
@@ -2371,8 +2385,8 @@ static void update_free_nid_bitmap(struct f2fs_sb_info *sbi, nid_t nid,
 							bool set, bool build)
 {
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
-	unsigned int nat_ofs = NAT_BLOCK_OFFSET(sbi, nid);
-	unsigned int nid_ofs = nid - f2fs_start_nid(sbi, nid);
+	unsigned int nat_ofs = NAT_BLOCK_OFFSET(nid);
+	unsigned int nid_ofs = nid - START_NID(nid);
 
 	if (!test_bit_le(nat_ofs, nm_i->nat_block_bitmap))
 		return;
@@ -2429,7 +2443,7 @@ static bool add_free_nid(struct f2fs_sb_info *sbi,
 		 *                     - f2fs_balance_fs_bg
 		 *                      - f2fs_build_free_nids
 		 *                       - __f2fs_build_free_nids
-		 *                        - scan_nat_blocks
+		 *                        - scan_nat_page
 		 *                         - add_free_nid
 		 *                          - __lookup_nat_cache
 		 *  - f2fs_add_link
@@ -2487,19 +2501,19 @@ static void remove_free_nid(struct f2fs_sb_info *sbi, nid_t nid)
 		kmem_cache_free(free_nid_slab, i);
 }
 
-static int scan_nat_block(struct f2fs_sb_info *sbi,
+static int scan_nat_page(struct f2fs_sb_info *sbi,
 			struct f2fs_nat_block *nat_blk, nid_t start_nid)
 {
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 	block_t blk_addr;
-	unsigned int nat_ofs = NAT_BLOCK_OFFSET(sbi, start_nid);
+	unsigned int nat_ofs = NAT_BLOCK_OFFSET(start_nid);
 	int i;
 
 	__set_bit_le(nat_ofs, nm_i->nat_block_bitmap);
 
-	i = start_nid % NAT_ENTRY_PER_BLOCK(sbi);
+	i = start_nid % NAT_ENTRY_PER_BLOCK;
 
-	for (; i < NAT_ENTRY_PER_BLOCK(sbi); i++, start_nid++) {
+	for (; i < NAT_ENTRY_PER_BLOCK; i++, start_nid++) {
 		if (unlikely(start_nid >= nm_i->max_nid))
 			break;
 
@@ -2546,51 +2560,48 @@ static void scan_free_nid_bits(struct f2fs_sb_info *sbi)
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 	unsigned int i, idx;
 	nid_t nid;
-	struct f2fs_lock_context lc;
 
-	f2fs_down_read_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_down_read(&nm_i->nat_tree_lock);
 
 	for (i = 0; i < nm_i->nat_blocks; i++) {
 		if (!test_bit_le(i, nm_i->nat_block_bitmap))
 			continue;
 		if (!nm_i->free_nid_count[i])
 			continue;
-		for (idx = 0; idx < NAT_ENTRY_PER_BLOCK(sbi); idx++) {
+		for (idx = 0; idx < NAT_ENTRY_PER_BLOCK; idx++) {
 			idx = find_next_bit_le(nm_i->free_nid_bitmap[i],
-						NAT_ENTRY_PER_BLOCK(sbi), idx);
-			if (idx >= NAT_ENTRY_PER_BLOCK(sbi))
+						NAT_ENTRY_PER_BLOCK, idx);
+			if (idx >= NAT_ENTRY_PER_BLOCK)
 				break;
 
-			nid = i * NAT_ENTRY_PER_BLOCK(sbi) + idx;
+			nid = i * NAT_ENTRY_PER_BLOCK + idx;
 			add_free_nid(sbi, nid, true, false);
 
-			if (nm_i->nid_cnt[FREE_NID] >= MAX_FREE_NIDS(sbi))
+			if (nm_i->nid_cnt[FREE_NID] >= MAX_FREE_NIDS)
 				goto out;
 		}
 	}
 out:
 	scan_curseg_cache(sbi);
 
-	f2fs_up_read_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_up_read(&nm_i->nat_tree_lock);
 }
 
 static int __f2fs_build_free_nids(struct f2fs_sb_info *sbi,
 						bool sync, bool mount)
 {
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
-	struct f2fs_cached_block *entry = NULL;
 	int i = 0, ret;
 	nid_t nid = nm_i->next_scan_nid;
-	struct f2fs_lock_context lc;
 
 	if (unlikely(nid >= nm_i->max_nid))
 		nid = 0;
 
-	if (unlikely(nid % NAT_ENTRY_PER_BLOCK(sbi)))
-		nid = NAT_BLOCK_OFFSET(sbi, nid) * NAT_ENTRY_PER_BLOCK(sbi);
+	if (unlikely(nid % NAT_ENTRY_PER_BLOCK))
+		nid = NAT_BLOCK_OFFSET(nid) * NAT_ENTRY_PER_BLOCK;
 
 	/* Enough entries */
-	if (nm_i->nid_cnt[FREE_NID] >= NAT_ENTRY_PER_BLOCK(sbi))
+	if (nm_i->nid_cnt[FREE_NID] >= NAT_ENTRY_PER_BLOCK)
 		return 0;
 
 	if (!sync && !f2fs_available_free_memory(sbi, FREE_NIDS))
@@ -2600,31 +2611,31 @@ static int __f2fs_build_free_nids(struct f2fs_sb_info *sbi,
 		/* try to find free nids in free_nid_bitmap */
 		scan_free_nid_bits(sbi);
 
-		if (nm_i->nid_cnt[FREE_NID] >= NAT_ENTRY_PER_BLOCK(sbi))
+		if (nm_i->nid_cnt[FREE_NID] >= NAT_ENTRY_PER_BLOCK)
 			return 0;
 	}
 
-	/* readahead nat blocks to be scanned */
-	f2fs_ra_meta_caches(sbi, NAT_BLOCK_OFFSET(sbi, nid), FREE_NID_BLOCKS,
+	/* readahead nat pages to be scanned */
+	f2fs_ra_meta_pages(sbi, NAT_BLOCK_OFFSET(nid), FREE_NID_PAGES,
 							META_NAT, true);
 
-	f2fs_down_read_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_down_read(&nm_i->nat_tree_lock);
 
 	while (1) {
-		if (!test_bit_le(NAT_BLOCK_OFFSET(sbi, nid),
+		if (!test_bit_le(NAT_BLOCK_OFFSET(nid),
 						nm_i->nat_block_bitmap)) {
-			entry = get_current_nat_cache(sbi, nid);
+			struct folio *folio = get_current_nat_folio(sbi, nid);
 
-			if (IS_ERR(entry)) {
-				ret = PTR_ERR(entry);
+			if (IS_ERR(folio)) {
+				ret = PTR_ERR(folio);
 			} else {
-				ret = scan_nat_block(sbi, cache_address(entry),
+				ret = scan_nat_page(sbi, folio_address(folio),
 						nid);
-				f2fs_put_cache(entry, true);
+				f2fs_folio_put(folio, true);
 			}
 
 			if (ret) {
-				f2fs_up_read_trace(&nm_i->nat_tree_lock, &lc);
+				f2fs_up_read(&nm_i->nat_tree_lock);
 
 				if (ret == -EFSCORRUPTED) {
 					f2fs_err(sbi, "NAT is corrupt, run fsck to fix it");
@@ -2637,25 +2648,24 @@ static int __f2fs_build_free_nids(struct f2fs_sb_info *sbi,
 			}
 		}
 
-		nid += NAT_ENTRY_PER_BLOCK(sbi) -
-			(nid % NAT_ENTRY_PER_BLOCK(sbi));
+		nid += (NAT_ENTRY_PER_BLOCK - (nid % NAT_ENTRY_PER_BLOCK));
 		if (unlikely(nid >= nm_i->max_nid))
 			nid = 0;
 
-		if (++i >= FREE_NID_BLOCKS)
+		if (++i >= FREE_NID_PAGES)
 			break;
 	}
 
-	/* go to the next free nat blocks to find free nids abundantly */
+	/* go to the next free nat pages to find free nids abundantly */
 	nm_i->next_scan_nid = nid;
 
-	/* find free nids from current sum_blocks */
+	/* find free nids from current sum_pages */
 	scan_curseg_cache(sbi);
 
-	f2fs_up_read_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_up_read(&nm_i->nat_tree_lock);
 
-	f2fs_ra_meta_caches(sbi, NAT_BLOCK_OFFSET(sbi, nm_i->next_scan_nid),
-					nm_i->ra_nid_blocks, META_NAT, false);
+	f2fs_ra_meta_pages(sbi, NAT_BLOCK_OFFSET(nm_i->next_scan_nid),
+					nm_i->ra_nid_pages, META_NAT, false);
 
 	return 0;
 }
@@ -2718,7 +2728,7 @@ retry:
 	}
 	spin_unlock(&nm_i->nid_list_lock);
 
-	/* Let's scan nat blocks and its caches to get free nids */
+	/* Let's scan nat pages and its caches to get free nids */
 	if (!f2fs_build_free_nids(sbi, true, false))
 		goto retry;
 	return false;
@@ -2779,20 +2789,20 @@ int f2fs_try_to_free_nids(struct f2fs_sb_info *sbi, int nr_shrink)
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 	int nr = nr_shrink;
 
-	if (nm_i->nid_cnt[FREE_NID] <= MAX_FREE_NIDS(sbi))
+	if (nm_i->nid_cnt[FREE_NID] <= MAX_FREE_NIDS)
 		return 0;
 
 	if (!mutex_trylock(&nm_i->build_lock))
 		return 0;
 
-	while (nr_shrink && nm_i->nid_cnt[FREE_NID] > MAX_FREE_NIDS(sbi)) {
+	while (nr_shrink && nm_i->nid_cnt[FREE_NID] > MAX_FREE_NIDS) {
 		struct free_nid *i, *next;
 		unsigned int batch = SHRINK_NID_BATCH_SIZE;
 
 		spin_lock(&nm_i->nid_list_lock);
 		list_for_each_entry_safe(i, next, &nm_i->free_nid_list, list) {
 			if (!nr_shrink || !batch ||
-				nm_i->nid_cnt[FREE_NID] <= MAX_FREE_NIDS(sbi))
+				nm_i->nid_cnt[FREE_NID] <= MAX_FREE_NIDS)
 				break;
 			__remove_free_nid(sbi, i, FREE_NID);
 			kmem_cache_free(free_nid_slab, i);
@@ -2807,18 +2817,18 @@ int f2fs_try_to_free_nids(struct f2fs_sb_info *sbi, int nr_shrink)
 	return nr - nr_shrink;
 }
 
-int f2fs_recover_inline_xattr(struct inode *inode, struct f2fs_cached_block *entry)
+int f2fs_recover_inline_xattr(struct inode *inode, struct folio *folio)
 {
 	void *src_addr, *dst_addr;
 	size_t inline_size;
-	struct f2fs_cached_block *ientry;
+	struct folio *ifolio;
 	struct f2fs_inode *ri;
 
-	ientry = f2fs_get_inode_cache(F2FS_I_SB(inode), inode->i_ino);
-	if (IS_ERR(ientry))
-		return PTR_ERR(ientry);
+	ifolio = f2fs_get_inode_folio(F2FS_I_SB(inode), inode->i_ino);
+	if (IS_ERR(ifolio))
+		return PTR_ERR(ifolio);
 
-	ri = &CACHED_NODE(entry)->i;
+	ri = F2FS_INODE(folio);
 	if (ri->i_inline & F2FS_INLINE_XATTR) {
 		if (!f2fs_has_inline_xattr(inode)) {
 			set_inode_flag(inode, FI_INLINE_XATTR);
@@ -2832,63 +2842,26 @@ int f2fs_recover_inline_xattr(struct inode *inode, struct f2fs_cached_block *ent
 		goto update_inode;
 	}
 
-	dst_addr = inline_xattr_addr(inode, ientry);
-	src_addr = inline_xattr_addr(inode, entry);
+	dst_addr = inline_xattr_addr(inode, ifolio);
+	src_addr = inline_xattr_addr(inode, folio);
 	inline_size = inline_xattr_size(inode);
 
-	f2fs_cache_wait_writeback(ientry);
+	f2fs_folio_wait_writeback(ifolio, NODE, true, true);
 	memcpy(dst_addr, src_addr, inline_size);
 update_inode:
-	/*
-	 * The xattr node of the checkpoint was removed before fsync, e.g. the
-	 * xattrs became small enough to fit inline. Release it as well, or
-	 * the inode keeps pointing to the stale xattrs.
-	 */
-	if (!ri->i_xattr_nid && F2FS_I(inode)->i_xattr_nid) {
-		struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
-		struct node_info ni;
-		int err;
-
-		err = f2fs_get_node_info(sbi, F2FS_I(inode)->i_xattr_nid,
-								&ni, false);
-		if (err) {
-			f2fs_put_cache(ientry, true);
-			return err;
-		}
-
-		if (ni.blk_addr != NEW_ADDR &&
-		    !f2fs_is_valid_blkaddr(sbi, ni.blk_addr,
-					   DATA_GENERIC_ENHANCE)) {
-			f2fs_err_ratelimited(sbi,
-				"nat entry is corrupted, run fsck to fix it, ino:%u, nid:%u, blkaddr:%u",
-				ni.ino, ni.nid, ni.blk_addr);
-			set_sbi_flag(sbi, SBI_NEED_FSCK);
-			f2fs_handle_error(sbi, ERROR_INCONSISTENT_NAT);
-			f2fs_put_cache(ientry, true);
-			return -EFSCORRUPTED;
-		}
-
-		f2fs_invalidate_blocks(sbi, ni.blk_addr, 1);
-		dec_valid_node_count(sbi, inode, false);
-		set_node_addr(sbi, &ni, NULL_ADDR, false);
-		/* drop the cached xattr node, which may be dirty */
-		f2fs_truncate_node_caches(sbi, ni.nid, 1);
-		f2fs_i_xnid_write(inode, 0);
-	}
-
-	f2fs_update_inode(inode, ientry);
-	f2fs_put_cache(ientry, true);
+	f2fs_update_inode(inode, ifolio);
+	f2fs_folio_put(ifolio, true);
 	return 0;
 }
 
-int f2fs_recover_xattr_data(struct inode *inode, struct f2fs_cached_block *entry)
+int f2fs_recover_xattr_data(struct inode *inode, struct folio *folio)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	nid_t prev_xnid = F2FS_I(inode)->i_xattr_nid;
 	nid_t new_xnid;
 	struct dnode_of_data dn;
 	struct node_info ni;
-	struct f2fs_cached_block *xentry;
+	struct folio *xfolio;
 	int err;
 
 	if (!prev_xnid)
@@ -2909,33 +2882,32 @@ recover_xnid:
 		return -ENOSPC;
 
 	set_new_dnode(&dn, inode, NULL, NULL, new_xnid);
-	xentry = f2fs_new_node_cache(&dn, XATTR_NODE_OFFSET);
-	if (IS_ERR(xentry)) {
+	xfolio = f2fs_new_node_folio(&dn, XATTR_NODE_OFFSET);
+	if (IS_ERR(xfolio)) {
 		f2fs_alloc_nid_failed(sbi, new_xnid);
-		return PTR_ERR(xentry);
+		return PTR_ERR(xfolio);
 	}
 
 	f2fs_alloc_nid_done(sbi, new_xnid);
-	f2fs_update_inode_cache(inode);
+	f2fs_update_inode_page(inode);
 
-	/* 3: update and set xattr node cache dirty */
-	if (entry) {
-		memcpy(CACHED_NODE(xentry), CACHED_NODE(entry),
-				VALID_XATTR_BLOCK_SIZE(inode));
-		f2fs_mark_cache_dirty(xentry);
+	/* 3: update and set xattr node page dirty */
+	if (folio) {
+		memcpy(F2FS_NODE(xfolio), F2FS_NODE(folio),
+				VALID_XATTR_BLOCK_SIZE);
+		folio_mark_dirty(xfolio);
 	}
-	f2fs_put_cache(xentry, true);
+	f2fs_folio_put(xfolio, true);
 
 	return 0;
 }
 
-int f2fs_recover_inode_cache(struct f2fs_sb_info *sbi,
-				struct f2fs_cached_block *entry)
+int f2fs_recover_inode_page(struct f2fs_sb_info *sbi, struct folio *folio)
 {
 	struct f2fs_inode *src, *dst;
-	nid_t ino = ino_of_node(sbi, entry);
+	nid_t ino = ino_of_node(folio);
 	struct node_info old_ni, new_ni;
-	struct f2fs_cached_block *ientry;
+	struct folio *ifolio;
 	int err;
 
 	err = f2fs_get_node_info(sbi, ino, &old_ni, false);
@@ -2945,8 +2917,8 @@ int f2fs_recover_inode_cache(struct f2fs_sb_info *sbi,
 	if (unlikely(old_ni.blk_addr != NULL_ADDR))
 		return -EINVAL;
 retry:
-	ientry = f2fs_grab_node_cache(sbi, ino);
-	if (IS_ERR(ientry)) {
+	ifolio = f2fs_grab_cache_folio(NODE_MAPPING(sbi), ino, false);
+	if (IS_ERR(ifolio)) {
 		memalloc_retry_wait(GFP_NOFS);
 		goto retry;
 	}
@@ -2954,12 +2926,13 @@ retry:
 	/* Should not use this inode from free nid list */
 	remove_free_nid(sbi, ino);
 
-	f2fs_cache_set_uptodate(ientry);
-	fill_node_footer(sbi, ientry, ino, ino, 0, true);
-	set_cold_node(sbi, ientry, false);
+	if (!folio_test_uptodate(ifolio))
+		folio_mark_uptodate(ifolio);
+	fill_node_footer(ifolio, ino, ino, 0, true);
+	set_cold_node(ifolio, false);
 
-	src = &CACHED_NODE(entry)->i;
-	dst = F2FS_INODE(ientry);
+	src = F2FS_INODE(folio);
+	dst = F2FS_INODE(ifolio);
 
 	memcpy(dst, src, offsetof(struct f2fs_inode, i_ext));
 	dst->i_size = 0;
@@ -2995,46 +2968,46 @@ retry:
 		WARN_ON(1);
 	set_node_addr(sbi, &new_ni, NEW_ADDR, false);
 	inc_valid_inode_count(sbi);
-	f2fs_mark_cache_dirty(ientry);
-	f2fs_put_cache(ientry, true);
+	folio_mark_dirty(ifolio);
+	f2fs_folio_put(ifolio, true);
 	return 0;
 }
 
 int f2fs_restore_node_summary(struct f2fs_sb_info *sbi,
 			unsigned int segno, struct f2fs_summary_block *sum)
 {
+	struct f2fs_node *rn;
 	struct f2fs_summary *sum_entry;
 	block_t addr;
-	int i, idx, last_offset, nrblocks;
+	int i, idx, last_offset, nrpages;
 
 	/* scan the node segment */
 	last_offset = BLKS_PER_SEG(sbi);
 	addr = START_BLOCK(sbi, segno);
 	sum_entry = sum_entries(sum);
 
-	for (i = 0; i < last_offset; i += nrblocks, addr += nrblocks) {
-		nrblocks = bio_max_segs(last_offset - i);
+	for (i = 0; i < last_offset; i += nrpages, addr += nrpages) {
+		nrpages = bio_max_segs(last_offset - i);
 
-		/* readahead node blocks */
-		f2fs_ra_meta_caches(sbi, addr, nrblocks, META_POR, true);
+		/* readahead node pages */
+		f2fs_ra_meta_pages(sbi, addr, nrpages, META_POR, true);
 
-		for (idx = addr; idx < addr + nrblocks; idx++) {
-			struct f2fs_cached_block *entry =
-				f2fs_get_tmp_cache(sbi, idx);
+		for (idx = addr; idx < addr + nrpages; idx++) {
+			struct folio *folio = f2fs_get_tmp_folio(sbi, idx);
 
-			if (IS_ERR(entry))
-				return PTR_ERR(entry);
+			if (IS_ERR(folio))
+				return PTR_ERR(folio);
 
-			struct node_footer *footer = (struct node_footer *)(cache_address(entry) +
-				F2FS_BLKSIZE(sbi) - sizeof(struct node_footer));
-			sum_entry->nid = footer->nid;
+			rn = F2FS_NODE(folio);
+			sum_entry->nid = rn->footer.nid;
 			sum_entry->version = 0;
 			sum_entry->ofs_in_node = 0;
 			sum_entry++;
-			f2fs_put_cache(entry, true);
+			f2fs_folio_put(folio, true);
 		}
 
-		f2fs_truncate_meta_caches(sbi, addr, nrblocks);
+		invalidate_mapping_pages(META_MAPPING(sbi), addr,
+							addr + nrpages);
 	}
 	return 0;
 }
@@ -3079,7 +3052,7 @@ static void remove_nats_in_journal(struct f2fs_sb_info *sbi)
 			spin_unlock(&nm_i->nid_list_lock);
 		}
 
-		__set_nat_cache_dirty(sbi, nm_i, ne, init_dirty);
+		__set_nat_cache_dirty(nm_i, ne, init_dirty);
 	}
 	update_nats_in_cursum(journal, -i);
 	up_write(&curseg->journal_rwsem);
@@ -3107,7 +3080,7 @@ static void __update_nat_bits(struct f2fs_sb_info *sbi, nid_t start_nid,
 		const struct f2fs_nat_block *nat_blk)
 {
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
-	unsigned int nat_index = start_nid / NAT_ENTRY_PER_BLOCK(sbi);
+	unsigned int nat_index = start_nid / NAT_ENTRY_PER_BLOCK;
 	int valid = 0;
 	int i = 0;
 
@@ -3118,7 +3091,7 @@ static void __update_nat_bits(struct f2fs_sb_info *sbi, nid_t start_nid,
 		valid = 1;
 		i = 1;
 	}
-	for (; i < NAT_ENTRY_PER_BLOCK(sbi); i++) {
+	for (; i < NAT_ENTRY_PER_BLOCK; i++) {
 		if (le32_to_cpu(nat_blk->entries[i].block_addr) != NULL_ADDR)
 			valid++;
 	}
@@ -3129,7 +3102,7 @@ static void __update_nat_bits(struct f2fs_sb_info *sbi, nid_t start_nid,
 	}
 
 	__clear_bit_le(nat_index, nm_i->empty_nat_bits);
-	if (valid == NAT_ENTRY_PER_BLOCK(sbi))
+	if (valid == NAT_ENTRY_PER_BLOCK)
 		__set_bit_le(nat_index, nm_i->full_nat_bits);
 	else
 		__clear_bit_le(nat_index, nm_i->full_nat_bits);
@@ -3140,16 +3113,16 @@ static int __flush_nat_entry_set(struct f2fs_sb_info *sbi,
 {
 	struct curseg_info *curseg = CURSEG_I(sbi, CURSEG_HOT_DATA);
 	struct f2fs_journal *journal = curseg->journal;
-	nid_t start_nid = set->set * NAT_ENTRY_PER_BLOCK(sbi);
+	nid_t start_nid = set->set * NAT_ENTRY_PER_BLOCK;
 	bool to_journal = true;
 	struct f2fs_nat_block *nat_blk;
 	struct nat_entry *ne, *cur;
-	struct f2fs_cached_block *entry = NULL;
+	struct folio *folio = NULL;
 
 	/*
 	 * there are two steps to flush nat entries:
 	 * #1, flush nat entries to journal in current hot data summary block.
-	 * #2, flush nat entries to nat block.
+	 * #2, flush nat entries to nat page.
 	 */
 	if (enabled_nat_bits(sbi, cpc) ||
 		!__has_cursum_space(sbi, journal, set->entry_cnt, NAT_JOURNAL))
@@ -3158,11 +3131,11 @@ static int __flush_nat_entry_set(struct f2fs_sb_info *sbi,
 	if (to_journal) {
 		down_write(&curseg->journal_rwsem);
 	} else {
-		entry = get_next_nat_cache(sbi, start_nid);
-		if (IS_ERR(entry))
-			return PTR_ERR(entry);
+		folio = get_next_nat_folio(sbi, start_nid);
+		if (IS_ERR(folio))
+			return PTR_ERR(folio);
 
-		nat_blk = cache_address(entry);
+		nat_blk = folio_address(folio);
 		f2fs_bug_on(sbi, !nat_blk);
 	}
 
@@ -3199,7 +3172,7 @@ static int __flush_nat_entry_set(struct f2fs_sb_info *sbi,
 		up_write(&curseg->journal_rwsem);
 	} else {
 		__update_nat_bits(sbi, start_nid, nat_blk);
-		f2fs_put_cache(entry, true);
+		f2fs_folio_put(folio, true);
 	}
 
 	/* Allow dirty nats by node block allocation in write_begin */
@@ -3224,22 +3197,21 @@ int f2fs_flush_nat_entries(struct f2fs_sb_info *sbi, struct cp_control *cpc)
 	nid_t set_idx = 0;
 	LIST_HEAD(sets);
 	int err = 0;
-	struct f2fs_lock_context lc;
 
 	/*
 	 * during unmount, let's flush nat_bits before checking
 	 * nat_cnt[DIRTY_NAT].
 	 */
 	if (enabled_nat_bits(sbi, cpc)) {
-		f2fs_down_write_trace(&nm_i->nat_tree_lock, &lc);
+		f2fs_down_write(&nm_i->nat_tree_lock);
 		remove_nats_in_journal(sbi);
-		f2fs_up_write_trace(&nm_i->nat_tree_lock, &lc);
+		f2fs_up_write(&nm_i->nat_tree_lock);
 	}
 
 	if (!nm_i->nat_cnt[DIRTY_NAT])
 		return 0;
 
-	f2fs_down_write_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_down_write(&nm_i->nat_tree_lock);
 
 	/*
 	 * if there are no enough space in journal to store dirty nat
@@ -3271,7 +3243,7 @@ int f2fs_flush_nat_entries(struct f2fs_sb_info *sbi, struct cp_control *cpc)
 			__has_cursum_space(sbi, journal,
 					entry_count, NAT_JOURNAL))
 			continue;
-		f2fs_ra_meta_caches(sbi, set->set, 1, META_NAT, true);
+		f2fs_ra_meta_pages(sbi, set->set, 1, META_NAT, true);
 	}
 	/* flush dirty nats in nat entry set */
 	list_for_each_entry_safe(set, tmp, &sets, set_list) {
@@ -3280,7 +3252,7 @@ int f2fs_flush_nat_entries(struct f2fs_sb_info *sbi, struct cp_control *cpc)
 			break;
 	}
 
-	f2fs_up_write_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_up_write(&nm_i->nat_tree_lock);
 	/* Allow dirty nats by node block allocation in write_begin */
 
 	return err;
@@ -3298,25 +3270,24 @@ static int __get_nat_bitmaps(struct f2fs_sb_info *sbi)
 	if (!enabled_nat_bits(sbi, NULL))
 		return 0;
 
-	nm_i->nat_bits_blocks = F2FS_BLK_ALIGN(sbi,
-					       (nat_bits_bytes << 1) + 8);
+	nm_i->nat_bits_blocks = F2FS_BLK_ALIGN((nat_bits_bytes << 1) + 8);
 	nm_i->nat_bits = f2fs_kvzalloc(sbi,
-			F2FS_BLK_TO_BYTES(sbi, nm_i->nat_bits_blocks), GFP_KERNEL);
+			F2FS_BLK_TO_BYTES(nm_i->nat_bits_blocks), GFP_KERNEL);
 	if (!nm_i->nat_bits)
 		return -ENOMEM;
 
 	nat_bits_addr = __start_cp_addr(sbi) + BLKS_PER_SEG(sbi) -
 						nm_i->nat_bits_blocks;
 	for (i = 0; i < nm_i->nat_bits_blocks; i++) {
-		struct f2fs_cached_block *entry;
+		struct folio *folio;
 
-		entry = f2fs_get_meta_cache(sbi, nat_bits_addr++);
-		if (IS_ERR(entry))
-			return PTR_ERR(entry);
+		folio = f2fs_get_meta_folio(sbi, nat_bits_addr++);
+		if (IS_ERR(folio))
+			return PTR_ERR(folio);
 
-		memcpy(nm_i->nat_bits + F2FS_BLK_TO_BYTES(sbi, i),
-					cache_address(entry), F2FS_BLKSIZE(sbi));
-		f2fs_put_cache(entry, true);
+		memcpy(nm_i->nat_bits + F2FS_BLK_TO_BYTES(i),
+					folio_address(folio), F2FS_BLKSIZE);
+		f2fs_folio_put(folio, true);
 	}
 
 	cp_ver |= (cur_cp_crc(ckpt) << 32);
@@ -3348,8 +3319,8 @@ static inline void load_free_nid_bitmap(struct f2fs_sb_info *sbi)
 
 		__set_bit_le(i, nm_i->nat_block_bitmap);
 
-		nid = i * NAT_ENTRY_PER_BLOCK(sbi);
-		last_nid = nid + NAT_ENTRY_PER_BLOCK(sbi);
+		nid = i * NAT_ENTRY_PER_BLOCK;
+		last_nid = nid + NAT_ENTRY_PER_BLOCK;
 
 		spin_lock(&NM_I(sbi)->nid_list_lock);
 		for (; nid < last_nid; nid++)
@@ -3379,7 +3350,7 @@ static int init_node_manager(struct f2fs_sb_info *sbi)
 	/* segment_count_nat includes pair segment so divide to 2. */
 	nat_segs = le32_to_cpu(sb_raw->segment_count_nat) >> 1;
 	nm_i->nat_blocks = nat_segs << le32_to_cpu(sb_raw->log_blocks_per_seg);
-	nm_i->max_nid = NAT_ENTRY_PER_BLOCK(sbi) * nm_i->nat_blocks;
+	nm_i->max_nid = NAT_ENTRY_PER_BLOCK * nm_i->nat_blocks;
 
 	/* not used nids: 0, node, meta, (and root counted as valid node) */
 	nm_i->available_nids = nm_i->max_nid - sbi->total_valid_node_count -
@@ -3387,7 +3358,7 @@ static int init_node_manager(struct f2fs_sb_info *sbi)
 	nm_i->nid_cnt[FREE_NID] = 0;
 	nm_i->nid_cnt[PREALLOC_NID] = 0;
 	nm_i->ram_thresh = DEF_RAM_THRESHOLD;
-	nm_i->ra_nid_blocks = DEF_RA_NID_BLOCKS;
+	nm_i->ra_nid_pages = DEF_RA_NID_PAGES;
 	nm_i->dirty_nats_ratio = DEF_DIRTY_NAT_RATIO_THRESHOLD;
 	nm_i->max_rf_node_blocks = DEF_RF_NODE_BLOCKS;
 
@@ -3400,8 +3371,7 @@ static int init_node_manager(struct f2fs_sb_info *sbi)
 
 	mutex_init(&nm_i->build_lock);
 	spin_lock_init(&nm_i->nid_list_lock);
-	init_f2fs_rwsem_trace(&nm_i->nat_tree_lock, sbi,
-						LOCK_NAME_NAT_TREE_LOCK);
+	init_f2fs_rwsem(&nm_i->nat_tree_lock);
 
 	nm_i->next_scan_nid = le32_to_cpu(sbi->ckpt->next_free_nid);
 	nm_i->bitmap_size = __bitmap_size(sbi, NAT_BITMAP);
@@ -3442,7 +3412,7 @@ static int init_free_nid_cache(struct f2fs_sb_info *sbi)
 
 	for (i = 0; i < nm_i->nat_blocks; i++) {
 		nm_i->free_nid_bitmap[i] = f2fs_kvzalloc(sbi,
-			f2fs_bitmap_size(NAT_ENTRY_PER_BLOCK(sbi)), GFP_KERNEL);
+			f2fs_bitmap_size(NAT_ENTRY_PER_BLOCK), GFP_KERNEL);
 		if (!nm_i->free_nid_bitmap[i])
 			return -ENOMEM;
 	}
@@ -3493,7 +3463,6 @@ void f2fs_destroy_node_manager(struct f2fs_sb_info *sbi)
 	struct nat_entry_set **setvec = (struct nat_entry_set **)vec;
 	nid_t nid = 0;
 	unsigned int found;
-	struct f2fs_lock_context lc;
 
 	if (!nm_i)
 		return;
@@ -3512,7 +3481,7 @@ void f2fs_destroy_node_manager(struct f2fs_sb_info *sbi)
 	spin_unlock(&nm_i->nid_list_lock);
 
 	/* destroy nat cache */
-	f2fs_down_write_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_down_write(&nm_i->nat_tree_lock);
 	while ((found = __gang_lookup_nat_cache(nm_i,
 					nid, NAT_VEC_SIZE, natvec))) {
 		unsigned idx;
@@ -3543,7 +3512,7 @@ void f2fs_destroy_node_manager(struct f2fs_sb_info *sbi)
 			kmem_cache_free(nat_entry_set_slab, setvec[idx]);
 		}
 	}
-	f2fs_up_write_trace(&nm_i->nat_tree_lock, &lc);
+	f2fs_up_write(&nm_i->nat_tree_lock);
 
 	kvfree(nm_i->nat_block_bitmap);
 	if (nm_i->free_nid_bitmap) {

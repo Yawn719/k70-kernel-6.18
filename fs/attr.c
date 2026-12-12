@@ -16,7 +16,6 @@
 #include <linux/fcntl.h>
 #include <linux/filelock.h>
 #include <linux/security.h>
-#include <trace/hooks/fs.h>
 
 /**
  * setattr_should_drop_sgid - determine whether the setgid bit needs to be
@@ -560,7 +559,6 @@ int notify_change(struct mnt_idmap *idmap, struct dentry *dentry,
 
 	if (!error) {
 		fsnotify_change(dentry, ia_valid);
-		trace_android_rvh_post_setattr(dentry);
 		security_inode_post_setattr(idmap, dentry, ia_valid);
 	}
 

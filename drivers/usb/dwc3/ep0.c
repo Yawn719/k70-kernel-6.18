@@ -78,8 +78,10 @@ static int dwc3_ep0_start_trans(struct dwc3_ep *dep)
 	params.param1 = lower_32_bits(dwc->ep0_trb_addr);
 
 	ret = dwc3_send_gadget_ep_cmd(dep, DWC3_DEPCMD_STARTTRANSFER, &params);
-	if (ret < 0)
+	if (ret < 0) {
+		pr_info("K70USB: ep0_start_trans ep=%u rc=%d\n", dep->number, ret);
 		return ret;
+	}
 
 	dwc->ep0_next_event = DWC3_EP0_COMPLETE;
 
@@ -247,6 +249,7 @@ void dwc3_ep0_stall_and_restart(struct dwc3 *dwc)
 			dwc3_gadget_giveback(dep, req, -ECONNRESET);
 	}
 
+	pr_info("K70USB: ep0_stall prev_state=%d\n", dwc->ep0state);
 	dwc->eps[0]->trb_enqueue = 0;
 	dwc->eps[1]->trb_enqueue = 0;
 	dwc->ep0state = EP0_SETUP_PHASE;
@@ -827,6 +830,8 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 		const struct dwc3_event_depevt *event)
 {
 	struct usb_ctrlrequest *ctrl = (void *) dwc->ep0_trb;
+	u8 k70_rt = ctrl->bRequestType, k70_req = ctrl->bRequest;
+	u16 k70_val = le16_to_cpu(ctrl->wValue), k70_wlen = le16_to_cpu(ctrl->wLength);
 	int ret = -EINVAL;
 	u32 len;
 
@@ -855,6 +860,8 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 		dwc->delayed_status = true;
 
 out:
+	pr_info("K70USB: ep0_setup rt=%#x req=%#x val=%#x len=%u rc=%d\n",
+		k70_rt, k70_req, k70_val, k70_wlen, ret);
 	if (ret < 0)
 		dwc3_ep0_stall_and_restart(dwc);
 }
@@ -1205,6 +1212,12 @@ void dwc3_ep0_interrupt(struct dwc3 *dwc,
 	struct dwc3_ep	*dep = dwc->eps[event->endpoint_number];
 	u8		cmd;
 
+	{
+		static unsigned int k70_ep0_n;
+		if (k70_ep0_n < 8)
+			pr_info("K70USB: ep0_irq n=%u ep=%u evt=%u st=%u\n",
+				++k70_ep0_n, event->endpoint_number, event->endpoint_event, event->status);
+	}
 	switch (event->endpoint_event) {
 	case DWC3_DEPEVT_XFERCOMPLETE:
 		dwc3_ep0_xfer_complete(dwc, event);

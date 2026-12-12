@@ -42,7 +42,7 @@ enum al3xxxx_range {
 };
 
 static const int al3010_scales[][2] = {
-	{ 1, 187200 }, { 0, 296800 }, { 0, 74200 }, { 0, 18600 },
+	{0, 1187200}, {0, 296800}, {0, 74200}, {0, 18600}
 };
 
 static const struct regmap_config al3010_regmap_config = {
@@ -111,8 +111,7 @@ static int al3010_read_raw(struct iio_dev *indio_dev,
 			   int *val2, long mask)
 {
 	struct al3010_data *data = iio_priv(indio_dev);
-	int ret, gain;
-	__le16 raw;
+	int ret, gain, raw;
 
 	switch (mask) {
 	case IIO_CHAN_INFO_RAW:
@@ -121,12 +120,11 @@ static int al3010_read_raw(struct iio_dev *indio_dev,
 		 * - low byte of output is stored at AL3010_REG_DATA_LOW
 		 * - high byte of output is stored at AL3010_REG_DATA_LOW + 1
 		 */
-		ret = regmap_bulk_read(data->regmap, AL3010_REG_DATA_LOW,
-				       &raw, sizeof(raw));
+		ret = regmap_read(data->regmap, AL3010_REG_DATA_LOW, &raw);
 		if (ret)
 			return ret;
 
-		*val = le16_to_cpu(raw);
+		*val = raw;
 
 		return IIO_VAL_INT;
 	case IIO_CHAN_INFO_SCALE:

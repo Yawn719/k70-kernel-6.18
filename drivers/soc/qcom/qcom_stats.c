@@ -12,6 +12,10 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/seq_file.h>
+#include <linux/suspend.h>
+#include <linux/syscore_ops.h>
+#include <linux/math64.h>
+#include <linux/sched.h>
 
 #include <linux/soc/qcom/qcom_aoss.h>
 #include <linux/soc/qcom/smem.h>
@@ -39,6 +43,28 @@
 #define DDR_STATS_FREQ(data)		FIELD_GET(GENMASK(31, 16), data)
 
 static struct qmp *qcom_stats_qmp;
+static struct stats_data *k70_soc_stats;
+static size_t k70_soc_records;
+static bool k70_subsys_in_smem;
+static struct notifier_block k70_stats_pm_nb;
+static char k70_pd_susp_buf[448];
+static char k70_clk_susp_buf[448];
+static int k70_syscore_ran;
+
+static int k70_pm_syscore_suspend(void)
+{
+	extern void k70_rpmhpd_snap_active(char *buf, size_t sz);
+	extern void k70_clk_snap_bi_tcxo(char *buf, size_t sz);
+
+	k70_rpmhpd_snap_active(k70_pd_susp_buf, sizeof(k70_pd_susp_buf));
+	k70_clk_snap_bi_tcxo(k70_clk_susp_buf, sizeof(k70_clk_susp_buf));
+	k70_syscore_ran = 1;
+	return 0;
+}
+
+static struct syscore_ops k70_pm_syscore_ops = {
+	.suspend = k70_pm_syscore_suspend,
+};
 
 struct subsystem_data {
 	const char *name;
@@ -300,6 +326,85 @@ static void qcom_create_subsystem_stat_files(struct dentry *root,
 				    &qcom_subsystem_sleep_stats_fops);
 }
 
+void k70_trace_suspend_uevent(const char *subsys, const char *act,
+			      const char *devpath, unsigned long ip);
+void k70_trace_suspend_uevent(const char *subsys, const char *act,
+			      const char *devpath, unsigned long ip)
+{
+	static atomic_t k70_uev_cnt = ATOMIC_INIT(0);
+
+	if (pm_suspend_in_progress()) {
+		if (atomic_inc_return(&k70_uev_cnt) <= 32)
+			pr_info("K70UEV: subsys=%s act=%s dev=%s comm=%s(%d) caller=%pS\n",
+				subsys, act, devpath,
+				current->comm, task_pid_nr(current),
+				(void *)ip);
+	} else if (atomic_read(&k70_uev_cnt)) {
+		atomic_set(&k70_uev_cnt, 0);
+	}
+}
+
+static void k70_log_qcom_stats(const char *tag)
+{
+	char buf[384] = "";
+	int pos = 0;
+	size_t i;
+
+	if (k70_soc_stats) {
+		for (i = 0; i < k70_soc_records; i++) {
+			struct sleep_stats st;
+			char name[5] = {};
+			u32 type;
+			int j;
+
+			memcpy_fromio(&st, k70_soc_stats[i].base, sizeof(st));
+			type = st.stat_type;
+			for (j = 0; j < 4; j++) {
+				name[j] = type & 0xff;
+				type >>= 8;
+			}
+			strim(name);
+			pos += scnprintf(buf + pos, sizeof(buf) - pos,
+					 "%s=%u/%llums ", name, st.count,
+					 div_u64(st.accumulated, 19200));
+		}
+	}
+	if (k70_subsys_in_smem) {
+		for (i = 0; i < ARRAY_SIZE(subsystems); i++) {
+			struct sleep_stats *st;
+			u64 acc;
+
+			st = qcom_smem_get(subsystems[i].pid,
+					   subsystems[i].smem_item, NULL);
+			if (IS_ERR(st))
+				continue;
+			acc = st->accumulated;
+			if (st->last_entered_at > st->last_exited_at)
+				acc += arch_timer_read_counter() - st->last_entered_at;
+			pos += scnprintf(buf + pos, sizeof(buf) - pos,
+					 "%s=%u/%llums ", subsystems[i].name,
+					 st->count, div_u64(acc, 19200));
+		}
+	}
+	pr_info("K70PM(%s): %s\n", tag, buf);
+}
+
+static int k70_stats_pm_notify(struct notifier_block *nb,
+			       unsigned long action, void *data)
+{
+	if (action == PM_POST_SUSPEND) {
+		extern void k70_dump_rpmh_sleep_votes(void);
+		k70_log_qcom_stats("post_suspend");
+		k70_dump_rpmh_sleep_votes();
+		if (k70_syscore_ran) {
+			k70_syscore_ran = 0;
+			pr_info("K70PD_SUSP: %s\n", k70_pd_susp_buf);
+			pr_info("K70CLK_SUSP: %s\n", k70_clk_susp_buf);
+		}
+	}
+	return NOTIFY_DONE;
+}
+
 static int qcom_stats_probe(struct platform_device *pdev)
 {
 	void __iomem *reg;
@@ -348,6 +453,13 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, root);
 
 	device_set_pm_not_required(&pdev->dev);
+	k70_soc_stats = d;
+	k70_soc_records = config->num_records;
+	k70_subsys_in_smem = config->subsystem_stats_in_smem;
+	k70_stats_pm_nb.notifier_call = k70_stats_pm_notify;
+	register_pm_notifier(&k70_stats_pm_nb);
+	register_syscore_ops(&k70_pm_syscore_ops);
+	k70_log_qcom_stats("probe");
 
 	return 0;
 }

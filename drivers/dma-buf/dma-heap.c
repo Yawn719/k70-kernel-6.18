@@ -9,12 +9,15 @@
 #include <linux/cdev.h>
 #include <linux/device.h>
 #include <linux/dma-buf.h>
+#include <linux/vermeer_diag.h>
 #include <linux/dma-heap.h>
 #include <linux/err.h>
 #include <linux/export.h>
 #include <linux/list.h>
 #include <linux/nospec.h>
 #include <linux/page_size_compat.h>
+#include <linux/ratelimit.h>
+#include <linux/sched.h>
 #include <linux/syscalls.h>
 #include <linux/uaccess.h>
 #include <linux/xarray.h>
@@ -131,6 +134,23 @@ int dma_heap_bufferfd_alloc(struct dma_heap *heap, size_t len,
 }
 EXPORT_SYMBOL_GPL(dma_heap_bufferfd_alloc);
 
+static void vermeer_qsee_heap_log(const struct dma_heap *heap,
+				 const char *op, unsigned long long len, int rc)
+{
+	char comm[TASK_COMM_LEN];
+
+	if (strcmp(heap->name, "qcom,qseecom") &&
+	    strcmp(heap->name, "qcom,qseecom-ta") &&
+	    strcmp(heap->name, "qcom,secure-pixel") &&
+	    strcmp(heap->name, "qcom,secure-non-pixel"))
+		return;
+
+	get_task_comm(comm, current);
+	pr_notice_ratelimited("K70RT: %s %s rc=%d len=%llu pid=%d comm=%*pE\n",
+			      op, heap->name, rc, len, task_tgid_nr(current),
+			      (int)strlen(comm), comm);
+}
+
 static int dma_heap_open(struct inode *inode, struct file *file)
 {
 	struct dma_heap *heap;
@@ -144,6 +164,7 @@ static int dma_heap_open(struct inode *inode, struct file *file)
 	/* instance data as context */
 	file->private_data = heap;
 	nonseekable_open(inode, file);
+	vermeer_qsee_heap_log(heap, "open", 0, 0);
 
 	return 0;
 }
@@ -157,9 +178,14 @@ static long dma_heap_ioctl_allocate(struct file *file, void *data)
 	if (heap_allocation->fd)
 		return -EINVAL;
 
+	vermeer_qsee_heap_log(heap, "alloc-req", heap_allocation->len,
+			      (int)(heap_allocation->fd_flags << 8) |
+			      (int)(heap_allocation->heap_flags & 0xff));
 	fd = dma_heap_bufferfd_alloc(heap, heap_allocation->len,
 				     heap_allocation->fd_flags,
 				     heap_allocation->heap_flags);
+	if (fd < 0)
+		vermeer_qsee_heap_log(heap, "alloc-err", heap_allocation->len, fd);
 	if (fd < 0)
 		return fd;
 
@@ -180,6 +206,8 @@ static long dma_heap_ioctl(struct file *file, unsigned int ucmd,
 	unsigned int kcmd;
 	unsigned int in_size, out_size, drv_size, ksize;
 	int nr = _IOC_NR(ucmd);
+	unsigned long long alloc_len = 0;
+	bool keymint = false;
 	int ret = 0;
 
 	if (nr >= ARRAY_SIZE(dma_heap_ioctl_cmds))
@@ -217,6 +245,12 @@ static long dma_heap_ioctl(struct file *file, unsigned int ucmd,
 
 	switch (kcmd) {
 	case DMA_HEAP_IOCTL_ALLOC:
+		alloc_len = ((struct dma_heap_allocation_data *)kdata)->len;
+		keymint = vermeer_diag_current_target() == VERMEER_DIAG_KEYMINT;
+		if (keymint)
+			pr_info_ratelimited("K70KMA: pid=%d %s enter len=%llu\n",
+					    task_tgid_nr(current),
+					    ((struct dma_heap *)file->private_data)->name, alloc_len);
 		ret = dma_heap_ioctl_allocate(file, kdata);
 		break;
 	default:
@@ -227,6 +261,13 @@ static long dma_heap_ioctl(struct file *file, unsigned int ucmd,
 	if (copy_to_user((void __user *)arg, kdata, out_size) != 0)
 		ret = -EFAULT;
 err:
+	if (keymint)
+		pr_info_ratelimited("K70KMA: pid=%d %s len=%llu rc=%d fd=%d\n",
+				    task_tgid_nr(current),
+				    ((struct dma_heap *)file->private_data)->name, alloc_len,
+				    ret, ret ? -1 : (int)((struct dma_heap_allocation_data *)kdata)->fd);
+	if (kcmd == DMA_HEAP_IOCTL_ALLOC)
+		vermeer_qsee_heap_log(file->private_data, "alloc", alloc_len, ret);
 	if (kdata != stack_kdata)
 		kfree(kdata);
 	return ret;

@@ -204,16 +204,15 @@ static void hyperv_plane_panic_flush(struct drm_plane *plane)
 	struct hyperv_drm_device *hv = to_hv(plane->dev);
 	struct drm_rect rect;
 
-	if (plane->state && plane->state->fb) {
-		rect.x1 = 0;
-		rect.y1 = 0;
-		rect.x2 = plane->state->fb->width;
-		rect.y2 = plane->state->fb->height;
+	if (!plane->state || !plane->state->fb)
+		return;
 
-		hyperv_update_dirt(hv->hdev, &rect);
-	}
+	rect.x1 = 0;
+	rect.y1 = 0;
+	rect.x2 = plane->state->fb->width;
+	rect.y2 = plane->state->fb->height;
 
-	vmbus_initiate_unload(true);
+	hyperv_update_dirt(hv->hdev, &rect);
 }
 
 static const struct drm_plane_helper_funcs hyperv_plane_helper_funcs = {

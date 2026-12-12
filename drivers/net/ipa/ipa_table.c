@@ -244,6 +244,8 @@ ipa_filter_reset_table(struct ipa *ipa, bool hashed, bool ipv6, bool modem)
 		return -EBUSY;
 	}
 
+	u16 slot = 0;
+
 	ee_id = modem ? GSI_EE_MODEM : GSI_EE_AP;
 	while (ep_mask) {
 		u32 endpoint_id = __ffs(ep_mask);
@@ -252,15 +254,12 @@ ipa_filter_reset_table(struct ipa *ipa, bool hashed, bool ipv6, bool modem)
 		ep_mask ^= BIT(endpoint_id);
 
 		endpoint = &ipa->endpoint[endpoint_id];
-		if (endpoint->ee_id != ee_id)
-			continue;
-
-		ipa_table_reset_add(trans, true, hashed, ipv6, endpoint_id, 1);
+		if (endpoint->ee_id == ee_id)
+			ipa_table_reset_add(trans, true, hashed, ipv6, slot, 1);
+		slot++;
 	}
 
-	gsi_trans_commit_wait(trans);
-
-	return 0;
+	return gsi_trans_commit_wait_timeout(trans);
 }
 
 /* Theoretically, each filter table could have more filter slots to
@@ -321,29 +320,31 @@ static int ipa_route_reset(struct ipa *ipa, bool modem)
 		ipa_table_reset_add(trans, false, true, true, first, count);
 	}
 
-	gsi_trans_commit_wait(trans);
-
-	return 0;
+	return gsi_trans_commit_wait_timeout(trans);
 }
 
-void ipa_table_reset(struct ipa *ipa, bool modem)
+int ipa_table_reset(struct ipa *ipa, bool modem)
 {
 	struct device *dev = ipa->dev;
 	const char *ee_name;
+	int filter_ret;
 	int ret;
 
 	ee_name = modem ? "modem" : "AP";
 
-	/* Report errors, but reset filter and route tables */
-	ret = ipa_filter_reset(ipa, modem);
-	if (ret)
+	filter_ret = ipa_filter_reset(ipa, modem);
+	if (filter_ret)
 		dev_err(dev, "error %d resetting filter table for %s\n",
-				ret, ee_name);
+			filter_ret, ee_name);
+	if (filter_ret == -ETIMEDOUT)
+		return filter_ret;
 
 	ret = ipa_route_reset(ipa, modem);
 	if (ret)
 		dev_err(dev, "error %d resetting route table for %s\n",
 				ret, ee_name);
+
+	return ret ?: filter_ret;
 }
 
 int ipa_table_hash_flush(struct ipa *ipa)
@@ -378,9 +379,7 @@ int ipa_table_hash_flush(struct ipa *ipa)
 
 	ipa_cmd_register_write_add(trans, reg_offset(reg), val, val, false);
 
-	gsi_trans_commit_wait(trans);
-
-	return 0;
+	return gsi_trans_commit_wait_timeout(trans);
 }
 
 static void ipa_table_init_add(struct gsi_trans *trans, bool filter, bool ipv6)

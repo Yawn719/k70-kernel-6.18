@@ -17,7 +17,6 @@
 #include <hyp/adjust_pc.h>
 
 #include <nvhe/alloc.h>
-#include <nvhe/arm-smccc.h>
 #include <nvhe/errno.h>
 #include <nvhe/ffa.h>
 #include <nvhe/mem_protect.h>
@@ -347,11 +346,8 @@ struct pkvm_hyp_vcpu *pkvm_load_hyp_vcpu(pkvm_handle_t handle,
 	if (!hyp_vcpu)
 		goto unlock;
 
-	/*
-	 * Ensure vcpu isn't loaded on more than one cpu simultaneously.
-	 * Pairs with smp_store_release() in pkvm_put_hyp_vcpu().
-	 */
-	if (unlikely(cmpxchg_acquire(&hyp_vcpu->loaded_hyp_vcpu, NULL,
+	/* Ensure vcpu isn't loaded on more than one cpu simultaneously. */
+	if (unlikely(cmpxchg_relaxed(&hyp_vcpu->loaded_hyp_vcpu, NULL,
 				     this_cpu_ptr(&loaded_hyp_vcpu)))) {
 		hyp_vcpu = NULL;
 		goto unlock;
@@ -453,18 +449,17 @@ static int pkvm_init_features_from_host(struct pkvm_hyp_vm *hyp_vm, const struct
 		memcpy(kvm->arch.id_regs, host_kvm->arch.id_regs, sizeof(kvm->arch.id_regs));
 		memcpy(kvm->arch.fgu, host_kvm->arch.fgu, sizeof(kvm->arch.fgu));
 
-		goto out;
+		return 0;
 	}
 
 	kvm->arch.vcpu_features[0] = pvm_supported_vcpu_features(kvm) &
 				     host_kvm->arch.vcpu_features[0];
 
+	if (kvm_pkvm_ext_allowed(kvm, KVM_CAP_ARM_SVE) && kvm_has_sve(host_kvm))
+		set_bit(KVM_ARCH_FLAG_GUEST_HAS_SVE, &kvm->arch.flags);
+
 	if (kvm_pkvm_ext_allowed(kvm, KVM_CAP_ARM_MTE) && kvm_has_mte(host_kvm))
 		set_bit(KVM_ARCH_FLAG_MTE_ENABLED, &kvm->arch.flags);
-
-out:
-	__assign_bit(KVM_ARCH_FLAG_GUEST_HAS_SVE, &kvm->arch.flags,
-		     kvm_vcpu_has_feature(kvm, KVM_ARM_VCPU_SVE));
 
 	return 0;
 }
@@ -637,15 +632,14 @@ static int pkvm_vcpu_init_sve(struct pkvm_hyp_vcpu *hyp_vcpu, struct kvm_vcpu *h
 
 	/* Limit guest vector length to the maximum supported by the host. */
 	sve_max_vl = min(READ_ONCE(host_vcpu->arch.sve_max_vl), kvm_host_sve_max_vl);
+	sve_state_size = sve_state_size_from_vl(sve_max_vl);
 	sve_state = kern_hyp_va(READ_ONCE(host_vcpu->arch.sve_state));
-
-	if (!sve_vl_valid(sve_max_vl) || sve_max_vl > kvm_sve_max_vl)
-		return -EINVAL;
 
 	if (!sve_state && !pkvm_hyp_vcpu_is_protected(hyp_vcpu))
 		return -EINVAL;
 
-	sve_state_size = sve_state_size_from_vl(sve_max_vl);
+	if (!sve_state_size || (sve_max_vl > kvm_sve_max_vl))
+		return -EINVAL;
 
 	if (pkvm_hyp_vcpu_is_protected(hyp_vcpu)) {
 		struct pkvm_hyp_vm *hyp_vm = pkvm_hyp_vcpu_to_hyp_vm(hyp_vcpu);
@@ -999,10 +993,8 @@ int __pkvm_init_vm(struct kvm *host_kvm, unsigned long pgd_hva)
 	}
 
 	pgd_size = kvm_pgtable_stage2_pgd_size(host_mmu.arch.mmu.vtcr);
-	if (!IS_ALIGNED(pgd_hva, pgd_size)) {
-		ret = -EINVAL;
+	if (!IS_ALIGNED(pgd_hva, pgd_size))
 		goto err_free_last_ran;
-	}
 	pgd = map_donated_memory_noclear(pgd_hva, pgd_size);
 	if (!pgd) {
 		ret = -ENOMEMHOSTS2;
@@ -1052,7 +1044,7 @@ err_unpin_kvm:
 	return ret;
 }
 
-struct ffa_mem_transfer *__pkvm_get_vm_ffa_transfer(u64 handle)
+struct ffa_mem_transfer *__pkvm_get_vm_ffa_transfer(u16 handle)
 {
 	struct pkvm_hyp_vm *vm;
 	struct ffa_mem_transfer *transfer = NULL;
@@ -2117,7 +2109,7 @@ static bool module_handle_guest_trng(struct kvm_vcpu *vcpu)
 }
 
 
-static bool is_standard_secure_service_call(u32 func_id)
+static bool is_standard_secure_service_call(u64 func_id)
 {
 	return (func_id >= PSCI_0_2_FN_BASE && func_id <= ARM_CCA_FUNC_END) ||
 	       (func_id >= PSCI_0_2_FN64_BASE && func_id <= ARM_CCA_64BIT_FUNC_END);

@@ -10,7 +10,6 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/platform_device.h>
 #include <linux/reboot-mode.h>
-#include <linux/slab.h>
 
 struct nvmem_reboot_mode {
 	struct reboot_mode_driver reboot;
@@ -18,26 +17,17 @@ struct nvmem_reboot_mode {
 };
 
 static int nvmem_reboot_mode_write(struct reboot_mode_driver *reboot,
-				    unsigned int magic)
+				   unsigned int magic)
 {
 	struct nvmem_reboot_mode *nvmem_rbm;
-	size_t buf_len;
-	void *buf;
+	u8 val = (u8)magic;
 	int ret;
 
 	nvmem_rbm = container_of(reboot, struct nvmem_reboot_mode, reboot);
 
-	buf = nvmem_cell_read(nvmem_rbm->cell, &buf_len);
-	if (IS_ERR(buf))
-		return PTR_ERR(buf);
-	kfree(buf);
-
-	if (buf_len > sizeof(magic))
-		return -EINVAL;
-
-	ret = nvmem_cell_write(nvmem_rbm->cell, &magic, buf_len);
+	ret = nvmem_cell_write(nvmem_rbm->cell, &val, sizeof(val));
 	if (ret < 0)
-		dev_err(reboot->dev, "update reboot mode bits failed\n");
+		dev_err(reboot->dev, "update reboot mode bits failed: %d\n", ret);
 
 	return ret;
 }
@@ -53,6 +43,7 @@ static int nvmem_reboot_mode_probe(struct platform_device *pdev)
 
 	nvmem_rbm->reboot.dev = &pdev->dev;
 	nvmem_rbm->reboot.write = nvmem_reboot_mode_write;
+	nvmem_rbm->reboot.reboot_notifier.priority = 255;
 
 	nvmem_rbm->cell = devm_nvmem_cell_get(&pdev->dev, "reboot-mode");
 	if (IS_ERR(nvmem_rbm->cell)) {

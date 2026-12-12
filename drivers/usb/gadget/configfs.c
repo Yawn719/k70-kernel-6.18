@@ -9,6 +9,7 @@
 #include <linux/usb/func_utils.h>
 #include <linux/usb/gadget_configfs.h>
 #include <linux/usb/webusb.h>
+#include <linux/vermeer_diag.h>
 #include "configfs.h"
 #include "u_os_desc.h"
 #include "android_configfs_uevent.h"
@@ -303,6 +304,10 @@ static ssize_t gadget_dev_desc_UDC_store(struct config_item *item,
 		}
 		gi->composite.gadget_driver.udc_name = name;
 		ret = usb_gadget_register_driver(&gi->composite.gadget_driver);
+		if (!strcmp(name, "a600000.usb") || !strcmp(name, "a600000.dwc3")) {
+			vermeer_ice_note("usb_configfs_bind(dev=%s,rc=%d); ", name, ret);
+			pr_info("K70USB: configfs bind dev=%s rc=%d\n", name, ret);
+		}
 		if (ret) {
 			gi->composite.gadget_driver.udc_name = NULL;
 			goto err;

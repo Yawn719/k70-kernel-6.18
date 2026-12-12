@@ -11,6 +11,7 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/vermeer_diag.h>
 #include <linux/pm_runtime.h>
 
 #include <dt-bindings/clock/qcom,sm8550-dispcc.h>
@@ -1809,11 +1810,13 @@ static int disp_cc_sm8550_probe(struct platform_device *pdev)
 		goto err_put_rpm;
 
 	pm_runtime_put(&pdev->dev);
+	vermeer_ice_note("dispcc(rc=0); ");
 
 	return 0;
 
 err_put_rpm:
 	pm_runtime_put_sync(&pdev->dev);
+	vermeer_ice_note("dispcc(rc=%d); ", ret);
 
 	return ret;
 }

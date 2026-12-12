@@ -23,6 +23,7 @@
 #include <linux/stackprotector.h>
 #include <linux/string.h>
 #include <linux/ctype.h>
+#include <linux/kmsg_dump.h>
 #include <linux/delay.h>
 #include <linux/ioport.h>
 #include <linux/init.h>
@@ -72,6 +73,16 @@
 #include <linux/device/driver.h>
 #include <linux/kthread.h>
 #include <linux/sched.h>
+#include <linux/vermeer_diag.h>
+#include <linux/fs_struct.h>
+#include <linux/dcache.h>
+#include <linux/file.h>
+#include <linux/namei.h>
+#include <linux/pid.h>
+#include <linux/workqueue.h>
+#include <linux/fs.h>
+#include <linux/reboot.h>
+#include <linux/kdev_t.h>
 #include <linux/sched/init.h>
 #include <linux/signal.h>
 #include <linux/idr.h>
@@ -84,6 +95,7 @@
 #include <linux/ptrace.h>
 #include <linux/pti.h>
 #include <linux/blkdev.h>
+#include <linux/bio.h>
 #include <linux/sched/clock.h>
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
@@ -830,6 +842,7 @@ static inline void initcall_debug_enable(void)
 #ifdef CONFIG_RANDOMIZE_KSTACK_OFFSET
 DEFINE_STATIC_KEY_MAYBE_RO(CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT,
 			   randomize_kstack_offset);
+DEFINE_PER_CPU(u32, kstack_offset);
 
 static int __init early_randomize_kstack_offset(char *buf)
 {
@@ -1025,6 +1038,782 @@ static void __init print_kernel_cmdline(const char *cmdline)
 		pr_notice("%s%s\n", KERNEL_CMDLINE_PREFIX, cmdline);
 }
 
+#include <linux/font.h>
+#include <linux/io.h>
+#include <asm/cacheflush.h>
+
+#define VERMEER_FB_PHYS 0xb8000000UL
+#define VERMEER_FB_WIDTH 1440
+#define VERMEER_FB_STRIDE 5760
+#define VERMEER_LOG_TOP 128
+#define VERMEER_LOG_ROWS 158
+
+static u32 *vermeer_fb;
+static unsigned int vermeer_row, vermeer_col;
+
+static void __maybe_unused vermeer_result_banner(bool pass)
+{
+    const char *label = pass ? "DM PASS" : "DM INCOMPLETE";
+    const u8 *font = font_vga_8x16.data;
+    const unsigned int scale = 8;
+    const unsigned int top = 2976;
+    const unsigned int left = 160;
+    const unsigned int width = 1120;
+    const unsigned int height = 208;
+    const u32 background = pass ? 0x00006400 : 0x00880000;
+    u32 *start = vermeer_fb + top * VERMEER_FB_WIDTH;
+
+    for (unsigned int y = 0; y < height; y++) {
+        for (unsigned int x = 0; x < width; x++)
+            start[y * VERMEER_FB_WIDTH + left + x] = background;
+    }
+    for (unsigned int i = 0; label[i]; i++) {
+        for (unsigned int y = 0; y < 16 * scale; y++) {
+            u8 bits = font[(unsigned char)label[i] * 16 + y / scale];
+            for (unsigned int x = 0; x < 8 * scale; x++) {
+                if (bits & (0x80 >> (x / scale)))
+                    start[(y + 38) * VERMEER_FB_WIDTH + left + 72 +
+                          i * 8 * scale + x] = 0x00ffffff;
+            }
+        }
+    }
+    dcache_clean_poc((unsigned long)start,
+                     (unsigned long)(start + height * VERMEER_FB_WIDTH));
+}
+
+/* v4 bottom status panel: fixed rows, so a missing result is visibly pending. */
+#define VERMEER_FOOTER_TOP 2674
+#define VERMEER_FOOTER_ROWS 25
+#define VERMEER_FOOTER_STEP 21
+
+static const char *vermeer_strnstr_last(const char *text, unsigned int count,
+					const char *needle)
+{
+	const char *last = NULL;
+	const char *p = text;
+
+	while (p < text + count) {
+		p = strnstr(p, needle, count - (p - text));
+		if (!p)
+			break;
+		last = p;
+		p++;
+	}
+	return last;
+}
+
+static void vermeer_footer_row(unsigned int row, const char *text, unsigned int len)
+{
+	const u8 *font = font_vga_8x16.data;
+	u32 *base;
+	unsigned int i, x, y;
+
+	if (row >= VERMEER_FOOTER_ROWS || !vermeer_fb)
+		return;
+	base = vermeer_fb + (VERMEER_FOOTER_TOP + row * VERMEER_FOOTER_STEP) *
+		VERMEER_FB_WIDTH;
+	for (y = 0; y < VERMEER_FOOTER_STEP - 2; y++)
+		for (x = 0; x < VERMEER_FB_WIDTH; x++)
+			base[y * VERMEER_FB_WIDTH + x] = 0x00101030;
+	len = min(len, 176U);
+	for (i = 0; i < len; i++) {
+		u8 c = text[i];
+
+		if (c < 32 || c > 126)
+			c = '?';
+		for (y = 0; y < 16; y++) {
+			u8 bits = font[c * 16 + y];
+
+			for (x = 0; x < 8; x++)
+				if (bits & (0x80 >> x))
+					base[(y + 2) * VERMEER_FB_WIDTH + 12 + i * 8 + x] =
+						0x00ffffff;
+		}
+	}
+	dcache_clean_poc((unsigned long)base,
+			 (unsigned long)(base + (VERMEER_FOOTER_STEP - 1) *
+					 VERMEER_FB_WIDTH));
+}
+
+static void vermeer_footer_show(unsigned int row, const char *prefix,
+				const char *start, unsigned int count)
+{
+	char line[192];
+	unsigned int len;
+	int n;
+
+	len = strnlen(start, count);
+	len = min(len, 160U);
+	n = scnprintf(line, sizeof(line), "%s%.*s", prefix, (int)len, start);
+	vermeer_footer_row(row, line, n);
+}
+
+static void vermeer_footer_marker(unsigned int row, const char *prefix,
+				  const char *text, unsigned int count,
+				  const char *marker)
+{
+	const char *start = vermeer_strnstr_last(text, count, marker);
+	size_t mlen = strlen(marker);
+	size_t off;
+
+	if (!start)
+		return;
+	off = start - text;
+	if (off + mlen >= count)
+		return;
+	vermeer_footer_show(row, prefix, start + mlen,
+			    (unsigned int)(count - off - mlen));
+}
+
+
+static void vermeer_footer_from(unsigned int row, const char *text,
+				unsigned int count, const char *marker)
+{
+	const char *start = vermeer_strnstr_last(text, count, marker);
+
+	if (start)
+		vermeer_footer_show(row, "", start,
+				    (unsigned int)(count - (start - text)));
+}
+
+static void vermeer_footer_placeholders(void)
+{
+	static const char * const pending[VERMEER_FOOTER_ROWS] = {
+		"CMA: pending",
+		"NODE t=27 PID1: pending",
+		"OPEN smci: pending",
+		"OPEN heap: pending",
+		"OPEN ta: pending",
+		"HEAPTEST qsee: pending",
+		"HEAPTEST ta: pending",
+		"ALLOC heap: pending",
+		"ALLOC ta: pending",
+		"TEE listener: pending",
+		"TEE accept: pending",
+		"EXIT qseecom-service: pending",
+		"EXIT keymint: pending",
+		"KM LOG: pending",
+		"QCD LOG: pending",
+		"SVC LOG: pending",
+		"TEE invoke: pending",
+		"SCM: pending",
+		"CB dispatch: pending",
+		"CB accept: pending",
+		"TEE result: pending",
+		"INV fail: pending",
+		"KM SYNC: pending",
+		"KM FAULT: pending",
+		"KM CFI: pending",
+	};
+	unsigned int i;
+
+	for (i = 0; i < VERMEER_FOOTER_ROWS; i++)
+		vermeer_footer_row(i, pending[i], strlen(pending[i]));
+}
+
+static void vermeer_footer_open(void)
+{
+	static const char * const tags[VERMEER_OPEN_KINDS] = { "smci", "heap", "ta" };
+	char line[192];
+	unsigned int i;
+
+	for (i = 0; i < VERMEER_OPEN_KINDS; i++) {
+		const struct vermeer_open_note *note = &vermeer_open_notes[i];
+		int n;
+
+		if (!note->count)
+			continue;
+		n = scnprintf(line, sizeof(line),
+			      "OPEN %s: %s pid=%d rc=%d n=%u",
+			      tags[i], note->exe[0] ? note->exe : "?",
+			      note->pid, note->rc, note->count);
+		vermeer_footer_row(2 + i, line, n);
+	}
+}
+
+static void vermeer_footer_service(unsigned int row, const char *text,
+				   unsigned int count, const char *driver,
+				   const char *service)
+{
+	const char *start;
+	size_t off;
+
+	start = vermeer_strnstr_last(text, count, driver);
+	if (start) {
+		vermeer_footer_show(row, "", start,
+				    (unsigned int)(count - (start - text)));
+		return;
+	}
+	start = vermeer_strnstr_last(text, count, service);
+	if (!start)
+		return;
+	off = start - text;
+	if (!strnstr(start, " exited ", count - off) &&
+	    !strnstr(start, " received signal ", count - off))
+		return;
+	vermeer_footer_show(row, "", start, (unsigned int)(count - off));
+}
+
+/* Compact boot summary, separate from the scrolling kernel log. */
+static void vermeer_heap_footer(const char *text, unsigned int count)
+{
+	const char *start;
+	unsigned int off;
+
+	if (strnstr(text, "VERMEER: diagnostic framebuffer console online", count))
+		vermeer_footer_placeholders();
+
+	if (strnstr(text, "K70OPEN: ", count))
+		vermeer_footer_open();
+
+	vermeer_footer_marker(0, "CMA ", text, count, "K70CMA: ");
+	vermeer_footer_marker(1, "NODE ", text, count, "K70N27: ");
+
+	start = vermeer_strnstr_last(text, count, "K70RT: alloc qcom,qseecom ");
+	if (start) {
+		off = start - text;
+		if (!strnstr(start, "comm=heap-test", count - off))
+			vermeer_footer_show(7, "", start, count - off);
+	}
+
+	start = vermeer_strnstr_last(text, count, "K70RT: alloc qcom,qseecom-ta ");
+	if (start) {
+		off = start - text;
+		if (!strnstr(start, "comm=heap-test", count - off))
+			vermeer_footer_show(8, "", start, count - off);
+	}
+
+	vermeer_footer_from(5, text, count, "HEAPTEST: qcom,qseecom alloc ");
+	vermeer_footer_from(6, text, count, "HEAPTEST: qcom,qseecom-ta alloc ");
+	vermeer_footer_from(9, text, count, "K70TEE: listener ");
+	vermeer_footer_from(10, text, count, "K70TEE: accept ");
+	vermeer_footer_service(11, text, count,
+			       "K70RT: exit qseecom-service ",
+			       "Service 'qseecom-service' (pid ");
+	vermeer_footer_service(12, text, count,
+			       "K70RT: exit vendor.keymint-qti ",
+			       "Service 'vendor.keymint-qti' (pid ");
+
+	vermeer_footer_marker(13, "KM LOG: ", text, count, "K70KM: ");
+	vermeer_footer_marker(15, "SVC LOG: ", text, count, "K70SVC: ");
+	vermeer_footer_marker(16, "TEE invoke: ", text, count, "K70INV: ");
+	vermeer_footer_marker(17, "SCM ", text, count, "K70SCM: ");
+	vermeer_footer_marker(14, "QCD LOG: ", text, count, "K70QCD: ");
+	vermeer_footer_marker(18, "CB dispatch: ", text, count, "K70CB: ");
+	vermeer_footer_marker(19, "CB accept: ", text, count, "K70AC: ");
+	vermeer_footer_marker(20, "TEE result: ", text, count, "K70RES: ");
+	vermeer_footer_marker(21, "INV fail: ", text, count, "K70FAIL: ");
+	vermeer_footer_marker(22, "KM SYNC: ", text, count, "K70KMS: ");
+	vermeer_footer_marker(23, "SHM: ", text, count, "K70SHM: ");
+	vermeer_footer_marker(24, "LOGFS: ", text, count, "K70LOGFS: ");
+}
+
+
+
+#define VERMEER_TEXT_RING (256 * 1024)
+static char vermeer_text_ring[VERMEER_TEXT_RING];
+static size_t vermeer_text_len;
+static DEFINE_SPINLOCK(vermeer_text_lock);
+
+static void vermeer_text_append(const char *text, unsigned int count)
+{
+	unsigned long flags;
+	size_t drop;
+
+	if (!count)
+		return;
+	spin_lock_irqsave(&vermeer_text_lock, flags);
+	if (count >= VERMEER_TEXT_RING) {
+		text += count - (VERMEER_TEXT_RING - 1);
+		count = VERMEER_TEXT_RING - 1;
+	}
+	if (vermeer_text_len + count > VERMEER_TEXT_RING - 1) {
+		drop = vermeer_text_len + count - (VERMEER_TEXT_RING - 1);
+		memmove(vermeer_text_ring, vermeer_text_ring + drop,
+			vermeer_text_len - drop);
+		vermeer_text_len -= drop;
+	}
+	memcpy(vermeer_text_ring + vermeer_text_len, text, count);
+	vermeer_text_len += count;
+	vermeer_text_ring[vermeer_text_len] = '\0';
+	spin_unlock_irqrestore(&vermeer_text_lock, flags);
+}
+
+extern struct block_device *blkdev_get_no_open(dev_t dev, bool autoload);
+extern void blkdev_put_no_open(struct block_device *bdev);
+
+static int vermeer_match_partlabel(struct device *dev, const void *data)
+{
+	struct block_device *bdev = dev_to_bdev(dev);
+	const char *label = data;
+
+	if (!bdev || !bdev->bd_meta_info)
+		return 0;
+	return strcmp(label, bdev->bd_meta_info->volname) == 0;
+}
+
+static bool vermeer_find_log_dev(dev_t *part_devt, dev_t *disk_devt_out)
+{
+	struct device *dev;
+	struct block_device *bdev;
+
+	dev = class_find_device(&block_class, NULL, "bk010",
+				vermeer_match_partlabel);
+	if (!dev)
+		return false;
+	bdev = dev_to_bdev(dev);
+	*part_devt = dev->devt;
+	*disk_devt_out = (bdev && bdev->bd_disk && bdev->bd_disk->part0) ?
+			 bdev->bd_disk->part0->bd_dev : MKDEV(0, 0);
+	put_device(dev);
+	return true;
+}
+
+static void vermeer_logfs_dump(struct work_struct *work);
+static DECLARE_DELAYED_WORK(vermeer_logfs_work, vermeer_logfs_dump);
+static DEFINE_MUTEX(vermeer_logfs_mutex);
+static unsigned int vermeer_logfs_count;
+static bool vermeer_logfs_enabled = false;
+module_param_named(vermeer_logfs, vermeer_logfs_enabled, bool, 0400);
+
+static struct {
+	const char *path;
+	const char *label;
+	pid_t tgid;
+} vermeer_gfx_processes[] = {
+	{ "/system/bin/surfaceflinger", "surfaceflinger" },
+	{ "/vendor/bin/hw/vendor.qti.hardware.display.composer-service", "composer" },
+	{ "/vendor/bin/hw/vendor.qti.hardware.display.allocator-service", "allocator" },
+};
+
+void vermeer_gfx_exec(const char *path)
+{
+	unsigned int i;
+
+	if (!vermeer_logfs_enabled)
+		return;
+	for (i = 0; i < ARRAY_SIZE(vermeer_gfx_processes); i++) {
+		if (strcmp(path, vermeer_gfx_processes[i].path))
+			continue;
+		WRITE_ONCE(vermeer_gfx_processes[i].tgid, task_tgid_nr(current));
+		pr_info("K70GFX: %s exec pid=%d\n", vermeer_gfx_processes[i].label,
+			task_tgid_nr(current));
+		return;
+	}
+}
+
+const char *vermeer_gfx_service(void)
+{
+	unsigned int i;
+	pid_t pid;
+
+	if (!vermeer_logfs_enabled)
+		return NULL;
+	pid = task_tgid_nr(current);
+	if (pid <= 0)
+		return NULL;
+	for (i = 0; i < ARRAY_SIZE(vermeer_gfx_processes); i++) {
+		if (pid == READ_ONCE(vermeer_gfx_processes[i].tgid))
+			return vermeer_gfx_processes[i].label;
+	}
+	return NULL;
+}
+
+int vermeer_vold_tgid;
+static char vermeer_ice_banner[2048];
+static size_t vermeer_ice_banner_len;
+static DEFINE_SPINLOCK(vermeer_ice_banner_lock);
+
+void vermeer_ice_note(const char *fmt, ...)
+{
+	va_list args;
+	unsigned long flags;
+	int n;
+
+	spin_lock_irqsave(&vermeer_ice_banner_lock, flags);
+	if (vermeer_ice_banner_len < sizeof(vermeer_ice_banner) - 2) {
+		va_start(args, fmt);
+		n = vsnprintf(vermeer_ice_banner + vermeer_ice_banner_len,
+			      sizeof(vermeer_ice_banner) - vermeer_ice_banner_len - 1,
+			      fmt, args);
+		va_end(args);
+		if (n > 0) {
+			vermeer_ice_banner_len = min_t(size_t,
+				vermeer_ice_banner_len + n,
+				sizeof(vermeer_ice_banner) - 2);
+			vermeer_ice_banner[vermeer_ice_banner_len] = '\0';
+		}
+	}
+	spin_unlock_irqrestore(&vermeer_ice_banner_lock, flags);
+}
+EXPORT_SYMBOL_GPL(vermeer_ice_note);
+
+struct vermeer_late_rule {
+	const char *marker;
+	const char *context;
+	bool keep_last;
+};
+
+static const struct vermeer_late_rule vermeer_late_rules[] = {
+	{ "init: Received sys.powerctl", NULL, true },
+	{ "init: Clear action queue", NULL, true },
+	{ "VERMEER INIT: restart", NULL, true },
+	{ "init: critical", NULL, true },
+	{ "init: Rebooting", NULL, true },
+	{ "init: Shutdown", NULL, true },
+	{ "init: Control message:", "powerctl", true },
+	{ "init: Service", "exited with status", true },
+	{ "K70USB: configfs bind", NULL, true },
+	{ "K70USB: run_stop", NULL, true },
+	{ "K70ROUTEB:", NULL, true },
+	{ "K70CONN:", NULL, true },
+	{ "ath12k", NULL, true },
+	{ "mhi", "fail", false },
+	{ "qca", "fail", false },
+	{ "hci0", NULL, true },
+	{ "K70DISP: atomic", NULL, true },
+	{ "K70GPU: submit", NULL, true },
+	{ "K70TOUCH:", NULL, true },
+	{ "init: starting service 'bootanim'", NULL, false },
+	{ "Service 'bootanim'", NULL, true },
+	{ "init: starting service 'adbd'", NULL, false },
+	{ "adreno", "fail", false },
+	{ "gmu", "fail", false },
+	{ "gmu", "timeout", false },
+	{ "goodix", "fail", false },
+	{ "goodix", "invalid", false },
+	{ "geni_spi", "fail", false },
+	{ "msm_dpu", "error", false },
+	{ "msm_dpu", "timeout", false },
+	{ "msm_dsi", "fail", false },
+	{ "msm_dsi", "error", false },
+	{ "init: starting service 'surfaceflinger'", NULL, false },
+	{ "K70GFX: surfaceflinger exec", NULL, false },
+	{ "K70GFX: composer exec", NULL, false },
+	{ "K70GFX: allocator exec", NULL, false },
+	{ "K70GFX: surfaceflinger log", NULL, true },
+	{ "K70GFX: composer log", NULL, true },
+	{ "K70GFX: allocator log", NULL, true },
+	{ "K70GFX: surfaceflinger open", "/dev/dri/", false },
+	{ "K70GFX: composer open", "/dev/dri/", false },
+	{ "K70GFX: allocator open", "/dev/dma_heap/", false },
+	{ "K70GFX: surfaceflinger exit", NULL, true },
+	{ "K70GFX: composer exit", NULL, true },
+	{ "K70GFX: allocator exit", NULL, true },
+	{ "K70BOOT: f2fs_add_key", NULL, true },
+	{ "installkey /data", "failed", false },
+	{ "vold:", "fscrypt_initialize_systemwide_keys", true },
+	{ "vold:", "Failed to read key", false },
+	{ "K70BOOT: vold:", "priority=6", true },
+	{ "K70BOOT: keystore2:", "create_operation", true },
+	{ "K70BOOT: keymint:", "begin", true },
+	{ "vdc: Command: cryptfs enablefilecrypto", "Failed:", false },
+	{ "enablefilecrypto_failed", NULL, false },
+	{ "Could not reboot into recovery", NULL, false },
+	{ "apexd: Failed to activate packages", NULL, false },
+	{ "apexd: Failed to decompress", "com.android.tethering", false },
+	{ "apexd: Marking APEXd as activated", NULL, false },
+	{ "init_user0)", "exited with status", false },
+	{ "K70BOOT: exec /system/bin/false", NULL, true },
+	{ "K70BOOT: exec /apex/com.android.tethering", NULL, true },
+	{ "K70BOOT: exec /system/bin/bpfloader", NULL, true },
+	{ "Service 'bpfloader'", "exited with status", false },
+	{ "reboot_on_failure", "failed, shutting down", false },
+	{ "Reboot start, reason:", NULL, false },
+};
+
+static char vermeer_late_lines[ARRAY_SIZE(vermeer_late_rules)][194];
+static DEFINE_SPINLOCK(vermeer_late_lock);
+
+static void vermeer_late_append(const char *text, unsigned int count)
+{
+	unsigned long flags;
+	unsigned int i;
+	const char *line = text;
+	size_t len;
+
+	if (!vermeer_logfs_enabled)
+		return;
+	while (count) {
+		const char *end = memchr(line, '\n', count);
+		len = end ? end - line : count;
+		for (i = 0; i < ARRAY_SIZE(vermeer_late_rules); i++) {
+			const struct vermeer_late_rule *rule = &vermeer_late_rules[i];
+			size_t copy;
+
+			if (!strnstr(line, rule->marker, len) ||
+			    (rule->context && !strnstr(line, rule->context, len)))
+				continue;
+			spin_lock_irqsave(&vermeer_late_lock, flags);
+			if (!vermeer_late_lines[i][0] || rule->keep_last) {
+				copy = min_t(size_t, len, sizeof(vermeer_late_lines[i]) - 1);
+				memcpy(vermeer_late_lines[i], line, copy);
+				vermeer_late_lines[i][copy] = '\0';
+			}
+			spin_unlock_irqrestore(&vermeer_late_lock, flags);
+		}
+		if (!end)
+			break;
+		line = end + 1;
+		count -= len + 1;
+	}
+}
+
+#define VERMEER_INIT_HISTORY 5
+
+/* The raw printk snapshot is temporary RAM only and is never persisted. */
+static char vermeer_kmsg_snapshot[64 * 1024];
+static char vermeer_init_history[VERMEER_INIT_HISTORY][155];
+
+static bool vermeer_contains_hex_blob(const char *line, size_t len)
+{
+	unsigned int digits = 0;
+	unsigned int i;
+
+	for (i = 0; i < len; i++) {
+		if (isxdigit(line[i])) {
+			if (++digits == 40)
+				return true;
+		} else {
+			digits = 0;
+		}
+	}
+	return false;
+}
+
+static size_t vermeer_dump_recent_init(char *buf, size_t limit)
+{
+	struct kmsg_dump_iter iter;
+	const char *line = vermeer_kmsg_snapshot;
+	unsigned int found = 0, i;
+	size_t remaining, recorded = 0;
+
+	kmsg_dump_rewind(&iter);
+	if (!kmsg_dump_get_buffer(&iter, false, vermeer_kmsg_snapshot,
+				  sizeof(vermeer_kmsg_snapshot), &remaining))
+		return 0;
+	vermeer_late_append(vermeer_kmsg_snapshot, remaining);
+	while (remaining) {
+		const char *end = memchr(line, '\n', remaining);
+		size_t len = end ? end - line : remaining;
+		const char *tag = strnstr(line, "init:", len);
+
+		if ((tag || strnstr(line, "vdc:", len) || strnstr(line, "vold:", len) ||
+		     strnstr(line, "K70BOOT: keystore2:", len) ||
+		     strnstr(line, "K70BOOT: keymint:", len)) &&
+		    !strnstr(line, "init:   #", len) &&
+		    !vermeer_contains_hex_blob(line, len)) {
+			char *entry = vermeer_init_history[found++ % VERMEER_INIT_HISTORY];
+			size_t count = min(len, sizeof(vermeer_init_history[0]) - 1);
+
+			memcpy(entry, line, count);
+			entry[count] = '\0';
+		}
+		if (!end)
+			break;
+		line = end + 1;
+		remaining -= len + 1;
+	}
+	for (i = found > VERMEER_INIT_HISTORY ? found - VERMEER_INIT_HISTORY : 0;
+	     i < found; i++)
+		recorded += scnprintf(buf + recorded, limit - recorded, "%s\n",
+				      vermeer_init_history[i % VERMEER_INIT_HISTORY]);
+	memzero_explicit(vermeer_kmsg_snapshot, sizeof(vermeer_kmsg_snapshot));
+	return recorded;
+}
+
+static int vermeer_diag_page_io(struct block_device *bdev, struct page *page,
+				sector_t sector, blk_opf_t op)
+{
+	struct bio *bio = bio_alloc(bdev, 1, op, GFP_KERNEL);
+	int ret = -EIO;
+
+	bio->bi_iter.bi_sector = sector;
+	if (bio_add_page(bio, page, PAGE_SIZE, 0) == PAGE_SIZE)
+		ret = submit_bio_wait(bio);
+	bio_put(bio);
+	return ret;
+}
+
+void vermeer_logfs_flush_now(void)
+{
+	static const char marker[] = "K70V105REL\n";
+	const sector_t sector = 51200;
+	struct file *file;
+	struct block_device *bdev, *whole;
+	struct page *page;
+	char *buf;
+	unsigned long flags;
+	dev_t part_devt, disk_devt;
+	bool part_ro, whole_ro, disk_ro;
+	size_t recorded;
+	unsigned int i;
+	int ret;
+
+	BUILD_BUG_ON(PAGE_SIZE != 4096);
+	if (!vermeer_logfs_enabled || in_interrupt() || irqs_disabled())
+		return;
+
+	mutex_lock(&vermeer_logfs_mutex);
+	if (!vermeer_find_log_dev(&part_devt, &disk_devt))
+		goto out_unlock;
+	file = bdev_file_open_by_dev(part_devt, BLK_OPEN_READ, NULL, NULL);
+	if (IS_ERR(file))
+		goto out_unlock;
+	bdev = file_bdev(file);
+	if (bdev_nr_sectors(bdev) != 53248)
+		goto out_file;
+	page = alloc_page(GFP_KERNEL);
+	if (!page)
+		goto out_file;
+	buf = page_address(page);
+	ret = vermeer_diag_page_io(bdev, page, sector, REQ_OP_READ);
+	if (ret || (memcmp(buf, marker, sizeof(marker) - 1) &&
+		    memchr_inv(buf, 0, PAGE_SIZE)))
+		goto out_page;
+
+	memset(buf, 0, PAGE_SIZE);
+	spin_lock_irqsave(&vermeer_ice_banner_lock, flags);
+	recorded = scnprintf(buf, PAGE_SIZE, "%sboot_ms=%llu; %.1350s\n", marker,
+			     div_u64(ktime_get_boottime_ns(), NSEC_PER_MSEC),
+			     vermeer_ice_banner);
+	spin_unlock_irqrestore(&vermeer_ice_banner_lock, flags);
+	if (ktime_get_boottime_seconds() >= 16)
+		recorded += vermeer_dump_recent_init(buf + recorded,
+						   min_t(size_t, 450, PAGE_SIZE - recorded));
+	spin_lock_irqsave(&vermeer_late_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(vermeer_late_lines); i++) {
+		if (vermeer_late_lines[i][0])
+			recorded += scnprintf(buf + recorded, PAGE_SIZE - recorded,
+					      "%s\n", vermeer_late_lines[i]);
+	}
+	spin_unlock_irqrestore(&vermeer_late_lock, flags);
+	/* Preserve the previous K70 logger's access to this scratch page. */
+	whole = bdev_whole(bdev);
+	part_ro = bdev_test_flag(bdev, BD_READ_ONLY);
+	whole_ro = bdev_test_flag(whole, BD_READ_ONLY);
+	disk_ro = test_bit(GD_READ_ONLY, &bdev->bd_disk->state);
+	bdev_clear_flag(bdev, BD_READ_ONLY);
+	bdev_clear_flag(whole, BD_READ_ONLY);
+	clear_bit(GD_READ_ONLY, &bdev->bd_disk->state);
+	ret = vermeer_diag_page_io(bdev, page, sector,
+				  REQ_OP_WRITE | REQ_SYNC | REQ_FUA);
+	if (disk_ro)
+		set_bit(GD_READ_ONLY, &bdev->bd_disk->state);
+	if (whole_ro)
+		bdev_set_flag(whole, BD_READ_ONLY);
+	if (part_ro)
+		bdev_set_flag(bdev, BD_READ_ONLY);
+	if (ret)
+		pr_warn_ratelimited("K70LOGFS: compact write returned %d\n", ret);
+
+out_page:
+	__free_page(page);
+out_file:
+	fput(file);
+out_unlock:
+	mutex_unlock(&vermeer_logfs_mutex);
+}
+
+static void vermeer_logfs_dump(struct work_struct *work)
+{
+	u64 sec = ktime_get_boottime_seconds();
+	unsigned long next_delay;
+
+	if (vermeer_logfs_count++ >= 200)
+		return;
+
+	vermeer_logfs_flush_now();
+	if (sec < 10)
+		next_delay = HZ / 2; /* 500ms early capture */
+	else if (sec >= 21 && sec < 35)
+		next_delay = HZ / 4; /* 250ms high-res capture across late-fs / boot */
+	else if (sec >= 18 && sec < 45)
+		next_delay = HZ / 2;
+	else
+		next_delay = 4 * HZ;
+	schedule_delayed_work(&vermeer_logfs_work, next_delay);
+}
+
+static int __init vermeer_logfs_late_init(void)
+{
+	pr_info("K70_ICE_BANNER[len=%zu]: %.1500s\n",
+		vermeer_ice_banner_len, vermeer_ice_banner);
+	if (!vermeer_logfs_enabled) {
+		pr_info("K70LOGFS: persistent partition logging disabled\n");
+		return 0;
+	}
+	schedule_delayed_work(&vermeer_logfs_work, HZ / 2);
+	return 0;
+}
+late_initcall(vermeer_logfs_late_init);
+
+static void vermeer_log_write(struct console *console, const char *text,
+                              unsigned int count)
+{
+    const u8 *font = font_vga_8x16.data;
+    unsigned int y, x;
+    u32 *line;
+
+    vermeer_text_append(text, count);
+    vermeer_late_append(text, count);
+    vermeer_heap_footer(text, count);
+    while (count--) {
+        unsigned char c = *text++;
+        if (c == '\r')
+            continue;
+        if (c == '\n' || vermeer_col == VERMEER_FB_WIDTH / 8) {
+            vermeer_row = (vermeer_row + 1) % VERMEER_LOG_ROWS;
+            vermeer_col = 0;
+            if (c == '\n')
+                continue;
+        }
+        line = vermeer_fb + (VERMEER_LOG_TOP + vermeer_row * 16) *
+            (VERMEER_FB_STRIDE / sizeof(u32));
+        if (!vermeer_col)
+            memset(line, 0, 16 * VERMEER_FB_STRIDE);
+        for (y = 0; y < 16; y++) {
+            u32 *pixel = line + y * VERMEER_FB_WIDTH + vermeer_col * 8;
+            for (x = 0; x < 8; x++)
+                pixel[x] = (font[c * 16 + y] & (0x80 >> x)) ?
+                    0x00ffffff : 0;
+        }
+        vermeer_col++;
+        if (!count || *text == '\n' || vermeer_col == VERMEER_FB_WIDTH / 8)
+            dcache_clean_poc((unsigned long)line,
+                             (unsigned long)line + 16 * VERMEER_FB_STRIDE);
+    }
+}
+
+static struct console vermeer_log_console = {
+    .name = "vermeerfb",
+    .write = vermeer_log_write,
+    .flags = CON_ENABLED | CON_PRINTBUFFER,
+    .index = 0,
+};
+
+static void __init vermeer_log_init(void)
+{
+    vermeer_fb = memremap(VERMEER_FB_PHYS, 3200 * VERMEER_FB_STRIDE, MEMREMAP_WB);
+    if (!vermeer_fb)
+        return;
+    memset(vermeer_fb, 0, 3200 * VERMEER_FB_STRIDE);
+    dcache_clean_poc((unsigned long)vermeer_fb,
+                     (unsigned long)vermeer_fb + 3200 * VERMEER_FB_STRIDE);
+    register_console(&vermeer_log_console);
+    pr_emerg("VERMEER: diagnostic framebuffer console online\n");
+    vermeer_footer_placeholders();
+}
+
+static int __init vermeer_log_console_stop(void)
+{
+	/* Leave early boot diagnostics in kmsg once normal boot starts. */
+	if (vermeer_fb)
+		unregister_console(&vermeer_log_console);
+	return 0;
+}
+late_initcall(vermeer_log_console_stop);
+
 asmlinkage __visible __init __no_sanitize_address __noreturn __no_stack_protector
 void start_kernel(void)
 {
@@ -1091,6 +1880,7 @@ void start_kernel(void)
 	sort_main_extable();
 	trap_init();
 	mm_core_init();
+	vermeer_log_init();
 	maple_tree_init();
 	poking_init();
 	ftrace_init();
@@ -1593,6 +2383,126 @@ void __weak free_initmem(void)
 	free_initmem_default(POISON_FREE_INITMEM);
 }
 
+int vermeer_qsee_exec_count;
+int vermeer_qsee_exec_pid;
+int vermeer_qseecomd_exec_count;
+int vermeer_qseecomd_exec_pid;
+
+static bool vermeer_qsee_alive(int pid)
+{
+	struct task_struct *task;
+	struct name_snapshot name;
+	struct file *exe;
+	bool alive = false;
+
+	if (pid <= 0)
+		return false;
+	task = find_get_task_by_vpid(pid);
+	if (!task)
+		return false;
+	exe = get_task_exe_file(task);
+	if (exe) {
+		take_dentry_name_snapshot(&name, exe->f_path.dentry);
+		alive = !READ_ONCE(task->exit_state) &&
+			!strcmp(name.name.name, "vendor.qti.hardware.qseecom@1.0-service");
+		release_dentry_name_snapshot(&name);
+		fput(exe);
+	}
+	put_task_struct(task);
+	return alive;
+}
+
+static bool vermeer_qseecomd_alive(int pid)
+{
+	struct task_struct *task;
+	struct name_snapshot name;
+	struct file *exe;
+	bool alive = false;
+
+	if (pid <= 0)
+		return false;
+	task = find_get_task_by_vpid(pid);
+	if (!task)
+		return false;
+	exe = get_task_exe_file(task);
+	if (exe) {
+		take_dentry_name_snapshot(&name, exe->f_path.dentry);
+		alive = !READ_ONCE(task->exit_state) &&
+			!strcmp(name.name.name, "qseecomd");
+		release_dentry_name_snapshot(&name);
+		fput(exe);
+	}
+	put_task_struct(task);
+	return alive;
+}
+
+/* Take a fresh path reference after Android init has switched root. */
+static int vermeer_node_rc(const struct path *root, const char *name)
+{
+	struct path path;
+	struct inode *inode;
+	int ret;
+
+	ret = vfs_path_lookup(root->dentry, root->mnt, name, LOOKUP_FOLLOW, &path);
+	if (ret)
+		return ret;
+	inode = d_backing_inode(path.dentry);
+	ret = inode && S_ISCHR(inode->i_mode) ? 0 : -ENODEV;
+	path_put(&path);
+	return ret;
+}
+
+static void vermeer_nodes_once(struct work_struct *work)
+{
+	static const char * const names[] = {
+		"/dev/dma_heap/system",
+		"/dev/dma_heap/qcom,qseecom",
+		"/dev/dma_heap/qcom,qseecom-ta",
+		"/dev/hwbinder",
+		"/dev/ufs-bsg0",
+	};
+	struct task_struct *task;
+	struct path root = {};
+	int results[ARRAY_SIZE(names)];
+	unsigned int i;
+	int qsvc_pid, qcd_pid;
+	unsigned long long t = ktime_get_ns() / NSEC_PER_SEC;
+
+	task = find_get_task_by_vpid(1);
+	if (task) {
+		task_lock(task);
+		if (task->fs)
+			get_fs_root(task->fs, &root);
+		task_unlock(task);
+		put_task_struct(task);
+	}
+	if (!root.dentry) {
+		pr_info("K70N27: t=%llu PID1 root unavailable\n", t);
+		return;
+	}
+	for (i = 0; i < ARRAY_SIZE(names); i++)
+		results[i] = vermeer_node_rc(&root, names[i]);
+	path_put(&root);
+	qsvc_pid = READ_ONCE(vermeer_qsee_exec_pid);
+	qcd_pid = READ_ONCE(vermeer_qseecomd_exec_pid);
+	pr_info("K70N27: t=%llu pid1 system=%d qsee=%d ta=%d hwbinder=%d bsg=%d qsvc=%d live=%d execs=%d qcd=%d live=%d execs=%d\n", t,
+		results[0], results[1], results[2], results[3], results[4], qsvc_pid,
+		vermeer_qsee_alive(qsvc_pid), READ_ONCE(vermeer_qsee_exec_count),
+		qcd_pid, vermeer_qseecomd_alive(qcd_pid),
+		READ_ONCE(vermeer_qseecomd_exec_count));
+}
+
+static DECLARE_DELAYED_WORK(vermeer_node_work, vermeer_nodes_once);
+
+static void vermeer_schedule_node_snapshot(void)
+{
+	const u64 target = 27ULL * NSEC_PER_SEC;
+	u64 now = ktime_get_ns();
+
+	schedule_delayed_work(&vermeer_node_work,
+			      now < target ? nsecs_to_jiffies(target - now) + 1 : 0);
+}
+
 static int __ref kernel_init(void *unused)
 {
 	int ret;
@@ -1626,6 +2536,7 @@ static int __ref kernel_init(void *unused)
 	rcu_end_inkernel_boot();
 
 	do_sysctl_args();
+	vermeer_schedule_node_snapshot();
 
 	if (ramdisk_execute_command) {
 		ret = run_init_process(ramdisk_execute_command);

@@ -17,6 +17,7 @@
 #include <linux/nvmem-consumer.h>
 #include <soc/qcom/ocmem.h>
 #include "adreno_gpu.h"
+#include <linux/vermeer_diag.h>
 #include "a6xx_gpu.h"
 #include "msm_gem.h"
 #include "msm_mmu.h"
@@ -142,11 +143,13 @@ static int zap_shader_load_mdt(struct msm_gpu *gpu, const char *fwname,
 				mem_region, mem_phys, mem_size, NULL);
 		kfree(newname);
 	}
+	vermeer_ice_note("zap_mdt(rc=%d); ", ret);
 	if (ret)
 		goto out;
 
 	/* Send the image to the secure world */
 	ret = qcom_scm_pas_auth_and_reset(pasid);
+	vermeer_ice_note("zap_auth(rc=%d); ", ret);
 
 	/*
 	 * If the scm call returns -EOPNOTSUPP we assume that this target
@@ -419,21 +422,15 @@ int adreno_get_param(struct msm_gpu *gpu, struct msm_context *ctx,
 		*value = vm->mm_range;
 		return 0;
 	case MSM_PARAM_HIGHEST_BANK_BIT:
-		if (!adreno_gpu->ubwc_config)
-			return UERR(ENOENT, drm, "no UBWC on this platform");
 		*value = adreno_gpu->ubwc_config->highest_bank_bit;
 		return 0;
 	case MSM_PARAM_RAYTRACING:
 		*value = adreno_gpu->has_ray_tracing;
 		return 0;
 	case MSM_PARAM_UBWC_SWIZZLE:
-		if (!adreno_gpu->ubwc_config)
-			return UERR(ENOENT, drm, "no UBWC on this platform");
 		*value = adreno_gpu->ubwc_config->ubwc_swizzle;
 		return 0;
 	case MSM_PARAM_MACROTILE_MODE:
-		if (!adreno_gpu->ubwc_config)
-			return UERR(ENOENT, drm, "no UBWC on this platform");
 		*value = adreno_gpu->ubwc_config->macrotile_mode;
 		return 0;
 	case MSM_PARAM_UCHE_TRAP_BASE:

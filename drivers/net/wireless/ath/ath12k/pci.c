@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/msi.h>
 #include <linux/pci.h>
+#include <linux/vermeer_diag.h>
 #include <linux/time.h>
 #include <linux/vmalloc.h>
 
@@ -878,20 +879,30 @@ static int ath12k_pci_claim(struct ath12k_pci *ab_pci, struct pci_dev *pdev)
 		goto out;
 	}
 
-	ret = pci_assign_resource(pdev, ATH12K_PCI_BAR_NUM);
-	if (ret) {
-		ath12k_err(ab, "failed to assign pci resource: %d\n", ret);
-		goto out;
+	pr_emerg("K70CONN: ath12k bar0 start=%pa end=%pa flags=0x%lx parent=%d\n",
+		 &pdev->resource[ATH12K_PCI_BAR_NUM].start,
+		 &pdev->resource[ATH12K_PCI_BAR_NUM].end,
+		 pdev->resource[ATH12K_PCI_BAR_NUM].flags,
+		 !!pdev->resource[ATH12K_PCI_BAR_NUM].parent);
+	if (!pdev->resource[ATH12K_PCI_BAR_NUM].parent) {
+		ret = pci_assign_resource(pdev, ATH12K_PCI_BAR_NUM);
+		if (ret) {
+			vermeer_ice_note("ath_asgn(%d,f=%lx); ", ret, pdev->resource[ATH12K_PCI_BAR_NUM].flags);
+			ath12k_err(ab, "failed to assign pci resource: %d\n", ret);
+			goto out;
+		}
 	}
 
 	ret = pci_enable_device(pdev);
 	if (ret) {
+		vermeer_ice_note("ath_en(%d); ", ret);
 		ath12k_err(ab, "failed to enable pci device: %d\n", ret);
 		goto out;
 	}
 
 	ret = pci_request_region(pdev, ATH12K_PCI_BAR_NUM, "ath12k_pci");
 	if (ret) {
+		vermeer_ice_note("ath_req(%d); ", ret);
 		ath12k_err(ab, "failed to request pci region: %d\n", ret);
 		goto disable_device;
 	}
@@ -1569,8 +1580,15 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 			    const struct pci_device_id *pci_dev)
 {
 	struct ath12k_base *ab;
+
+	if (!READ_ONCE(vermeer_fw_ready)) {
+		pr_info("K70CONN: ath12k_pci_probe defer until fw_ready\n");
+		return -EPROBE_DEFER;
+	}
+	pr_emerg("K70CONN: ath12k_pci_probe %04x:%04x\n", pdev->vendor, pdev->device);
+	vermeer_ice_note("ath12k_probe; ");
 	struct ath12k_pci *ab_pci;
-	u32 soc_hw_version_major, soc_hw_version_minor;
+	u32 soc_hw_version_major = 0, soc_hw_version_minor = 0;
 	int ret;
 
 	ab = ath12k_core_alloc(&pdev->dev, sizeof(*ab_pci), ATH12K_BUS_PCI);
@@ -1711,9 +1729,13 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 
 	ret = ath12k_core_init(ab);
 	if (ret) {
+		pr_emerg("K70CONN: ath12k_core_init fail rc=%d\n", ret);
+		vermeer_ice_note("ath_core(%d); ", ret);
 		ath12k_err(ab, "failed to init core: %d\n", ret);
 		goto err_free_irq;
 	}
+	pr_emerg("K70CONN: ath12k_pci_probe OK hw_rev=%d\n", ab->hw_rev);
+	vermeer_ice_note("ath_ok(rev=%d); ", ab->hw_rev);
 	return 0;
 
 err_free_irq:
@@ -1740,6 +1762,10 @@ err_pci_free_region:
 	ath12k_pci_free_region(ab_pci);
 
 err_free_core:
+	pr_emerg("K70CONN: ath12k_pci_probe FAIL rc=%d maj=0x%x min=0x%x\n",
+		 ret, soc_hw_version_major, soc_hw_version_minor);
+	vermeer_ice_note("ath_fail(rc=%d,hw=%x.%x); ",
+			 ret, soc_hw_version_major, soc_hw_version_minor);
 	ath12k_core_free(ab);
 
 	return ret;

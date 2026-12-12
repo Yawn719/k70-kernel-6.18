@@ -2289,8 +2289,7 @@ void __proxy_remove_from_sleeping_owner(struct task_struct *owner, struct task_s
 	if (p->sleeping_owner == owner) {
 		list_del_init(&p->blocked_node);
 		WRITE_ONCE(p->sleeping_owner, NULL);
-		put_task_struct(owner); // matches get in proxy_enqueue_on_owner()
-		put_task_struct(p);	// matchet get in proxy_enqueue_on_owner()
+		put_task_struct(owner); // matches get in proxy_enqueue_on_owner
 	}
 }
 
@@ -2696,33 +2695,6 @@ static inline bool is_cpu_allowed(struct task_struct *p, int cpu)
  *    is done.
  */
 
-#ifdef CONFIG_SCHED_PROXY_EXEC
-/*
- * @p stops donating on @rq: it is woken, or it leaves the runqueue. The
- * task that runs can still point at @p with blocked_donor until it
- * schedules, and __mutex_unlock_slowpath() dereferences that pointer.
- * Meanwhile @p can run on another CPU and exit. So clear the pointer.
- * The unlock path reads it under the blocked_lock of the running task.
- */
-static inline void proxy_clear_curr_donor(struct rq *rq, struct task_struct *p)
-{
-	struct task_struct *curr = rq->curr;
-
-	lockdep_assert_rq_held(rq);
-
-	if (READ_ONCE(curr->blocked_donor) != p)
-		return;
-
-	guard(raw_spinlock)(&curr->blocked_lock);
-	if (curr->blocked_donor == p)
-		WRITE_ONCE(curr->blocked_donor, NULL);
-}
-#else /* !CONFIG_SCHED_PROXY_EXEC */
-static inline void proxy_clear_curr_donor(struct rq *rq, struct task_struct *p)
-{
-}
-#endif /* !CONFIG_SCHED_PROXY_EXEC */
-
 /*
  * move_queued_task - move a queued task to new rq.
  *
@@ -2734,7 +2706,6 @@ static struct rq *move_queued_task(struct rq *rq, struct rq_flags *rf,
 	int detached = 0;
 
 	lockdep_assert_rq_held(rq);
-	proxy_clear_curr_donor(rq, p);
 
 	/*
 	 * The vendor hook may drop the lock temporarily, so
@@ -3571,19 +3542,6 @@ void relax_compatible_cpus_allowed_ptr(struct task_struct *p)
 
 #ifdef CONFIG_SMP
 
-static void __do_migrate_task_rq(struct task_struct *p, unsigned int new_cpu)
-{
-	if (task_cpu(p) != new_cpu) {
-		if (p->sched_class->migrate_task_rq)
-			p->sched_class->migrate_task_rq(p, new_cpu);
-		p->se.nr_migrations++;
-		rseq_migrate(p);
-		sched_mm_cid_migrate_from(p);
-		perf_event_task_migrate(p);
-		trace_android_rvh_set_task_cpu(p, new_cpu);
-	}
-}
-
 void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 {
 	unsigned int state = READ_ONCE(p->__state);
@@ -3626,7 +3584,16 @@ void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 
 	trace_sched_migrate_task(p, new_cpu);
 
-	__do_migrate_task_rq(p, new_cpu);
+	if (task_cpu(p) != new_cpu) {
+		if (p->sched_class->migrate_task_rq)
+			p->sched_class->migrate_task_rq(p, new_cpu);
+		p->se.nr_migrations++;
+		rseq_migrate(p);
+		sched_mm_cid_migrate_from(p);
+		perf_event_task_migrate(p);
+		trace_android_rvh_set_task_cpu(p, new_cpu);
+	}
+
 	__set_task_cpu(p, new_cpu);
 }
 EXPORT_SYMBOL_GPL(set_task_cpu);
@@ -4007,7 +3974,6 @@ static inline void proxy_set_task_cpu(struct task_struct *p, int cpu)
 	 * was previously runnable.
 	 */
 	wake_cpu = p->wake_cpu;
-	__do_migrate_task_rq(p, cpu);
 	__set_task_cpu(p, cpu);
 	p->wake_cpu = wake_cpu;
 }
@@ -4022,10 +3988,6 @@ static void do_activate_blocked_waiter(struct rq *target_rq, struct task_struct 
 		state = READ_ONCE(p->__state);
 		/* Avoid racing with ttwu */
 		if (state == TASK_WAKING)
-			return;
-
-		/* Dead tasks don't activate */
-		if (state == TASK_DEAD || READ_ONCE(p->exit_state))
 			return;
 
 		if (READ_ONCE(p->on_rq)) {
@@ -4048,18 +4010,6 @@ static void do_activate_blocked_waiter(struct rq *target_rq, struct task_struct 
 			 */
 			return;
 		}
-
-		scoped_guard (raw_spinlock, &p->blocked_lock) {
-			/*
-			 * Again, if activation is delayed, it's possible the
-			 * task has been woken and is no longer blocked_on,
-			 * but went back to sleep, so double check blocked_on
-			 * before activating onto the owner's rq
-			 */
-			if (!task_is_blocked(p))
-				return;
-		}
-
 		/*
 		 * Have to make sure we handle nr_iowait adjustment before
 		 * we call proxy_set_task_cpu() to ensure we are adjusting
@@ -4070,12 +4020,7 @@ static void do_activate_blocked_waiter(struct rq *target_rq, struct task_struct 
 			delayacct_blkio_end(p);
 			atomic_dec(&task_rq(p)->nr_iowait);
 		}
-
-		if (task_cpu(p) != target_cpu) {
-			en_flags |= ENQUEUE_MIGRATED;
-			psi_ttwu_dequeue(p);
-			proxy_set_task_cpu(p, target_cpu);
-		}
+		proxy_set_task_cpu(p, target_cpu);
 		rq_lock_irqsave(target_rq, &rf);
 		/*
 		 * proxy_enqueue_on_owner() called block_task() which
@@ -4140,6 +4085,9 @@ static void activate_blocked_waiters(struct rq *target_rq,
 	list_add_tail(&owner->blocked_activation_node, &bal_head);
 	raw_spin_unlock_irqrestore(&owner->blocked_lock, flags);
 
+	if (wake_flags & WF_MIGRATED)
+		en_flags |= ENQUEUE_MIGRATED;
+
 	while (!list_empty(&bal_head)) {
 		struct list_head tmp_head;
 
@@ -4157,7 +4105,6 @@ static void activate_blocked_waiters(struct rq *target_rq,
 					     blocked_node);
 			WARN_ON(p == owner);
 			WARN_ON(p->sleeping_owner != owner);
-			get_task_struct(p);
 			__proxy_remove_from_sleeping_owner(owner, p);
 			raw_spin_unlock_irqrestore(&owner->blocked_lock, flags);
 
@@ -4170,7 +4117,6 @@ static void activate_blocked_waiters(struct rq *target_rq,
 				list_add_tail(&p->blocked_activation_node, &bal_head);
 			}
 			raw_spin_unlock_irqrestore(&p->blocked_lock, flags);
-			put_task_struct(p);
 
 			raw_spin_lock_irqsave(&owner->blocked_lock, flags);
 		}
@@ -4195,8 +4141,6 @@ static inline bool task_queued_on_rq(struct rq *rq, struct task_struct *task)
 	return task_on_rq_queued(task);
 }
 
-#define MAX_PROXY_CHAIN_DEPTH 1024
-
 /*
  * Returns the unblocked task at the end of the blocked chain starting with p
  * if that chain is composed entirely of tasks enqueued on rq, or NULL otherwise.
@@ -4204,45 +4148,20 @@ static inline bool task_queued_on_rq(struct rq *rq, struct task_struct *task)
 struct task_struct *find_exec_ctx(struct rq *rq, struct task_struct *p)
 {
 	struct task_struct *exec_ctx, *owner;
-	struct task_struct *cycle_checkpoint = p;
-	unsigned int cycle_power = 1;
-	unsigned int cycle_span = 0;
-	int chain_depth = 0;
 
 	if (!sched_proxy_exec())
 		return p;
 
 	lockdep_assert_rq_held(rq);
 
-	if (p->se.sched_delayed)
-		return NULL;
-
 	for (exec_ctx = p; task_is_blocked(exec_ctx) && !task_on_cpu(rq, exec_ctx);
 							exec_ctx = owner) {
-		/* Keep Brent's checkpoint state local to this walk. */
-		if (cycle_span == cycle_power) {
-			cycle_checkpoint = exec_ctx;
-			cycle_power <<= 1;
-			cycle_span = 0;
-		}
 		guard(raw_spinlock)(&exec_ctx->blocked_lock);
 		owner = task_blocked_on_owner(exec_ctx);
 		if (!owner || owner == exec_ctx)
 			break;
 
-		if (!task_queued_on_rq(rq, owner) || owner->se.sched_delayed ||
-		    task_current_donor(rq, owner)) {
-			exec_ctx = NULL;
-			break;
-		}
-
-		/*
-		 * Check for cycles, and worst case limit the depth
-		 * we'll proxy to avoid cyclic deadlocks
-		 */
-		cycle_span++;
-		if ((owner == cycle_checkpoint) ||
-		    (++chain_depth > MAX_PROXY_CHAIN_DEPTH)) {
+		if (!task_queued_on_rq(rq, owner) || task_current_donor(rq, owner)) {
 			exec_ctx = NULL;
 			break;
 		}
@@ -4265,31 +4184,14 @@ void move_queued_task_locked(struct rq *src_rq, struct rq *dst_rq, struct task_s
 
 	while (task) {
 		struct task_struct *owner = NULL;
-		bool blocked;
 
-		if (!task_queued_on_rq(src_rq, task) || task->se.sched_delayed ||
-		    task_current_donor(src_rq, task))
-			break;
-		/*
-		 * Never move a task that is running on src_rq (e.g. rq->curr
-		 * acting as the execution context for a different donor).
-		 */
-		if (task_on_cpu(src_rq, task))
+		if (!task_queued_on_rq(src_rq, task) || task_current_donor(src_rq, task))
 			break;
 
-		proxy_clear_curr_donor(src_rq, task);
-		scoped_guard (raw_spinlock, &task->blocked_lock) {
-			blocked = task_is_blocked(task);
-			if (blocked)
-				owner = task_blocked_on_owner(task);
-		}
-		if (blocked) {
-			deactivate_task(src_rq, task, 0);
-			proxy_set_task_cpu(task, cpu_of(dst_rq));
-			activate_task(dst_rq, task, 0);
-		} else {
-			__move_queued_task_locked(src_rq, dst_rq, task);
-		}
+		if (task_is_blocked(task))
+			owner = task_blocked_on_owner(task);
+
+		__move_queued_task_locked(src_rq, dst_rq, task);
 		if (task == owner)
 			break;
 		task = owner;
@@ -4311,7 +4213,7 @@ int task_is_pushable(struct rq *rq, struct task_struct *p, int cpu)
 	if (!sched_proxy_exec())
 		return __task_is_pushable(rq, p, cpu);
 
-	if (task_rq(p) != rq || !task_on_rq_queued(p) || p->se.sched_delayed)
+	if (task_rq(p) != rq || !task_on_rq_queued(p))
 		return 0;
 
 	exec_ctx = find_exec_ctx(rq, p);
@@ -4347,8 +4249,6 @@ static inline struct task_struct *proxy_resched_idle(struct rq *rq);
  */
 static inline bool proxy_needs_return(struct rq *rq, struct task_struct *p)
 {
-	proxy_clear_curr_donor(rq, p);
-
 	if (!task_is_blocked(p))
 		return false;
 
@@ -5208,7 +5108,6 @@ static void __sched_fork(u64 clone_flags, struct task_struct *p)
 	p->se.nr_migrations		= 0;
 	p->se.vruntime			= 0;
 	p->se.vlag			= 0;
-	p->se.rel_deadline		= 0;
 	INIT_LIST_HEAD(&p->se.group_node);
 
 	/* A delayed task cannot be in clone(). */
@@ -6004,12 +5903,6 @@ static struct rq *finish_task_switch(struct task_struct *prev)
 	 * disabled either.
 	 */
 	kmap_local_sched_in();
-
-	/*
-	 * Any cached block-layer timestamp (plug->cur_ktime) is stale now,
-	 * invalidate it.
-	 */
-	blk_plug_invalidate_ts();
 
 	fire_sched_in_preempt_notifiers(current);
 	/*
@@ -6866,7 +6759,7 @@ pick_next_task(struct rq *rq, struct rq_flags *rf)
 	unsigned long cookie;
 	int i, cpu, occ = 0;
 	struct rq *rq_i;
-	bool need_sync = false;
+	bool need_sync;
 
 	if (!sched_core_enabled(rq))
 		return __pick_next_task(rq, rf);
@@ -6909,9 +6802,7 @@ pick_next_task(struct rq *rq, struct rq_flags *rf)
 	prev_balance(rq, rf);
 
 	smt_mask = cpu_smt_mask(cpu);
-
-restart:
-	need_sync |= !!rq->core->core_cookie;
+	need_sync = !!rq->core->core_cookie;
 
 	/* reset state */
 	rq->core->core_cookie = 0UL;
@@ -6946,15 +6837,10 @@ restart:
 	 * and there are no cookied tasks running on siblings.
 	 */
 	if (!need_sync) {
+restart_single:
 		next = pick_task(rq, rf);
-		if (unlikely(next == RETRY_TASK)) {
-			/* rq lock may have been dropped, clocks invalidated */
-			core_clock_updated = false;
-			if (!(rq->clock_update_flags & RQCF_UPDATED))
-				update_rq_clock(rq);
-			goto restart;
-		}
-
+		if (unlikely(next == RETRY_TASK))
+			goto restart_single;
 		if (!next->core_cookie) {
 			rq->core_pick = NULL;
 			rq->core_dl_server = NULL;
@@ -6974,6 +6860,7 @@ restart:
 	 *
 	 * Tie-break prio towards the current CPU
 	 */
+restart_multi:
 	max = NULL;
 	for_each_cpu_wrap(i, smt_mask, cpu) {
 		rq_i = cpu_rq(i);
@@ -6987,13 +6874,8 @@ restart:
 			update_rq_clock(rq_i);
 
 		p = pick_task(rq_i, rf);
-		if (unlikely(p == RETRY_TASK)) {
-			/* rq lock may have been dropped, clocks invalidated */
-			core_clock_updated = false;
-			if (!(rq->clock_update_flags & RQCF_UPDATED))
-				update_rq_clock(rq);
-			goto restart;
-		}
+		if (unlikely(p == RETRY_TASK))
+			goto restart_multi;
 
 		rq_i->core_pick = p;
 		rq_i->core_dl_server = rq_i->dl_server;
@@ -7464,11 +7346,7 @@ static void proxy_migrate_task(struct rq *rq, struct rq_flags *rf,
 	 * before we release the lock.
 	 */
 	proxy_resched_idle(rq);
-	while (p && task_on_rq_queued(p)) {
-		struct task_struct *next = p->blocked_donor;
-
-		/* clear blocked_donor so we can't end up in cycles */
-		p->blocked_donor = NULL;
+	for (; p; p = p->blocked_donor) {
 		WARN_ON(p == rq->curr);
 		deactivate_task(rq, p, DEQUEUE_NOCLOCK);
 		proxy_set_task_cpu(p, target_cpu);
@@ -7478,7 +7356,6 @@ static void proxy_migrate_task(struct rq *rq, struct rq_flags *rf,
 		 * we hold the rq_lock.
 		 */
 		list_add(&p->se.group_node, &migrate_list);
-		p = next;
 	}
 	proxy_release_rq_lock(rq, rf);
 
@@ -7501,7 +7378,6 @@ static void proxy_enqueue_on_owner(struct rq *rq, struct task_struct *owner,
 	WARN_ON(!p->on_rq);
 	WARN_ON(p->sleeping_owner);
 	get_task_struct(owner);
-	get_task_struct(p);
 	WRITE_ONCE(p->sleeping_owner, owner);
 	/*
 	 * ttwu_do_activate must not have a chance to activate p
@@ -7538,7 +7414,6 @@ DEFINE_LOCK_GUARD_1(blocked_on_lock, struct blocked_on_lock,
     lock_blocked_on_lock(_T->lock),
     unlock_blocked_on_lock(_T->lock))
 
-
 /*
  * Find runnable lock owner to proxy for mutex blocked donor
  *
@@ -7571,14 +7446,10 @@ find_proxy_task(struct rq *rq, struct task_struct *donor, struct rq_flags *rf)
 {
 	struct blocked_on_lock bo, *blocked_on;
 	struct task_struct *owner = NULL;
-	struct task_struct *cycle_checkpoint = donor;
-	unsigned int cycle_power = 1;
-	unsigned int cycle_span = 0;
 	bool curr_in_chain = false;
 	int this_cpu = cpu_of(rq);
 	struct task_struct *p;
 	int owner_cpu;
-	int chain_depth = 0;
 
 	/* Follow blocked_on chain. */
 	for (p = donor; task_is_blocked(p); p = owner) {
@@ -7587,13 +7458,6 @@ find_proxy_task(struct rq *rq, struct task_struct *donor, struct rq_flags *rf)
 		bo = p->blocked_on;
 		raw_spin_unlock(&p->blocked_lock);
 		blocked_on = &bo;
-
-		/* Keep Brent's checkpoint state local to this owner walk. */
-		if (cycle_span == cycle_power) {
-			cycle_checkpoint = p;
-			cycle_power <<= 1;
-			cycle_span = 0;
-		}
 
 		/* Something changed in the chain, so pick again */
 		if (!blocked_on->lock)
@@ -7740,25 +7604,6 @@ find_proxy_task(struct rq *rq, struct task_struct *donor, struct rq_flags *rf)
 			 */
 			return proxy_resched_idle(rq);
 		}
-
-		/*
-		 * Check for cycles, and worst case limit the depth
-		 * we'll proxy to avoid cyclic deadlocks
-		 */
-		cycle_span++;
-		if ((owner == cycle_checkpoint) ||
-		    (++chain_depth > MAX_PROXY_CHAIN_DEPTH)) {
-			/*
-			 * Never block_task()-deactivate rq->curr in-place
-			 * before it has switched off CPU; switch to rq->idle
-			 * first and break the cycle on the next schedule pass.
-			 */
-			if (curr_in_chain)
-				return proxy_resched_idle(rq);
-			__clear_task_blocked_on(p, NULL);
-			goto deactivate;
-		}
-
 		/*
 		 * OK, now we're absolutely sure @owner is on this
 		 * rq, therefore holding @rq->lock is sufficient to
@@ -8076,10 +7921,12 @@ static inline void sched_submit_work(struct task_struct *tsk)
 
 static void sched_update_worker(struct task_struct *tsk)
 {
-	if (tsk->flags & (PF_WQ_WORKER | PF_IO_WORKER)) {
+	if (tsk->flags & (PF_WQ_WORKER | PF_IO_WORKER | PF_BLOCK_TS)) {
+		if (tsk->flags & PF_BLOCK_TS)
+			blk_plug_invalidate_ts(tsk);
 		if (tsk->flags & PF_WQ_WORKER)
 			wq_worker_running(tsk);
-		else
+		else if (tsk->flags & PF_IO_WORKER)
 			io_wq_worker_running(tsk);
 	}
 }
@@ -8406,7 +8253,7 @@ void rt_mutex_post_schedule(void)
  */
 void rt_mutex_setprio(struct task_struct *p, struct task_struct *pi_task)
 {
-	int prio, oldprio, queue_flag =
+	int prio, oldprio, queued, running, queue_flag =
 		DEQUEUE_SAVE | DEQUEUE_MOVE | DEQUEUE_NOCLOCK;
 	const struct sched_class *prev_class, *next_class;
 	struct rq_flags rf;
@@ -8474,43 +8321,53 @@ void rt_mutex_setprio(struct task_struct *p, struct task_struct *pi_task)
 		dequeue_task(rq, p, DEQUEUE_SLEEP | DEQUEUE_DELAYED | DEQUEUE_NOCLOCK);
 
 	trace_android_vh_scx_restore_flags(prev_class, next_class, &queue_flag);
-	scoped_guard (sched_change, p, queue_flag) {
-		/*
-		 * Boosting condition are:
-		 * 1. -rt task is running and holds mutex A
-		 *      --> -dl task blocks on mutex A
-		 *
-		 * 2. -dl task is running and holds mutex A
-		 *      --> -dl task blocks on mutex A and could preempt the
-		 *          running task
-		 */
-		if (dl_prio(prio)) {
-			if (!dl_prio(p->normal_prio) ||
-			    (pi_task && dl_prio(pi_task->prio) &&
-			     dl_entity_preempt(&pi_task->dl, &p->dl))) {
-				p->dl.pi_se = pi_task->dl.pi_se;
-				scope->flags |= ENQUEUE_REPLENISH;
-			} else {
-				p->dl.pi_se = &p->dl;
-			}
-		} else if (rt_prio(prio)) {
-			if (dl_prio(oldprio))
-				p->dl.pi_se = &p->dl;
-			if (oldprio < prio)
-				scope->flags |= ENQUEUE_HEAD;
+	queued = task_on_rq_queued(p);
+	running = task_current_donor(rq, p);
+	if (queued)
+		dequeue_task(rq, p, queue_flag);
+	if (running)
+		put_prev_task(rq, p);
+
+	/*
+	 * Boosting condition are:
+	 * 1. -rt task is running and holds mutex A
+	 *      --> -dl task blocks on mutex A
+	 *
+	 * 2. -dl task is running and holds mutex A
+	 *      --> -dl task blocks on mutex A and could preempt the
+	 *          running task
+	 */
+	if (dl_prio(prio)) {
+		if (!dl_prio(p->normal_prio) ||
+		    (pi_task && dl_prio(pi_task->prio) &&
+		     dl_entity_preempt(&pi_task->dl, &p->dl))) {
+			p->dl.pi_se = pi_task->dl.pi_se;
+			queue_flag |= ENQUEUE_REPLENISH;
 		} else {
-			if (dl_prio(oldprio))
-				p->dl.pi_se = &p->dl;
-			if (rt_prio(oldprio))
-				p->rt.timeout = 0;
+			p->dl.pi_se = &p->dl;
 		}
-
-		p->sched_class = next_class;
-		p->prio = prio;
-		trace_android_rvh_setscheduler_prio(p);
-
-		check_class_changing(rq, p, prev_class);
+	} else if (rt_prio(prio)) {
+		if (dl_prio(oldprio))
+			p->dl.pi_se = &p->dl;
+		if (oldprio < prio)
+			queue_flag |= ENQUEUE_HEAD;
+	} else {
+		if (dl_prio(oldprio))
+			p->dl.pi_se = &p->dl;
+		if (rt_prio(oldprio))
+			p->rt.timeout = 0;
 	}
+
+	p->sched_class = next_class;
+	p->prio = prio;
+	trace_android_rvh_setscheduler_prio(p);
+
+	check_class_changing(rq, p, prev_class);
+
+	if (queued)
+		enqueue_task(rq, p, queue_flag);
+	if (running)
+		set_next_task(rq, p);
 
 	check_class_changed(rq, p, prev_class, oldprio);
 out_unlock:
@@ -9160,9 +9017,26 @@ int migrate_task_to(struct task_struct *p, int target_cpu)
  */
 void sched_setnuma(struct task_struct *p, int nid)
 {
-	guard(task_rq_lock)(p);
-	scoped_guard (sched_change, p, DEQUEUE_SAVE)
-		p->numa_preferred_nid = nid;
+	bool queued, running;
+	struct rq_flags rf;
+	struct rq *rq;
+
+	rq = task_rq_lock(p, &rf);
+	queued = task_on_rq_queued(p);
+	running = task_current_donor(rq, p);
+
+	if (queued)
+		dequeue_task(rq, p, DEQUEUE_SAVE);
+	if (running)
+		put_prev_task(rq, p);
+
+	p->numa_preferred_nid = nid;
+
+	if (queued)
+		enqueue_task(rq, p, ENQUEUE_RESTORE | ENQUEUE_NOCLOCK);
+	if (running)
+		set_next_task(rq, p);
+	task_rq_unlock(rq, p, &rf);
 }
 #endif /* CONFIG_NUMA_BALANCING */
 
@@ -10281,9 +10155,8 @@ static void sched_change_group(struct task_struct *tsk)
  */
 void sched_move_task(struct task_struct *tsk, bool for_autogroup)
 {
-	unsigned int queue_flags =
+	int queued, running, queue_flags =
 		DEQUEUE_SAVE | DEQUEUE_MOVE | DEQUEUE_NOCLOCK;
-	bool resched = false;
 	struct rq *rq;
 
 	trace_android_vh_sched_move_task(tsk);
@@ -10292,16 +10165,29 @@ void sched_move_task(struct task_struct *tsk, bool for_autogroup)
 
 	update_rq_clock(rq);
 
-	scoped_guard (sched_change, tsk, queue_flags) {
-		sched_change_group(tsk);
-		if (!for_autogroup)
-			scx_cgroup_move_task(tsk);
-		if (scope->running)
-			resched = true;
-	}
+	running = task_current_donor(rq, tsk);
+	queued = task_on_rq_queued(tsk);
 
-	if (resched)
+	if (queued)
+		dequeue_task(rq, tsk, queue_flags);
+	if (running)
+		put_prev_task(rq, tsk);
+
+	sched_change_group(tsk);
+	if (!for_autogroup)
+		scx_cgroup_move_task(tsk);
+
+	if (queued)
+		enqueue_task(rq, tsk, queue_flags);
+	if (running) {
+		set_next_task(rq, tsk);
+		/*
+		 * After changing group, the running task may have joined a
+		 * throttled one but it's still the running task. Trigger a
+		 * resched to make sure that task can still run.
+		 */
 		resched_curr(rq);
+	}
 }
 
 static struct cgroup_subsys_state *
@@ -12000,39 +11886,37 @@ void sched_mm_cid_fork(struct task_struct *t)
 }
 #endif /* CONFIG_SCHED_MM_CID */
 
-static DEFINE_PER_CPU(struct sched_change_ctx, sched_change_ctx);
-
-struct sched_change_ctx *sched_change_begin(struct task_struct *p, unsigned int flags)
+#ifdef CONFIG_SCHED_CLASS_EXT
+void sched_deq_and_put_task(struct task_struct *p, int queue_flags,
+			    struct sched_enq_and_set_ctx *ctx)
 {
-	struct sched_change_ctx *ctx = this_cpu_ptr(&sched_change_ctx);
 	struct rq *rq = task_rq(p);
 
 	lockdep_assert_rq_held(rq);
 
-	*ctx = (struct sched_change_ctx){
+	*ctx = (struct sched_enq_and_set_ctx){
 		.p = p,
-		.flags = flags,
+		.queue_flags = queue_flags,
 		.queued = task_on_rq_queued(p),
 		.running = task_current_donor(rq, p),
 	};
 
+	update_rq_clock(rq);
 	if (ctx->queued)
-		dequeue_task(rq, p, flags);
+		dequeue_task(rq, p, queue_flags | DEQUEUE_NOCLOCK);
 	if (ctx->running)
 		put_prev_task(rq, p);
-
-	return ctx;
 }
 
-void sched_change_end(struct sched_change_ctx *ctx)
+void sched_enq_and_set_task(struct sched_enq_and_set_ctx *ctx)
 {
-	struct task_struct *p = ctx->p;
-	struct rq *rq = task_rq(p);
+	struct rq *rq = task_rq(ctx->p);
 
 	lockdep_assert_rq_held(rq);
 
 	if (ctx->queued)
-		enqueue_task(rq, p, ctx->flags | ENQUEUE_NOCLOCK);
+		enqueue_task(rq, ctx->p, ctx->queue_flags | ENQUEUE_NOCLOCK);
 	if (ctx->running)
-		set_next_task(rq, p);
+		set_next_task(rq, ctx->p);
 }
+#endif /* CONFIG_SCHED_CLASS_EXT */

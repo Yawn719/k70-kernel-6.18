@@ -164,6 +164,8 @@ static int q6apm_lpass_dai_prepare(struct snd_pcm_substream *substream, struct s
 	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(dai->dev);
 	struct audioreach_module_config *cfg = &dai_data->module_config[dai->id];
 	struct q6apm_graph *graph;
+	static int k70_prep_log;
+	const char *fail_step = "ok";
 	int graph_id = dai->id;
 	int rc;
 
@@ -186,33 +188,54 @@ static int q6apm_lpass_dai_prepare(struct snd_pcm_substream *substream, struct s
 		if (IS_ERR(graph)) {
 			dev_err(dai->dev, "Failed to open graph (%d)\n", graph_id);
 			rc = PTR_ERR(graph);
+			pr_emerg("K70AUD: lpass_prepare id=%d dir=%d open_fail rc=%d\n",
+				 dai->id, substream->stream, rc);
 			return rc;
 		}
 		dai_data->graph[graph_id] = graph;
+
+		rc = q6apm_graph_open_peer_links(graph);
+		if (rc) {
+			dev_err(dai->dev, "Failed to link graph %d: %d\n", graph_id, rc);
+			goto err;
+		}
 	}
 
 	cfg->direction = substream->stream;
 	rc = q6apm_graph_media_format_pcm(dai_data->graph[dai->id], cfg);
 	if (rc) {
 		dev_err(dai->dev, "Failed to set media format %d\n", rc);
+		fail_step = "media_fmt";
 		goto err;
 	}
 
 	rc = q6apm_graph_prepare(dai_data->graph[dai->id]);
 	if (rc) {
 		dev_err(dai->dev, "Failed to prepare Graph %d\n", rc);
+		fail_step = "prepare";
 		goto err;
 	}
 
 	rc = q6apm_graph_start(dai_data->graph[dai->id]);
 	if (rc < 0) {
 		dev_err(dai->dev, "Failed to start APM port %d\n", dai->id);
+		fail_step = "start";
 		goto err;
 	}
 	dai_data->is_port_started[dai->id] = true;
 
+	if (k70_prep_log < 12) {
+		k70_prep_log++;
+		pr_emerg("K70AUD: lpass_prepare OK id=%d dir=%d rate=%u ch=%u width=%u fmt=0x%x\n",
+			 dai->id, substream->stream, cfg->sample_rate,
+			 cfg->num_channels, cfg->bit_width, cfg->fmt);
+	}
+
 	return 0;
 err:
+	pr_emerg("K70AUD: lpass_prepare FAIL step=%s id=%d dir=%d rate=%u ch=%u width=%u fmt=0x%x rc=%d\n",
+		 fail_step, dai->id, substream->stream, cfg->sample_rate,
+		 cfg->num_channels, cfg->bit_width, cfg->fmt, rc);
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 		q6apm_graph_close(dai_data->graph[dai->id]);
 		dai_data->graph[dai->id] = NULL;

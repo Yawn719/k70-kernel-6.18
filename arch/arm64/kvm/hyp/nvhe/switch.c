@@ -383,12 +383,7 @@ int __kvm_vcpu_run(struct kvm_vcpu *vcpu)
 static void (*hyp_panic_notifier)(struct user_pt_regs *regs);
 int __pkvm_register_hyp_panic_notifier(void (*cb)(struct user_pt_regs *regs))
 {
-	/*
-	 * Paired with smp_load_acquire(&hyp_panic_notifier) in hyp_panic().
-	 * Ensure the module's stores before registration are observed before
-	 * the notifier runs.
-	 */
-	return cmpxchg_release(&hyp_panic_notifier, NULL, cb) ? -EBUSY : 0;
+	return cmpxchg(&hyp_panic_notifier, NULL, cb) ? -EBUSY : 0;
 }
 
 asmlinkage void __noreturn hyp_panic(void)
@@ -402,8 +397,7 @@ asmlinkage void __noreturn hyp_panic(void)
 	host_ctxt = host_data_ptr(host_ctxt);
 	vcpu = host_ctxt->__hyp_running_vcpu;
 
-	/* Acquire the notifier published by __pkvm_register_hyp_panic_notifier(). */
-	if (smp_load_acquire(&hyp_panic_notifier))
+	if (READ_ONCE(hyp_panic_notifier))
 		hyp_panic_notifier(&host_ctxt->regs);
 
 	if (vcpu) {

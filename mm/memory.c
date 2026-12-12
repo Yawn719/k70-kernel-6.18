@@ -41,7 +41,6 @@
 
 #include <linux/kernel_stat.h>
 #include <linux/mm.h>
-#include <linux/ptshare.h>
 #include <linux/mm_inline.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/numa_balancing.h>
@@ -197,10 +196,6 @@ static void free_pte_range(struct mmu_gather *tlb, pmd_t *pmd,
 {
 	pgtable_t token = pmd_pgtable(*pmd);
 	pmd_clear(pmd);
-
-	if (ptshare_free_pte_range(tlb, token, addr))
-		return;
-
 	pte_free_tlb(tlb, token, addr);
 	mm_dec_nr_ptes(tlb->mm);
 }
@@ -622,21 +617,6 @@ static void print_bad_page_map(struct vm_area_struct *vma,
 	dump_stack();
 	add_taint(TAINT_BAD_PAGE, LOCKDEP_NOW_UNRELIABLE);
 }
-
-static inline bool pgtable_level_has_pxx_special(enum pgtable_level level)
-{
-	switch (level) {
-	case PGTABLE_LEVEL_PTE:
-		return IS_ENABLED(CONFIG_ARCH_HAS_PTE_SPECIAL);
-	case PGTABLE_LEVEL_PMD:
-		return IS_ENABLED(CONFIG_ARCH_SUPPORTS_PMD_PFNMAP);
-	case PGTABLE_LEVEL_PUD:
-		return IS_ENABLED(CONFIG_ARCH_SUPPORTS_PUD_PFNMAP);
-	default:
-		return false;
-	}
-}
-
 #define print_bad_pte(vma, addr, pte, page) \
 	print_bad_page_map(vma, addr, pte_val(pte), page, PGTABLE_LEVEL_PTE)
 
@@ -709,7 +689,7 @@ static inline struct page *__vm_normal_page(struct vm_area_struct *vma,
 		unsigned long addr, unsigned long pfn, bool special,
 		unsigned long long entry, enum pgtable_level level)
 {
-	if (pgtable_level_has_pxx_special(level)) {
+	if (IS_ENABLED(CONFIG_ARCH_HAS_PTE_SPECIAL)) {
 		if (unlikely(special)) {
 #ifdef CONFIG_FIND_NORMAL_PAGE
 			if (vma->vm_ops && vma->vm_ops->find_normal_page)
@@ -724,9 +704,8 @@ static inline struct page *__vm_normal_page(struct vm_area_struct *vma,
 			return NULL;
 		}
 		/*
-		 * With working pte_special()/pmd_special()..., any special page
-		 * table mappings (incl. shared zero folios) are marked
-		 * accordingly.
+		 * With CONFIG_ARCH_HAS_PTE_SPECIAL, any special page table
+		 * mappings (incl. shared zero folios) are marked accordingly.
 		 */
 	} else {
 		if (unlikely(vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP))) {
@@ -1491,15 +1470,17 @@ static bool
 vma_needs_copy(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma)
 {
 	/*
-	 * We check against dst_vma as while sane VMA flags will have been
-	 * copied, VM_UFFD_WP may be set only on dst_vma.
+	 * Always copy pgtables when dst_vma has uffd-wp enabled even if it's
+	 * file-backed (e.g. shmem). Because when uffd-wp is enabled, pgtable
+	 * contains uffd-wp protection information, that's something we can't
+	 * retrieve from page cache, and skip copying will lose those info.
 	 */
-	if (dst_vma->vm_flags & VM_COPY_ON_FORK)
+	if (userfaultfd_wp(dst_vma))
 		return true;
-	/*
-	 * The presence of an anon_vma indicates an anonymous VMA has page
-	 * tables which naturally cannot be reconstituted on page fault.
-	 */
+
+	if (src_vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP))
+		return true;
+
 	if (src_vma->anon_vma)
 		return true;
 
@@ -1761,7 +1742,7 @@ static inline int zap_nonpresent_ptes(struct mmu_gather *tlb,
 		 * consider uffd-wp bit when zap. For more information,
 		 * see zap_install_uffd_wp_if_needed().
 		 */
-		WARN_ON_ONCE(!folio_test_anon(folio));
+		WARN_ON_ONCE(!vma_is_anonymous(vma));
 		rss[mm_counter(folio)]--;
 		folio_remove_rmap_pte(folio, page, vma);
 		folio_put(folio);
@@ -2039,8 +2020,6 @@ void unmap_page_range(struct mmu_gather *tlb,
 	unsigned long next;
 
 	BUG_ON(addr >= end);
-	if (unlikely(vma_is_ptshare_client(vma)))
-		return;
 	tlb_start_vma(tlb, vma);
 	pgd = pgd_offset(vma->vm_mm, addr);
 	do {
@@ -6224,7 +6203,7 @@ split:
  * The mmap_lock may have been released depending on flags and our return value.
  * See filemap_fault() and __folio_lock_or_retry().
  */
-vm_fault_t handle_pte_fault(struct vm_fault *vmf)
+static vm_fault_t handle_pte_fault(struct vm_fault *vmf)
 {
 	pte_t entry;
 
@@ -6377,13 +6356,6 @@ retry_pud:
 	/* Huge pud page fault raced with pmd_alloc? */
 	if (pud_trans_unstable(vmf.pud))
 		goto retry_pud;
-
-	if (unlikely(vma_is_ptshare_client(vma))) {
-		ret = ptshare_handle_mm_fault(&vmf);
-		if (fault_drops_lock(ret, flags))
-			release_fault_lock(&vmf);
-		return ret;
-	}
 
 	if (pmd_none(*vmf.pmd) &&
 	    thp_vma_allowable_order(vma, vm_flags, TVA_PAGEFAULT, PMD_ORDER)) {
@@ -6941,7 +6913,7 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
 		void *maddr;
 		struct folio *folio;
 		struct vm_area_struct *vma = NULL;
-		struct page *page = ptshare_get_user_page_vma_remote(mm, addr,
+		struct page *page = get_user_page_vma_remote(mm, addr,
 							     gup_flags, &vma);
 
 		if (IS_ERR(page)) {

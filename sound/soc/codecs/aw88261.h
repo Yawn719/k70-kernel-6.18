@@ -368,7 +368,7 @@
 #define AW88261_VCAL_FACTOR		(1<<13)
 
 #define AW88261_START_RETRIES		(5)
-#define AW88261_START_WORK_DELAY_MS	(0)
+#define AW88261_START_WORK_DELAY_MS	(msecs_to_jiffies(20))
 
 #define AW88261_I2C_NAME		"aw88261"
 
@@ -444,6 +444,7 @@ struct aw88261 {
 	struct aw_device *aw_pa;
 	struct mutex lock;
 	struct gpio_desc *reset_gpio;
+	struct gpio_desc *spksw_gpio;
 	struct delayed_work start_work;
 	struct regmap *regmap;
 	struct aw_container *aw_cfg;
@@ -452,6 +453,7 @@ struct aw88261 {
 	int frcset_en;
 	unsigned int mute_st;
 	unsigned int amppd_st;
+	unsigned int spksw_state;
 
 	bool phase_sync;
 };

@@ -605,6 +605,14 @@ int kobject_uevent_env(struct kobject *kobj, enum kobject_action action,
 	if (retval)
 		goto exit;
 
+	{
+		extern void k70_trace_suspend_uevent(const char *subsys,
+						     const char *act,
+						     const char *devpath,
+						     unsigned long ip);
+		k70_trace_suspend_uevent(subsystem, action_string, devpath,
+					 _RET_IP_);
+	}
 	retval = kobject_uevent_net_broadcast(kobj, env, action_string,
 					      devpath);
 

@@ -6,6 +6,7 @@
  */
 #include <linux/module.h>
 #include <linux/firmware.h>
+#include <linux/init.h>
 #include <linux/vmalloc.h>
 
 #include <net/bluetooth/bluetooth.h>
@@ -738,8 +739,34 @@ static int qca_check_bdaddr(struct hci_dev *hdev, const struct qca_fw_config *co
 	}
 
 	bda = (struct hci_rp_read_bd_addr *)skb->data;
-	if (!bacmp(&bda->bdaddr, &config->bdaddr))
-		hci_set_quirk(hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
+	if (!bacmp(&bda->bdaddr, &config->bdaddr)) {
+		bdaddr_t laa;
+		const char *p = strstr(saved_command_line, "androidboot.serialno=");
+		u32 h = 0x811c9dc5u;
+
+		if (p) {
+			p += strlen("androidboot.serialno=");
+			while (*p && *p != ' ') {
+				h ^= (u8)*p++;
+				h *= 0x01000193u;
+			}
+		} else {
+			h = 0x4b705aad;
+		}
+		/* Valid unicast locally-administered BD_ADDR (MSB=0x02, little-endian in bdaddr_t) */
+		laa.b[5] = 0x02;
+		laa.b[4] = 0x4b;
+		laa.b[3] = (h >> 24) & 0xff;
+		laa.b[2] = (h >> 16) & 0xff;
+		laa.b[1] = (h >> 8) & 0xff;
+		laa.b[0] = (h & 0xff) ? (h & 0xff) : 0x01;
+
+		if (qca_set_bdaddr(hdev, &laa) == 0) {
+			bt_dev_info(hdev, "QCA default BD_ADDR replaced with %pMR", &laa);
+		} else {
+			hci_set_quirk(hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
+		}
+	}
 
 	kfree_skb(skb);
 

@@ -12,6 +12,7 @@
 #include <sound/soc-dpcm.h>
 #include <uapi/sound/snd_ar_tokens.h>
 #include <linux/kernel.h>
+#include <linux/vermeer_diag.h>
 #include <linux/wait.h>
 #include "q6apm.h"
 #include "audioreach.h"
@@ -128,9 +129,27 @@ static struct audioreach_container *audioreach_tplg_alloc_container(struct q6apm
 	cont = idr_find(&apm->containers_idr, container_id);
 	mutex_unlock(&apm->lock);
 
-	if (cont) {
+	if (cont && cont->sub_graph == sg) {
 		*found = true;
 		return cont;
+	}
+
+	/*
+	 * A DSP container can host modules of several sub-graphs, also of
+	 * different graphs (e.g. a voice call renderer in the container of
+	 * the speaker endpoint, which signal-triggers it). Each sub-graph
+	 * then gets its own copy listing its modules; the graph open of
+	 * each lists the container, and the DSP reuses an existing one.
+	 */
+	if (cont) {
+		struct audioreach_container *c;
+
+		list_for_each_entry(c, &sg->container_list, node) {
+			if (c->container_id == container_id) {
+				*found = true;
+				return c;
+			}
+		}
 	}
 	*found = false;
 
@@ -141,7 +160,11 @@ static struct audioreach_container *audioreach_tplg_alloc_container(struct q6apm
 	INIT_LIST_HEAD(&cont->modules_list);
 
 	mutex_lock(&apm->lock);
-	ret = idr_alloc_u32(&apm->containers_idr, cont, &container_id, container_id, GFP_KERNEL);
+	if (idr_find(&apm->containers_idr, container_id))
+		ret = 0;	/* a per sub-graph copy, not looked up by id */
+	else
+		ret = idr_alloc_u32(&apm->containers_idr, cont, &container_id,
+				    container_id, GFP_KERNEL);
 	mutex_unlock(&apm->lock);
 
 	if (ret < 0) {
@@ -305,32 +328,43 @@ static struct snd_soc_tplg_vendor_array *audioreach_get_module_array(
 	return NULL;
 }
 
-static struct audioreach_module_priv_data *audioreach_get_module_priv_data(
-		struct snd_soc_tplg_private *private)
+/*
+ * Collect the configuration arrays of a module widget. Each array is an
+ * audioreach_module_priv_data header (size in bytes, including the header)
+ * followed by APM module parameters; priv[0] selects AR_MODULE_CFG_*.
+ */
+static int audioreach_load_module_cfg(struct audioreach_module *mod,
+				      const struct snd_soc_tplg_private *private)
 {
-	int sz;
+	u32 total = le32_to_cpu(private->size);
+	u32 sz, size, kind;
 
-	for (sz = 0; sz < le32_to_cpu(private->size); ) {
-		struct snd_soc_tplg_vendor_array *mod_array;
+	for (sz = 0; sz + sizeof(struct audioreach_module_priv_data) <= total; sz += size) {
+		const struct audioreach_module_priv_data *pdata;
+		void *cfg;
 
-		mod_array = (struct snd_soc_tplg_vendor_array *)((u8 *)private->array + sz);
-		if (le32_to_cpu(mod_array->type) == SND_SOC_AR_TPLG_MODULE_CFG_TYPE) {
-			struct audioreach_module_priv_data *pdata;
+		pdata = (const void *)((const u8 *)private->data + sz);
+		size = le32_to_cpu(pdata->size);
+		if (size < sizeof(*pdata) || size > total - sz)
+			return -EINVAL;
+		if (le32_to_cpu(pdata->type) != SND_SOC_AR_TPLG_MODULE_CFG_TYPE)
+			continue;
 
-			pdata = kzalloc(struct_size(pdata, data, le32_to_cpu(mod_array->size)),
-				       GFP_KERNEL);
-			if (!pdata)
-				return ERR_PTR(-ENOMEM);
+		kind = le32_to_cpu(pdata->priv[0]);
+		if (kind >= ARRAY_SIZE(mod->cfg))
+			return -EINVAL;
 
-			memcpy(pdata, ((u8 *)private->data + sz), struct_size(pdata, data,
-						le32_to_cpu(mod_array->size)));
-			return pdata;
-		}
-
-		sz = sz + le32_to_cpu(mod_array->size);
+		size -= sizeof(*pdata);
+		cfg = krealloc(mod->cfg[kind], mod->cfg_size[kind] + size, GFP_KERNEL);
+		if (!cfg)
+			return -ENOMEM;
+		memcpy(cfg + mod->cfg_size[kind], pdata->data, size);
+		mod->cfg[kind] = cfg;
+		mod->cfg_size[kind] += size;
+		size += sizeof(*pdata);
 	}
 
-	return NULL;
+	return 0;
 }
 
 static struct audioreach_sub_graph *audioreach_parse_sg_tokens(struct q6apm *apm,
@@ -573,7 +607,8 @@ static struct audioreach_module *audioreach_parse_common_tokens(struct q6apm *ap
 		mod->max_ip_port = max_ip_port;
 		mod->max_op_port = max_op_port;
 		mod->src_mod_inst_id = src_mod_inst_id;
-		for (pn = 0; pn < mod->max_op_port; pn++) {
+		/* The DSP port capacity can exceed the links encoded as tokens. */
+		for (pn = 0; pn < ARRAY_SIZE(src_mod_op_port_id); pn++) {
 			if (src_mod_op_port_id[pn] && dst_mod_inst_id[pn] &&
 			    dst_mod_ip_port_id[pn]) {
 				mod->src_mod_op_port_id[id] = src_mod_op_port_id[pn];
@@ -597,6 +632,7 @@ static int audioreach_widget_load_module_common(struct snd_soc_component *compon
 	struct audioreach_sub_graph *sg;
 	struct audioreach_module *mod;
 	struct snd_soc_dobj *dobj;
+	int ret;
 
 	sg = audioreach_parse_sg_tokens(apm, &tplg_w->priv);
 	if (IS_ERR(sg))
@@ -610,7 +646,9 @@ static int audioreach_widget_load_module_common(struct snd_soc_component *compon
 	if (IS_ERR_OR_NULL(mod))
 		return mod ? PTR_ERR(mod) : -ENODEV;
 
-	mod->data = audioreach_get_module_priv_data(&tplg_w->priv);
+	ret = audioreach_load_module_cfg(mod, &tplg_w->priv);
+	if (ret)
+		return ret;
 
 	dobj = &w->dobj;
 	dobj->private = mod;
@@ -951,6 +989,7 @@ static int audioreach_widget_unload(struct snd_soc_component *scomp,
 	struct q6apm *apm = dev_get_drvdata(scomp->dev);
 	struct audioreach_container *cont;
 	struct audioreach_module *mod;
+	int i;
 
 	if (w->id == snd_soc_dapm_mixer) {
 		/* virtual widget */
@@ -971,13 +1010,15 @@ static int audioreach_widget_unload(struct snd_soc_component *scomp,
 	cont->num_modules--;
 
 	list_del(&mod->node);
-	kfree(mod->data);
+	for (i = 0; i < ARRAY_SIZE(mod->cfg); i++)
+		kfree(mod->cfg[i]);
 	kfree(mod);
 	/* Graph Info has N sub-graphs, sub-graph has N containers, Container has N Modules */
 	if (list_empty(&cont->modules_list)) { /* if no modules in the container then remove it */
 		struct audioreach_sub_graph *sg = cont->sub_graph;
 
-		idr_remove(&apm->containers_idr, cont->container_id);
+		if (idr_find(&apm->containers_idr, cont->container_id) == cont)
+			idr_remove(&apm->containers_idr, cont->container_id);
 		list_del(&cont->node);
 		sg->num_containers--;
 		kfree(cont);
@@ -1315,6 +1356,9 @@ int audioreach_tplg_init(struct snd_soc_component *component)
 	struct device *dev = component->dev;
 	const struct firmware *fw;
 	int ret;
+
+	if (!READ_ONCE(vermeer_fw_ready))
+		return -EPROBE_DEFER;
 
 	/* Inline with Qualcomm UCM configs and linux-firmware path */
 	char *tplg_fw_name __free(kfree) = kasprintf(GFP_KERNEL, "qcom/%s/%s-tplg.bin",

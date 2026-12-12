@@ -17,6 +17,7 @@
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/mdt_loader.h>
+#include <linux/vermeer_diag.h>
 
 static bool mdt_header_valid(const struct firmware *fw)
 {
@@ -283,6 +284,7 @@ int qcom_mdt_pas_init(struct device *dev, const struct firmware *fw,
 	}
 
 	ret = qcom_scm_pas_init_image(pas_id, metadata, metadata_len, ctx);
+	vermeer_ice_note("pas_init(id=%d,len=%zu,rc=%d); ", pas_id, metadata_len, ret);
 	kfree(metadata);
 	if (ret) {
 		/* Invalid firmware metadata */
@@ -292,6 +294,7 @@ int qcom_mdt_pas_init(struct device *dev, const struct firmware *fw,
 
 	if (relocate) {
 		ret = qcom_scm_pas_mem_setup(pas_id, mem_phys, max_addr - min_addr);
+		vermeer_ice_note("pas_mem(sz=0x%llx,rc=%d); ", (u64)(max_addr - min_addr), ret);
 		if (ret) {
 			/* Unable to set up relocation */
 			dev_err(dev, "error %d setting up firmware %s\n", ret, fw_name);

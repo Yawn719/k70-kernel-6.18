@@ -67,6 +67,53 @@ struct rpmhpd_desc {
 };
 
 static DEFINE_MUTEX(rpmhpd_lock);
+static const struct rpmhpd_desc *k70_rpmhpd_desc;
+
+void k70_rpmhpd_snap_active(char *buf, size_t sz);
+void k70_rpmhpd_snap_active(char *buf, size_t sz)
+{
+	int pos = 0;
+	size_t i;
+
+	buf[0] = '\0';
+	if (!k70_rpmhpd_desc) {
+		scnprintf(buf, sz, "none");
+		return;
+	}
+	for (i = 0; i < k70_rpmhpd_desc->num_pds; i++) {
+		struct rpmhpd *pd = k70_rpmhpd_desc->rpmhpds[i];
+		struct gpd_link *link;
+		struct pm_domain_data *pdd;
+
+		if (!pd || pd->active_only)
+			continue;
+		if (!pd->enabled && pd->pd.status != GENPD_STATE_ON)
+			continue;
+		pos += scnprintf(buf + pos, sz - pos, "%s(en=%d,c=%u/%u,st=%d,sd=%d",
+				 pd->pd.name, pd->enabled, pd->corner,
+				 pd->active_corner, pd->pd.status,
+				 atomic_read(&pd->pd.sd_count));
+		list_for_each_entry(link, &pd->pd.parent_links, parent_node) {
+			if (link->child && link->child->status == GENPD_STATE_ON)
+				pos += scnprintf(buf + pos, sz - pos, ",sub=%s",
+						 link->child->name);
+		}
+		list_for_each_entry(pdd, &pd->pd.dev_list, list_node) {
+			struct generic_pm_domain_data *gpd = to_gpd_data(pdd);
+			if (pdd->dev &&
+			    (pdd->dev->power.runtime_status != RPM_SUSPENDED ||
+			     gpd->performance_state))
+				pos += scnprintf(buf + pos, sz - pos, ",dev=%s(s=%d,u=%d,p=%u)",
+						 dev_name(pdd->dev),
+						 pdd->dev->power.runtime_status,
+						 atomic_read(&pdd->dev->power.usage_count),
+						 gpd->performance_state);
+		}
+		pos += scnprintf(buf + pos, sz - pos, ") ");
+	}
+	if (!pos)
+		scnprintf(buf, sz, "ALL_OFF");
+}
 
 /* RPMH powerdomains */
 
@@ -1064,6 +1111,7 @@ static int rpmhpd_probe(struct platform_device *pdev)
 					       &rpmhpds[i]->pd);
 	}
 
+	k70_rpmhpd_desc = desc;
 	return of_genpd_add_provider_onecell(pdev->dev.of_node, data);
 }
 
@@ -1094,6 +1142,7 @@ static void rpmhpd_sync_state(struct device *dev)
 		if (ret)
 			dev_err(dev, "failed to sync %s\n", pd->res_name);
 	}
+	dev_info(dev, "K70SYNC: rpmhpd_sync_state done (%zu pds)\n", desc->num_pds);
 	mutex_unlock(&rpmhpd_lock);
 }
 

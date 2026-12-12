@@ -68,13 +68,6 @@ static int bnge_func_qcaps(struct bnge_dev *bd)
 		return rc;
 	}
 
-	return 0;
-}
-
-static int bnge_func_qrcaps_qcfg(struct bnge_dev *bd)
-{
-	int rc;
-
 	rc = bnge_hwrm_func_resc_qcaps(bd);
 	if (rc) {
 		dev_err(bd->dev, "query resc caps failure rc: %d\n", rc);
@@ -134,28 +127,23 @@ static int bnge_fw_register_dev(struct bnge_dev *bd)
 
 	bnge_hwrm_fw_set_time(bd);
 
-	/* Get the resources and configuration from firmware */
-	rc = bnge_func_qcaps(bd);
+	rc =  bnge_hwrm_func_drv_rgtr(bd);
 	if (rc) {
-		dev_err(bd->dev, "Failed querying caps rc: %d\n", rc);
+		dev_err(bd->dev, "Failed to rgtr with firmware rc: %d\n", rc);
 		return rc;
 	}
 
 	rc = bnge_alloc_ctx_mem(bd);
 	if (rc) {
 		dev_err(bd->dev, "Failed to allocate ctx mem rc: %d\n", rc);
-		goto err_free_ctx_mem;
+		goto err_func_unrgtr;
 	}
 
-	rc = bnge_hwrm_func_drv_rgtr(bd);
+	/* Get the resources and configuration from firmware */
+	rc = bnge_func_qcaps(bd);
 	if (rc) {
-		dev_err(bd->dev, "Failed to rgtr with firmware rc: %d\n", rc);
-		goto err_free_ctx_mem;
-	}
-
-	rc = bnge_func_qrcaps_qcfg(bd);
-	if (rc) {
-		dev_err(bd->dev, "Failed querying resources rc: %d\n", rc);
+		dev_err(bd->dev, "Failed initial configuration rc: %d\n", rc);
+		rc = -ENODEV;
 		goto err_func_unrgtr;
 	}
 
@@ -164,9 +152,7 @@ static int bnge_fw_register_dev(struct bnge_dev *bd)
 	return 0;
 
 err_func_unrgtr:
-	bnge_hwrm_func_drv_unrgtr(bd);
-err_free_ctx_mem:
-	bnge_free_ctx_mem(bd);
+	bnge_fw_unregister_dev(bd);
 	return rc;
 }
 

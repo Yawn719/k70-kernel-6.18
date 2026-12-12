@@ -458,8 +458,8 @@ static int ntfs_truncate(struct inode *inode, loff_t new_size)
 {
 	struct super_block *sb = inode->i_sb;
 	struct ntfs_inode *ni = ntfs_i(inode);
+	int err, dirty = 0;
 	u64 new_valid;
-	int err;
 
 	if (!S_ISREG(inode->i_mode))
 		return 0;
@@ -475,6 +475,7 @@ static int ntfs_truncate(struct inode *inode, loff_t new_size)
 	}
 
 	new_valid = ntfs_up_block(sb, min_t(u64, ni->i_valid, new_size));
+
 	truncate_setsize(inode, new_size);
 
 	ni_lock(ni);
@@ -488,18 +489,21 @@ static int ntfs_truncate(struct inode *inode, loff_t new_size)
 		ni->i_valid = new_valid;
 
 	ni_unlock(ni);
-	if (unlikely(err))
-		return err;
 
 	ni->std_fa |= FILE_ATTRIBUTE_ARCHIVE;
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	if (!IS_DIRSYNC(inode)) {
-		mark_inode_dirty(inode);
+		dirty = 1;
 	} else {
 		err = ntfs_sync_inode(inode);
 		if (err)
 			return err;
 	}
+
+	if (dirty)
+		mark_inode_dirty(inode);
+
+	/*ntfs_flush_inodes(inode->i_sb, inode, NULL);*/
 
 	return 0;
 }
@@ -1378,37 +1382,13 @@ static ssize_t ntfs_file_splice_write(struct pipe_inode_info *pipe,
 /*
  * ntfs_file_fsync - file_operations::fsync
  */
-int ntfs_file_fsync(struct file *file, loff_t start, loff_t end, int datasync)
+static int ntfs_file_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
 	struct inode *inode = file_inode(file);
-	struct super_block *sb = inode->i_sb;
-	struct ntfs_sb_info *sbi = sb->s_fs_info;
-	int err, ret;
-
-	if (unlikely(ntfs3_forced_shutdown(sb)))
+	if (unlikely(ntfs3_forced_shutdown(inode->i_sb)))
 		return -EIO;
 
-	ret = file_write_and_wait_range(file, start, end);
-	if (ret)
-		return ret;
-
-	ret = write_inode_now(inode, !datasync);
-
-	if (!ret) {
-		ret = ni_write_parents(ntfs_i(inode), !datasync);
-	}
-
-	if (!ret) {
-		ntfs_set_state(sbi, NTFS_DIRTY_CLEAR);
-		ntfs_update_mftmirr(sbi, false);
-	}
-
-	err = sync_blockdev(sb->s_bdev);
-	if (unlikely(err && !ret))
-		ret = err;
-	if (!ret)
-		blkdev_issue_flush(sb->s_bdev);
-	return ret;
+	return generic_file_fsync(file, start, end, datasync);
 }
 
 // clang-format off

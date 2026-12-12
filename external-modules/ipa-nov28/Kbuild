@@ -1,0 +1,22 @@
+# Build the SM8550 vendor IPA stack as external modules.
+include $(src)/config/dataipa_GKI.conf
+export CONFIG_IPA3=m
+# The internal MPSS uses QRTR/PAS. MHI PRIME needs Qualcomm's separate host stack.
+export CONFIG_IPA3_MHI_PRIME_MANAGER=n
+subdir-ccflags-y := -I$(src)/include -I$(src)/include/uapi
+subdir-ccflags-y += -I$(src)/gsi -I$(src)/gsi/gsihal -I$(src)/ipa
+subdir-ccflags-y += -I$(src)/ipa/ipa_v3 -I$(src)/ipa/ipa_v3/ipahal -I$(src)/ipa/ipa_clients
+subdir-ccflags-y += -I$(src)/ipa/ipa_v3/dump -I$(src)/ipa/ipa_v3/dump/ipa5.5
+subdir-ccflags-y += -include $(src)/config/dataipa_vendor.h
+# Qualcomm's trailing UAPI arrays are declared with zero or one element.
+subdir-ccflags-y += -fstrict-flex-arrays=1 -Wno-error=missing-prototypes
+subdir-ccflags-y += -DCONFIG_IPA3_MODULE=1 -DCONFIG_IPA_CLIENTS_MANAGER_MODULE=1
+obj-m += gsi/ ipa/ ipa_fmwk/
+
+# Expose API failures while auditing pre-existing downstream format diagnostics.
+subdir-ccflags-y += -Wno-error=format -Wno-error=implicit-fallthrough
+
+# Select the Qualcomm Android RMNET control and low-latency paths.
+export CONFIG_ARCH_KALAMA=y
+subdir-ccflags-y += -I$(src)/rmnet
+obj-m += rmnet/

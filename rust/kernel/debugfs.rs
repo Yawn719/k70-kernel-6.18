@@ -158,26 +158,21 @@ impl Dir {
     /// # Examples
     ///
     /// ```
-    /// # use kernel::{
-    /// #     c_str,
-    /// #     debugfs::Dir,
-    /// #     prelude::*,
-    /// #     sync::atomic::{
-    /// #         Atomic,
-    /// #         Relaxed,
-    /// #     },
-    /// # };
+    /// # use core::sync::atomic::{AtomicU32, Ordering};
+    /// # use kernel::c_str;
+    /// # use kernel::debugfs::Dir;
+    /// # use kernel::prelude::*;
     /// # let dir = Dir::new(c_str!("foo"));
     /// let file = KBox::pin_init(
     ///     dir.read_callback_file(c_str!("bar"),
-    ///     Atomic::<u32>::new(3),
+    ///     AtomicU32::new(3),
     ///     &|val, f| {
-    ///       let out = val.load(Relaxed);
+    ///       let out = val.load(Ordering::Relaxed);
     ///       writeln!(f, "{out:#010x}")
     ///     }),
     ///     GFP_KERNEL)?;
     /// // Reading "foo/bar" will show "0x00000003".
-    /// file.store(10, Relaxed);
+    /// file.store(10, Ordering::Relaxed);
     /// // Reading "foo/bar" will now show "0x0000000a".
     /// # Ok::<(), Error>(())
     /// ```

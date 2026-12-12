@@ -404,6 +404,63 @@ struct clk_hw *clk_hw_get_parent(const struct clk_hw *hw)
 }
 EXPORT_SYMBOL_GPL(clk_hw_get_parent);
 
+static void k70_clk_walk_leaves(struct clk_core *core, char *buf, size_t sz,
+				int *pos, int depth)
+{
+	struct clk_core *child;
+	bool child_prepared = false;
+
+	if (!core || !core->prepare_count || depth > 10 || *pos >= (int)sz - 24)
+		return;
+	hlist_for_each_entry(child, &core->children, child_node) {
+		if (child->prepare_count) {
+			child_prepared = true;
+			k70_clk_walk_leaves(child, buf, sz, pos, depth + 1);
+		}
+	}
+	if (!child_prepared)
+		*pos += scnprintf(buf + *pos, sz - *pos, "%s(%u/%u) ",
+				  core->name, core->prepare_count,
+				  core->enable_count);
+}
+
+static struct clk_core *k70_clk_find_by_name(struct hlist_head *head,
+					     const char *name, int depth)
+{
+	struct clk_core *core, *found;
+
+	if (depth > 6)
+		return NULL;
+	hlist_for_each_entry(core, head, child_node) {
+		if (core->name && !strcmp(core->name, name))
+			return core;
+		found = k70_clk_find_by_name(&core->children, name, depth + 1);
+		if (found)
+			return found;
+	}
+	return NULL;
+}
+
+void k70_clk_snap_bi_tcxo(char *buf, size_t sz);
+void k70_clk_snap_bi_tcxo(char *buf, size_t sz)
+{
+	struct clk_core *xo;
+	int pos = 0;
+
+	buf[0] = '\0';
+	xo = k70_clk_find_by_name(&clk_root_list, "bi_tcxo", 0);
+	if (!xo) {
+		scnprintf(buf, sz, "bi_tcxo_not_found");
+		return;
+	}
+	pos += scnprintf(buf + pos, sz - pos, "bi_tcxo(%u/%u): ",
+			 xo->prepare_count, xo->enable_count);
+	if (xo->prepare_count)
+		k70_clk_walk_leaves(xo, buf, sz, &pos, 0);
+	else
+		pos += scnprintf(buf + pos, sz - pos, "OFF");
+}
+
 static struct clk_core *clk_core_lookup(const char *name)
 {
 	struct clk_core *core;

@@ -11,6 +11,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/timekeeping.h>
 
 #define CCI_HW_VERSION				0x0
 #define CCI_RESET_CMD				0x004
@@ -513,7 +514,8 @@ static int __maybe_unused cci_resume(struct device *dev)
 }
 
 static const struct dev_pm_ops qcom_cci_pm = {
-	SET_SYSTEM_SLEEP_PM_OPS(cci_suspend, cci_resume)
+	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+				pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(cci_suspend_runtime, cci_resume_runtime, NULL)
 };
 
@@ -608,6 +610,9 @@ static int cci_probe(struct platform_device *pdev)
 	}
 
 	val = readl(cci->base + CCI_HW_VERSION);
+	pr_emerg("K70CAM: cci %s hw=0x%08x clk=%lu\n",
+		 dev_name(dev), val,
+		 clk_get_rate(cci->clocks[cci->nclocks - 1].clk));
 	dev_dbg(dev, "CCI HW version = 0x%08x", val);
 
 	ret = cci_reset(cci);
@@ -633,6 +638,9 @@ static int cci_probe(struct platform_device *pdev)
 			goto error_i2c;
 		}
 	}
+
+	pm_runtime_mark_last_busy(dev);
+	pm_request_autosuspend(dev);
 
 	return 0;
 
@@ -663,8 +671,8 @@ static void cci_remove(struct platform_device *pdev)
 		if (cci->master[i].cci) {
 			i2c_del_adapter(&cci->master[i].adap);
 			of_node_put(cci->master[i].adap.dev.of_node);
-			cci_halt(cci, i);
 		}
+		cci_halt(cci, i);
 	}
 
 	disable_irq(cci->irq);

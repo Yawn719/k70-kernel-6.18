@@ -10,6 +10,9 @@
 #include <linux/sched/xacct.h>
 #include <linux/fcntl.h>
 #include <linux/file.h>
+#include <linux/dcache.h>
+#include <linux/mm.h>
+#include <linux/vermeer_diag.h>
 #include <linux/uio.h>
 #include <linux/fsnotify.h>
 #include <linux/security.h>
@@ -21,6 +24,7 @@
 #include <linux/compat.h>
 #include <linux/mount.h>
 #include <linux/fs.h>
+#include <linux/atomic.h>
 #include "internal.h"
 
 #include <linux/uaccess.h>
@@ -725,12 +729,105 @@ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
 	return ksys_read(fd, buf, count);
 }
 
+
+enum vermeer_diag_target vermeer_diag_current_target(void)
+{
+	enum vermeer_diag_target target = VERMEER_DIAG_NONE;
+	struct name_snapshot name;
+	struct file *exe;
+
+	exe = get_task_exe_file(current);
+	if (!exe)
+		return target;
+	take_dentry_name_snapshot(&name, exe->f_path.dentry);
+	if (!strcmp(name.name.name, "vendor.qti.hardware.qseecom@1.0-service"))
+		target = VERMEER_DIAG_QSEE;
+	else if (!strcmp(name.name.name, "android.hardware.security.keymint-service-qti"))
+		target = VERMEER_DIAG_KEYMINT;
+	else if (!strcmp(name.name.name, "qseecomd"))
+		target = VERMEER_DIAG_QCD;
+	else if (strstr(name.name.name, "gatekeeper") ||
+		 strstr(name.name.name, "keystore") ||
+		 strstr(name.name.name, "keymint"))
+		target = VERMEER_DIAG_KEYMINT;
+	release_dentry_name_snapshot(&name);
+	fput(exe);
+	return target;
+}
+
+void vermeer_diag_log(enum vermeer_diag_target target, const char *source,
+		      const char *msg, unsigned int priority)
+{
+	static atomic_t best[VERMEER_DIAG_COUNT];
+	static atomic_t budget[VERMEER_DIAG_COUNT];
+	static const char * const keys[] = {
+		"IQSEECom::getService() failed", "registerAsService() failed",
+		"QSEECom_start_app failed", "Getting app loader failed",
+		"getting clientEnv", "tzcom_getfdobj failed", "dma-heap alloc failed",
+		"Failed CHECK", "Cannot find entry", "CANNOT LINK EXECUTABLE",
+		"RPMB_INIT failed", "GPT_INIT failed", "listener services",
+		"register listener", "listener registration",
+		"could not find the ufs-bsg dev", "ufs geometry info", "rpmb unit description",
+	};
+	unsigned int i;
+	int rank = priority >= 5 ? 1 : 0;
+	int previous;
+
+	if (target <= VERMEER_DIAG_NONE || target >= VERMEER_DIAG_COUNT || !*msg)
+		return;
+	for (i = 0; i < ARRAY_SIZE(keys); i++)
+		if (strstr(msg, keys[i])) {
+			rank = 2;
+			break;
+		}
+	if (!rank)
+		return;
+	if (atomic_inc_return(&budget[target]) <= 16 || rank == 2)
+		pr_info_ratelimited("K70APP: %s pid=%d %s %.150s\n",
+			target == VERMEER_DIAG_QSEE ? "qsee" :
+			target == VERMEER_DIAG_QCD ? "qcd" : "keymint",
+			task_tgid_nr(current), source, msg);
+	/* Keep the first explicit failure instead of overwriting it at exit. */
+	previous = atomic_read(&best[target]);
+	do {
+		if (previous >= rank)
+			return;
+	} while (!atomic_try_cmpxchg(&best[target], &previous, rank));
+	pr_info("%s: pid=%d %s %.145s\n",
+		target == VERMEER_DIAG_QSEE ? "K70SVC" :
+		target == VERMEER_DIAG_QCD ? "K70QCD" : "K70KM",
+		task_tgid_nr(current), source, msg);
+}
+
+static void vermeer_stderr_probe(unsigned int fd, const char __user *buf,
+				 size_t count)
+{
+	enum vermeer_diag_target target;
+	char text[161];
+	size_t len, i;
+
+	if (fd != 2 || !count)
+		return;
+	target = vermeer_diag_current_target();
+	if (!target)
+		return;
+	len = min(count, sizeof(text) - 1);
+	if (copy_from_user(text, buf, len))
+		return;
+	for (i = 0; i < len && text[i]; i++)
+		if (text[i] < 32 || text[i] > 126)
+			text[i] = ' ';
+	text[i] = 0;
+	vermeer_diag_log(target, "stderr", text, 5);
+}
+
 ssize_t ksys_write(unsigned int fd, const char __user *buf, size_t count)
 {
 	CLASS(fd_pos, f)(fd);
 	ssize_t ret = -EBADF;
 
 	if (!fd_empty(f)) {
+		vermeer_stderr_probe(fd, buf, count);
 		loff_t pos, *ppos = file_ppos(fd_file(f));
 		if (ppos) {
 			pos = *ppos;

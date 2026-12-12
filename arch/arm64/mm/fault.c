@@ -13,6 +13,10 @@
 #include <linux/kfence.h>
 #include <linux/signal.h>
 #include <linux/mm.h>
+#include <linux/dcache.h>
+#include <linux/dma-buf.h>
+#include <linux/fs.h>
+#include <linux/vermeer_diag.h>
 #include <linux/hardirq.h>
 #include <linux/init.h>
 #include <linux/kasan.h>
@@ -31,6 +35,7 @@
 #include <asm/acpi.h>
 #include <asm/bug.h>
 #include <asm/cmpxchg.h>
+#include <asm/compiler.h>
 #include <asm/cpufeature.h>
 #include <asm/efi.h>
 #include <asm/exception.h>
@@ -569,6 +574,86 @@ static bool is_invalid_gcs_access(struct vm_area_struct *vma, u64 esr)
 	return false;
 }
 
+/* Record mapping metadata for a terminal KeyMint permission fault. */
+struct vermeer_fault_mapping {
+	char name[40];
+	unsigned long offset;
+	unsigned long ino;
+	unsigned int access;
+};
+
+static void vermeer_fault_mapping(struct mm_struct *mm, unsigned long addr,
+				  struct vermeer_fault_mapping *note)
+{
+	struct vm_area_struct *vma = vma_lookup(mm, untagged_addr(addr));
+	struct file *file;
+
+	if (!vma) {
+		strscpy(note->name, "unmapped", sizeof(note->name));
+		return;
+	}
+	note->access = ((vma->vm_flags & VM_READ) ? 4 : 0) |
+		       ((vma->vm_flags & VM_WRITE) ? 2 : 0) |
+		       ((vma->vm_flags & VM_EXEC) ? 1 : 0);
+	note->offset = untagged_addr(addr) - vma->vm_start;
+	file = vma->vm_file;
+	if (!file) {
+		const struct anon_vma_name *anon = anon_vma_name(vma);
+
+		strscpy(note->name, anon ? anon->name : "anon", sizeof(note->name));
+		return;
+	}
+	note->offset += vma->vm_pgoff << PAGE_SHIFT;
+	note->ino = file_inode(file)->i_ino;
+	if (is_dma_buf_file(file)) {
+		const struct dma_buf *dmabuf = file->private_data;
+
+		strscpy(note->name, dmabuf->exp_name ?: "dmabuf", sizeof(note->name));
+	} else {
+		struct name_snapshot name;
+
+		take_dentry_name_snapshot(&name, file->f_path.dentry);
+		strscpy(note->name, name.name.name, sizeof(note->name));
+		release_dentry_name_snapshot(&name);
+	}
+}
+
+static void vermeer_keymint_fault(unsigned long far, unsigned long esr,
+				  struct pt_regs *regs, const char *source)
+{
+	struct vermeer_fault_mapping pc = { .name = "busy" };
+	struct vermeer_fault_mapping data = { .name = "busy" };
+	struct vermeer_fault_mapping target = {};
+	struct vermeer_fault_mapping caller = {};
+	bool cfi_fault = false;
+	struct mm_struct *mm = current->mm;
+	char access;
+
+	if (!mm || vermeer_diag_current_target() != VERMEER_DIAG_KEYMINT)
+		return;
+	access = is_el0_instruction_abort(esr) ? 'x' : (esr & ESR_ELx_WNR) ? 'w' : 'r';
+	if (mmap_read_trylock(mm)) {
+		vermeer_fault_mapping(mm, instruction_pointer(regs), &pc);
+		vermeer_fault_mapping(mm, far, &data);
+		/* Verified libdl builds load the CFI shadow at file offset 0x41d4. */
+		if (pc.offset == 0x41d4 && !strcmp(pc.name, "libdl.so")) {
+			unsigned long lr = ptrauth_strip_user_insn_pac(regs->regs[30]);
+
+			vermeer_fault_mapping(mm, regs->regs[1], &target);
+			vermeer_fault_mapping(mm, lr >= 4 ? lr - 4 : lr, &caller);
+			cfi_fault = true;
+		}
+		mmap_read_unlock(mm);
+	}
+	pr_info_ratelimited("K70KMF: pid=%d %s %c esr=%lx pc=%s+%lx far=%s+%lx perm=%u ino=%lu\n",
+			    task_tgid_nr(current), source, access, esr, pc.name,
+			    pc.offset, data.name, data.offset, data.access, data.ino);
+	if (cfi_fault)
+		pr_info_ratelimited("K70KMC: pid=%d call=%s+%lx target=%s+%lx perm=%u\n",
+				    task_tgid_nr(current), caller.name, caller.offset,
+				    target.name, target.offset, target.access);
+}
+
 static int __kprobes do_page_fault(unsigned long far, unsigned long esr,
 				   struct pt_regs *regs)
 {
@@ -581,8 +666,6 @@ static int __kprobes do_page_fault(unsigned long far, unsigned long esr,
 	struct vm_area_struct *vma;
 	int si_code;
 	int pkey = -1;
-	bool bypass = false;
-	bool vma_retry = false;
 
 	if (kprobe_page_fault(regs, esr))
 		return 0;
@@ -642,17 +725,16 @@ static int __kprobes do_page_fault(unsigned long far, unsigned long esr,
 	if (is_pkvm_stage2_abort(esr)) {
 		if (!user_mode(regs))
 			goto no_context;
+		vermeer_keymint_fault(far, esr, regs, "stage2");
 		arm64_force_sig_fault(SIGSEGV, SEGV_ACCERR, far, "stage-2 fault");
 		return 0;
 	}
 
 	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, addr);
 
-	trace_android_vh_arm64_user_fault_lock_vma(addr, mm_flags, &bypass);
-	if (!(mm_flags & FAULT_FLAG_USER) && !bypass)
+	if (!(mm_flags & FAULT_FLAG_USER))
 		goto lock_mmap;
 
-lock_vma:
 	vma = lock_vma_under_rcu(mm, addr);
 	if (!vma)
 		goto lock_mmap;
@@ -699,11 +781,6 @@ lock_vma:
 			goto no_context;
 		return 0;
 	}
-
-	trace_android_vh_arm64_do_page_fault_retry_vma_lock(&vma_retry);
-	if (vma_retry)
-		goto lock_vma;
-
 lock_mmap:
 
 retry:
@@ -772,6 +849,8 @@ bad_area:
 		return 0;
 	}
 
+	if (si_code == SEGV_ACCERR || (fault & VM_FAULT_SIGBUS))
+		vermeer_keymint_fault(far, esr, regs, fault & VM_FAULT_SIGBUS ? "bus" : "perm");
 	inf = esr_to_fault_info(esr);
 	set_thread_esr(addr, esr);
 	if (fault & VM_FAULT_SIGBUS) {
@@ -1011,7 +1090,7 @@ struct folio *vma_alloc_zeroed_movable_folio(struct vm_area_struct *vma,
 	return vma_alloc_folio(flags, 0, vma, vaddr);
 }
 
-bool tag_clear_highpages(struct page *page, int numpages, bool clear_pages)
+bool tag_clear_highpages(struct page *page, int numpages)
 {
 	/*
 	 * Check if MTE is supported and fall back to clear_highpage().
@@ -1019,16 +1098,13 @@ bool tag_clear_highpages(struct page *page, int numpages, bool clear_pages)
 	 * post_alloc_hook() will invoke tag_clear_highpages().
 	 */
 	if (!system_supports_mte())
-		return clear_pages;
+		return false;
 
 	/* Newly allocated pages, shouldn't have been tagged yet */
 	for (int i = 0; i < numpages; i++, page++) {
 		WARN_ON_ONCE(!try_page_mte_tagging(page));
-		if (clear_pages)
-			mte_zero_clear_page_tags(page_address(page));
-		else
-			mte_clear_page_tags(page_address(page));
+		mte_zero_clear_page_tags(page_address(page));
 		set_page_mte_tagged(page);
 	}
-	return false;
+	return true;
 }

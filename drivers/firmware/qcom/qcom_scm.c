@@ -19,6 +19,7 @@
 #include <linux/interconnect.h>
 #include <linux/interrupt.h>
 #include <linux/kstrtox.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -29,9 +30,11 @@
 #include <linux/reset-controller.h>
 #include <linux/sizes.h>
 #include <linux/types.h>
+#include <dt-bindings/firmware/qcom,scm.h>
 
 #include "qcom_scm.h"
 #include "qcom_tzmem.h"
+#include <linux/vermeer_diag.h>
 
 static u32 download_mode;
 
@@ -1282,16 +1285,94 @@ int qcom_scm_ice_set_key(u32 index, const u8 *key, u32 key_size,
 }
 EXPORT_SYMBOL_GPL(qcom_scm_ice_set_key);
 
+bool qcom_scm_has_wrapped_key_v0_support(void)
+{
+	bool a, b, c;
+
+	if (!__scm) {
+		pr_info("K70ICE: scm_v0_avail __scm=NULL\n");
+		return false;
+	}
+	a = __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
+					 QCOM_SCM_ES_DERIVE_SW_SECRET);
+	b = __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
+					 QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2);
+	c = __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
+					 QCOM_SCM_ES_CLEAR_ICE_KEY);
+	pr_info("K70ICE: scm_v0_avail derive=%d set_v2=%d clear=%d\n", a, b, c);
+	vermeer_ice_note("scm_v0(d=%d,s=%d,c=%d); ", a, b, c);
+	return a && b && c;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_has_wrapped_key_v0_support);
+
+int qcom_scm_config_set_ice_key_v2(u32 index, const u8 *key, u32 key_size)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_ES,
+		.cmd = QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2,
+		.arginfo = QCOM_SCM_ARGS(6, QCOM_SCM_VAL, QCOM_SCM_RW,
+					 QCOM_SCM_VAL, QCOM_SCM_VAL,
+					 QCOM_SCM_VAL, QCOM_SCM_VAL),
+		.args[0] = index,
+		.args[2] = key_size,
+		.args[3] = 0,
+		.args[4] = 0,
+		.args[5] = 0,
+		.owner = ARM_SMCCC_OWNER_SIP,
+	};
+	void *keybuf;
+	dma_addr_t key_dma;
+	int ret;
+
+	keybuf = kmalloc(key_size, GFP_KERNEL | GFP_DMA32);
+	if (!keybuf)
+		return -ENOMEM;
+	memcpy(keybuf, key, key_size);
+	key_dma = dma_map_single(__scm->dev, keybuf, key_size, DMA_TO_DEVICE);
+	if (dma_mapping_error(__scm->dev, key_dma)) {
+		memzero_explicit(keybuf, key_size);
+		kfree(keybuf);
+		return -ENOMEM;
+	}
+	desc.args[1] = key_dma;
+
+	ret = qcom_scm_call(__scm->dev, &desc, NULL);
+
+	dma_unmap_single(__scm->dev, key_dma, key_size, DMA_TO_DEVICE);
+	memzero_explicit(keybuf, key_size);
+	kfree(keybuf);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_config_set_ice_key_v2);
+
+int qcom_scm_clear_ice_key_v2(u32 index)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_ES,
+		.cmd = QCOM_SCM_ES_CLEAR_ICE_KEY,
+		.arginfo = QCOM_SCM_ARGS(2),
+		.args[0] = index,
+		.args[1] = 0,
+		.owner = ARM_SMCCC_OWNER_SIP,
+	};
+
+	return qcom_scm_call(__scm->dev, &desc, NULL);
+}
+EXPORT_SYMBOL_GPL(qcom_scm_clear_ice_key_v2);
+
 bool qcom_scm_has_wrapped_key_support(void)
 {
-	return __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
-					    QCOM_SCM_ES_DERIVE_SW_SECRET) &&
-	       __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
-					    QCOM_SCM_ES_GENERATE_ICE_KEY) &&
-	       __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
-					    QCOM_SCM_ES_PREPARE_ICE_KEY) &&
-	       __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
-					    QCOM_SCM_ES_IMPORT_ICE_KEY);
+	if (__qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
+					 QCOM_SCM_ES_DERIVE_SW_SECRET) &&
+	    __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
+					 QCOM_SCM_ES_GENERATE_ICE_KEY) &&
+	    __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
+					 QCOM_SCM_ES_PREPARE_ICE_KEY) &&
+	    __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
+					 QCOM_SCM_ES_IMPORT_ICE_KEY))
+		return true;
+
+	return qcom_scm_has_wrapped_key_v0_support();
 }
 EXPORT_SYMBOL_GPL(qcom_scm_has_wrapped_key_support);
 
@@ -1321,32 +1402,53 @@ int qcom_scm_derive_sw_secret(const u8 *eph_key, size_t eph_key_size,
 					 QCOM_SCM_RW, QCOM_SCM_VAL),
 		.owner = ARM_SMCCC_OWNER_SIP,
 	};
+	void *eph_key_buf, *sw_secret_buf;
+	dma_addr_t eph_dma, sw_dma;
 	int ret;
 
-	void *eph_key_buf __free(qcom_tzmem) = qcom_tzmem_alloc(__scm->mempool,
-								eph_key_size,
-								GFP_KERNEL);
+	eph_key_buf = kmalloc(eph_key_size, GFP_KERNEL | GFP_DMA32);
 	if (!eph_key_buf)
 		return -ENOMEM;
 
-	void *sw_secret_buf __free(qcom_tzmem) = qcom_tzmem_alloc(__scm->mempool,
-								  sw_secret_size,
-								  GFP_KERNEL);
-	if (!sw_secret_buf)
+	sw_secret_buf = kzalloc(sw_secret_size, GFP_KERNEL | GFP_DMA32);
+	if (!sw_secret_buf) {
+		kfree(eph_key_buf);
 		return -ENOMEM;
+	}
 
 	memcpy(eph_key_buf, eph_key, eph_key_size);
-	desc.args[0] = qcom_tzmem_to_phys(eph_key_buf);
+	eph_dma = dma_map_single(__scm->dev, eph_key_buf, eph_key_size,
+				 DMA_TO_DEVICE);
+	if (dma_mapping_error(__scm->dev, eph_dma)) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
+	sw_dma = dma_map_single(__scm->dev, sw_secret_buf, sw_secret_size,
+				DMA_BIDIRECTIONAL);
+	if (dma_mapping_error(__scm->dev, sw_dma)) {
+		dma_unmap_single(__scm->dev, eph_dma, eph_key_size,
+				 DMA_TO_DEVICE);
+		ret = -ENOMEM;
+		goto out_free;
+	}
+
+	desc.args[0] = eph_dma;
 	desc.args[1] = eph_key_size;
-	desc.args[2] = qcom_tzmem_to_phys(sw_secret_buf);
+	desc.args[2] = sw_dma;
 	desc.args[3] = sw_secret_size;
 
 	ret = qcom_scm_call(__scm->dev, &desc, NULL);
+
+	dma_unmap_single(__scm->dev, sw_dma, sw_secret_size, DMA_BIDIRECTIONAL);
+	dma_unmap_single(__scm->dev, eph_dma, eph_key_size, DMA_TO_DEVICE);
 	if (!ret)
 		memcpy(sw_secret, sw_secret_buf, sw_secret_size);
 
+out_free:
 	memzero_explicit(eph_key_buf, eph_key_size);
 	memzero_explicit(sw_secret_buf, sw_secret_size);
+	kfree(eph_key_buf);
+	kfree(sw_secret_buf);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(qcom_scm_derive_sw_secret);
@@ -1596,6 +1698,42 @@ int qcom_scm_qsmmu500_wait_safe_toggle(bool en)
 	return qcom_scm_call_atomic(__scm->dev, &desc, NULL);
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qsmmu500_wait_safe_toggle);
+
+int qcom_scm_smmu_notify_secure_lut(u64 dev_id, bool secure)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_SMMU_PROGRAM,
+		.cmd = QCOM_SCM_SMMU_SECURE_LUT,
+		.arginfo = QCOM_SCM_ARGS(2),
+		.args[0] = dev_id,
+		.args[1] = secure,
+		.owner = ARM_SMCCC_OWNER_SIP,
+	};
+
+	if (!qcom_scm_is_available())
+		return -EPROBE_DEFER;
+
+	return qcom_scm_call(__scm->dev, &desc, NULL);
+}
+EXPORT_SYMBOL_GPL(qcom_scm_smmu_notify_secure_lut);
+
+int qcom_scm_camera_protect_phy_lanes(bool protect, u64 regmask)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_CAMERA,
+		.cmd = QCOM_SCM_CAMERA_PROTECT_PHY_LANES,
+		.arginfo = QCOM_SCM_ARGS(2),
+		.args[0] = protect,
+		.args[1] = regmask,
+		.owner = ARM_SMCCC_OWNER_SIP,
+	};
+
+	if (!qcom_scm_is_available())
+		return -EPROBE_DEFER;
+
+	return qcom_scm_call(__scm->dev, &desc, NULL);
+}
+EXPORT_SYMBOL_GPL(qcom_scm_camera_protect_phy_lanes);
 
 bool qcom_scm_lmh_dcvsh_available(void)
 {

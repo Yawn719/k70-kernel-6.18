@@ -596,13 +596,7 @@ impl Process {
     }
 
     #[inline(never)]
-    pub(crate) fn debug_print(
-        &self,
-        m: &SeqFile,
-        ctx: &Context,
-        print_all: bool,
-        hashed: bool,
-    ) -> Result {
+    pub(crate) fn debug_print(&self, m: &SeqFile, ctx: &Context, print_all: bool) -> Result<()> {
         seq_print!(m, "proc {}\n", self.pid_in_current_ns());
         seq_print!(m, "context {}\n", &*ctx.name);
 
@@ -634,13 +628,13 @@ impl Process {
         }
 
         for thread in all_threads {
-            thread.debug_print(m, print_all, hashed)?;
+            thread.debug_print(m, print_all)?;
         }
 
         let mut inner = self.inner.lock();
         for node in all_nodes {
             if print_all || node.has_oneway_transaction(&mut inner) {
-                node.full_debug_print(m, &mut inner, hashed)?;
+                node.full_debug_print(m, &mut inner)?;
             }
         }
         drop(inner);
@@ -665,7 +659,7 @@ impl Process {
 
         let inner = self.inner.lock();
         for work in &inner.work {
-            work.debug_print(m, "  ", "  pending transaction ", hashed)?;
+            work.debug_print(m, "  ", "  pending transaction ")?;
         }
         for _death in &inner.delivered_deaths {
             seq_print!(m, "  has delivered dead binder\n");
@@ -1224,10 +1218,10 @@ impl Process {
         let ptr = reader.read::<BinderNodeDebugInfo>()?.ptr;
         let mut out = BinderNodeDebugInfo::default();
 
-        if let Some(start_ptr) = ptr.checked_add(1) {
+        {
             let mut inner = self.inner.lock();
             // cursor_lower_bound retrieves the "key" passed or the next existing larger key
-            if let Some(cursor) = inner.nodes.cursor_lower_bound(&start_ptr) {
+            if let Some(cursor) = inner.nodes.cursor_lower_bound(&(ptr + 1)) {
                 let (_, node) = cursor.current();
                 let node = node.clone();
                 node.populate_debug_info(&mut out, &inner);

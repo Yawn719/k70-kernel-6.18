@@ -167,11 +167,37 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+
+#include <linux/libfdt.h>
+
+asm(".pushsection .data..ro_after_init,\"aw\"\n"
+    ".balign 8\n"
+    ".global vermeer_ufs_fdt\n"
+    "vermeer_ufs_fdt:\n"
+    ".incbin \"vermeer-assets/vermeer.dtb\"\n"
+    ".popsection\n");
+extern char vermeer_ufs_fdt[];
+
+static bool __init vermeer_select_ufs_fdt(void *abl)
+{
+    uint64_t base, size;
+    int i;
+
+    if (!abl || fdt_check_header(abl) || fdt_check_header(vermeer_ufs_fdt))
+        return false;
+    for (i = 0; i < fdt_num_mem_rsv(abl); i++) {
+        if (!fdt_get_mem_rsv(abl, i, &base, &size))
+            (void)fdt_add_mem_rsv(vermeer_ufs_fdt, base, size);
+    }
+    return true;
+}
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
 	const char *name;
+	bool embedded = vermeer_select_ufs_fdt(dt_virt);
 
 	if (dt_virt)
 		memblock_reserve(dt_phys, size);
@@ -180,6 +206,13 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	 * dt_virt is a fixmap address, hence __pa(dt_virt) can't be used.
 	 * Pass dt_phys directly.
 	 */
+	if (embedded) {
+		dt_virt = vermeer_ufs_fdt;
+		dt_phys = __pa_symbol(vermeer_ufs_fdt);
+		pr_emerg("UFS CHECK: using embedded Vermeer DTB\n");
+	} else {
+		pr_emerg("UFS CHECK: embedded DTB rejected, using ABL DTB\n");
+	}
 	if (!early_init_dt_scan(dt_virt, dt_phys)) {
 		pr_crit("\n"
 			"Error: invalid device tree blob: PA=%pa, VA=%px, size=%d bytes\n"
@@ -197,7 +230,8 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	}
 
 	/* Early fixups are done, map the FDT as read-only now */
-	fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
+	if (!embedded)
+		fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
 
 	name = of_flat_dt_get_machine_name();
 	if (!name)

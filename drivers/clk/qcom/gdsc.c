@@ -100,6 +100,40 @@ static int gdsc_hwctrl(struct gdsc *sc, bool en)
 	return regmap_update_bits(sc->regmap, sc->gdscr, HW_CONTROL_MASK, val);
 }
 
+static int gdsc_poll_status(struct gdsc *sc, enum gdsc_status status);
+static struct device *camcc_saved_pd_devs[3];
+static struct device *videocc_saved_pd_devs[2];
+
+struct device *qcom_gdsc_get_camcc_pd(unsigned int idx)
+{
+	return idx < ARRAY_SIZE(camcc_saved_pd_devs) ? camcc_saved_pd_devs[idx] : NULL;
+}
+
+struct device *qcom_gdsc_get_videocc_pd(unsigned int idx)
+{
+	return idx < ARRAY_SIZE(videocc_saved_pd_devs) ? videocc_saved_pd_devs[idx] : NULL;
+}
+EXPORT_SYMBOL_GPL(qcom_gdsc_get_videocc_pd);
+
+int qcom_gdsc_set_hwctrl(struct gdsc *sc, bool en)
+{
+	int ret;
+
+	if (!sc || !sc->regmap)
+		return -EINVAL;
+
+	ret = gdsc_hwctrl(sc, en);
+	if (ret)
+		return ret;
+
+	udelay(1);
+	if (!en)
+		ret = gdsc_poll_status(sc, GDSC_ON);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_gdsc_set_hwctrl);
+
 static int gdsc_poll_status(struct gdsc *sc, enum gdsc_status status)
 {
 	ktime_t start;
@@ -518,20 +552,10 @@ static int gdsc_add_subdomain_list(struct dev_pm_domain_list *pd_list,
 
 		ret = pm_genpd_add_subdomain(genpd, subdomain);
 		if (ret)
-			goto remove_added_subdomains;
+			return ret;
 	}
 
 	return 0;
-
-remove_added_subdomains:
-	for (i--; i >= 0; i--) {
-		struct device *dev = pd_list->pd_devs[i];
-		struct generic_pm_domain *genpd = pd_to_genpd(dev->pm_domain);
-
-		pm_genpd_remove_subdomain(genpd, subdomain);
-	}
-
-	return ret;
 }
 
 static void gdsc_remove_subdomain_list(struct dev_pm_domain_list *pd_list,
@@ -574,6 +598,22 @@ int gdsc_register(struct gdsc_desc *desc,
 	struct device *dev = desc->dev;
 	struct gdsc **scs = desc->scs;
 	size_t num = desc->num;
+
+	if (desc->pd_list && dev && dev->of_node &&
+	    of_device_is_compatible(dev->of_node, "qcom,sm8550-camcc")) {
+		unsigned int count = min_t(unsigned int, desc->pd_list->num_pds,
+					   ARRAY_SIZE(camcc_saved_pd_devs));
+
+		memcpy(camcc_saved_pd_devs, desc->pd_list->pd_devs,
+		       count * sizeof(camcc_saved_pd_devs[0]));
+	} else if (desc->pd_list && dev && dev->of_node &&
+		   of_device_is_compatible(dev->of_node, "qcom,sm8550-videocc")) {
+		unsigned int count = min_t(unsigned int, desc->pd_list->num_pds,
+					   ARRAY_SIZE(videocc_saved_pd_devs));
+
+		memcpy(videocc_saved_pd_devs, desc->pd_list->pd_devs,
+		       count * sizeof(videocc_saved_pd_devs[0]));
+	}
 
 	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
 	if (!data)

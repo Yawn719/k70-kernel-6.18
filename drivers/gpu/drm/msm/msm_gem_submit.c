@@ -849,6 +849,12 @@ out_post_unlock:
 		}
 		kfree(syncobjs_to_reset);
 	}
+	{
+		static atomic_t k70_gs = ATOMIC_INIT(0);
+		int n = atomic_inc_return(&k70_gs);
+		if (n <= 3 || n == 20 || n == 100 || n == 500 || ret)
+			pr_info("K70GPU: submit n=%d comm=%.16s rc=%d\n", n, current->comm, ret);
+	}
 
 	return ret;
 }

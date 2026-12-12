@@ -1,0 +1,2 @@
+obj-m += cameralog.o
+cameralog-y := cam_log.o

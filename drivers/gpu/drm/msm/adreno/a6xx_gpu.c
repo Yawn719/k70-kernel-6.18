@@ -6,6 +6,7 @@
 #include "msm_mmu.h"
 #include "msm_gpu_trace.h"
 #include "a6xx_gpu.h"
+#include <linux/vermeer_diag.h>
 #include "a6xx_gmu.xml.h"
 
 #include <linux/bitfield.h>
@@ -1469,6 +1470,7 @@ static int hw_init(struct msm_gpu *gpu)
 	}
 
 	ret = adreno_is_a7xx(adreno_gpu) ? a7xx_cp_init(gpu) : a6xx_cp_init(gpu);
+	vermeer_ice_note("hw_cp(rc=%d); ", ret);
 	if (ret)
 		goto out;
 
@@ -1480,13 +1482,17 @@ static int hw_init(struct msm_gpu *gpu)
 	 * be blocked and a permissions violation will soon follow.
 	 */
 	ret = a6xx_zap_shader_init(gpu);
+	vermeer_ice_note("hw_zap(rc=%d); ", ret);
 	if (!ret) {
 		OUT_PKT7(gpu->rb[0], CP_SET_SECURE_MODE, 1);
 		OUT_RING(gpu->rb[0], 0x00000000);
 
 		a6xx_flush(gpu, gpu->rb[0]);
-		if (!a6xx_idle(gpu, gpu->rb[0]))
+		if (!a6xx_idle(gpu, gpu->rb[0])) {
+			vermeer_ice_note("hw_sec(timeout); ");
 			return -EINVAL;
+		}
+		vermeer_ice_note("hw_sec(ok); ");
 	} else if (ret == -ENODEV) {
 		/*
 		 * This device does not use zap shader (but print a warning
@@ -2069,7 +2075,7 @@ static void a6xx_llc_slices_init(struct platform_device *pdev,
 	a6xx_gpu->llc_slice = llcc_slice_getd(LLCC_GPU);
 	a6xx_gpu->htw_llc_slice = llcc_slice_getd(LLCC_GPUHTW);
 
-	if (IS_ERR_OR_NULL(a6xx_gpu->llc_slice) && IS_ERR_OR_NULL(a6xx_gpu->htw_llc_slice))
+	if (!is_a7xx && IS_ERR_OR_NULL(a6xx_gpu->llc_slice) && IS_ERR_OR_NULL(a6xx_gpu->htw_llc_slice))
 		a6xx_gpu->llc_mmio = ERR_PTR(-EINVAL);
 }
 

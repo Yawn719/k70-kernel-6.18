@@ -9,6 +9,7 @@
 
 #include <linux/atomic.h>
 #include <linux/ctype.h>
+#include <linux/delay.h>
 #include <linux/export.h>
 #include <linux/kexec.h>
 #include <linux/kmod.h>
@@ -17,7 +18,9 @@
 #include <linux/suspend.h>
 #include <linux/syscalls.h>
 #include <linux/syscore_ops.h>
+#include <linux/timer.h>
 #include <linux/uaccess.h>
+#include <linux/vermeer_diag.h>
 
 #include <trace/hooks/reboot.h>
 
@@ -279,6 +282,14 @@ static void do_kernel_restart_prepare(void)
 	blocking_notifier_call_chain(&restart_prep_handler_list, 0, NULL);
 }
 
+static void vermeer_hard_reboot_cb(struct timer_list *t)
+{
+	pr_emerg("VERMEER INIT: hard emergency_restart fallback\n");
+	emergency_restart();
+}
+
+static DEFINE_TIMER(vermeer_hard_reboot_timer, vermeer_hard_reboot_cb);
+
 /**
  *	kernel_restart - reboot the system
  *	@cmd: pointer to buffer containing command to execute for restart
@@ -289,6 +300,20 @@ static void do_kernel_restart_prepare(void)
  */
 void kernel_restart(char *cmd)
 {
+	vermeer_ice_note("restart(pid=%d,target=%.64s); ",
+			 task_pid_nr(current), cmd ?: "normal");
+	pr_emerg("VERMEER INIT: restart pid=%d comm=%s target=%s\n",
+		 task_pid_nr(current), current->comm, cmd ?: "normal");
+	/*
+	 * Keep the restart target intact: reboot reason drivers (qcom-reboot-reason
+	 * / nvmem-reboot-mode) rely on it to store the bootloader/recovery magic
+	 * before PSCI resets the SoC.  Forcing cmd to NULL here made every
+	 * "adb reboot bootloader" look like a normal reboot to ABL.
+	 */
+	if (cmd && cmd[0])
+		pr_emerg("VERMEER INIT: restart target '%s' kept for reboot reason\n", cmd);
+	vermeer_logfs_flush_now();
+	mod_timer(&vermeer_hard_reboot_timer, jiffies + 15 * HZ);
 	kernel_restart_prepare(cmd);
 	do_kernel_restart_prepare();
 	migrate_to_reboot_cpu();
@@ -712,6 +737,7 @@ void kernel_power_off(void)
 	migrate_to_reboot_cpu();
 	syscore_shutdown();
 	pr_emerg("Power down\n");
+	vermeer_logfs_flush_now();
 	pr_flush(1000, true);
 	kmsg_dump(KMSG_DUMP_SHUTDOWN);
 	machine_power_off();
@@ -719,6 +745,25 @@ void kernel_power_off(void)
 EXPORT_SYMBOL_GPL(kernel_power_off);
 
 DEFINE_MUTEX(system_transition_mutex);
+
+static void vermeer_diagnostic_timeout(struct work_struct *work)
+{
+	pr_emerg("VERMEER INIT: 105s diagnostic limit reached; flushing log & restarting\n");
+	vermeer_logfs_flush_now();
+	mod_timer(&vermeer_hard_reboot_timer, jiffies + 15 * HZ);
+	mutex_lock(&system_transition_mutex);
+	kernel_restart(NULL);
+	mutex_unlock(&system_transition_mutex);
+}
+
+static DECLARE_DELAYED_WORK(vermeer_diagnostic_work, vermeer_diagnostic_timeout);
+
+static int __init vermeer_diagnostic_arm_timeout(void)
+{
+	/* Release build: diagnostic auto-reboot timer disabled */
+	return 0;
+}
+late_initcall(vermeer_diagnostic_arm_timeout);
 
 /*
  * Reboot system call: for obvious reasons only root may call it,

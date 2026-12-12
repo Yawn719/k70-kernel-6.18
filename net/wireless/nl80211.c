@@ -3024,6 +3024,239 @@ fail:
 	return -ENOBUFS;
 }
 
+static struct sk_buff *
+__cfg80211_alloc_vendor_skb(struct cfg80211_registered_device *rdev,
+                           struct wireless_dev *wdev, int approxlen,
+                           u32 portid, u32 seq, enum nl80211_commands cmd,
+                           enum nl80211_attrs attr,
+                           const struct nl80211_vendor_cmd_info *info,
+                           gfp_t gfp);
+
+/* QCA ACS ABI used by the Vermeer vendor hostapd. */
+static const struct nl80211_vendor_cmd_info vermeer_acs_info = {
+	.vendor_id = 0x001374,
+	.subcmd = 54,
+};
+
+static const struct nl80211_vendor_cmd_info vermeer_acs_features_info = {
+	.vendor_id = 0x001374,
+	.subcmd = 55,
+};
+
+enum {
+	VERMEER_QCA_FEATURE_FLAGS = 7,
+	VERMEER_QCA_SUPPORT_HW_MODE_ANY = 1,
+};
+
+static int vermeer_acs_get_features(struct wiphy *wiphy)
+{
+	const u8 flags = BIT(VERMEER_QCA_SUPPORT_HW_MODE_ANY);
+	struct sk_buff *reply;
+
+	reply = cfg80211_vendor_cmd_alloc_reply_skb(wiphy, nla_total_size(sizeof(flags)));
+	if (!reply)
+		return -ENOMEM;
+	if (nla_put_u8(reply, VERMEER_QCA_FEATURE_FLAGS, flags)) {
+		kfree_skb(reply);
+		return -EMSGSIZE;
+	}
+	return cfg80211_vendor_cmd_reply(reply);
+}
+
+enum vermeer_acs_attr {
+	VERMEER_ACS_PRIMARY_CHAN = 1,
+	VERMEER_ACS_SECONDARY_CHAN = 2,
+	VERMEER_ACS_HW_MODE = 3,
+	VERMEER_ACS_WIDTH = 7,
+	VERMEER_ACS_CHAN_LIST = 8,
+	VERMEER_ACS_FREQ_LIST = 11,
+	VERMEER_ACS_PRIMARY_FREQ = 12,
+	VERMEER_ACS_SECONDARY_FREQ = 13,
+	VERMEER_ACS_EDMG_ENABLED = 16,
+	VERMEER_ACS_EDMG_CHANNEL = 17,
+	VERMEER_ACS_PUNCTURE_BITMAP = 18,
+	VERMEER_ACS_EHT_ENABLED = 19,
+	VERMEER_ACS_SCAN_AGEOUT = 20,
+	VERMEER_ACS_LINK_ID = 21,
+};
+
+enum vermeer_acs_mode {
+	VERMEER_ACS_MODE_B = 0,
+	VERMEER_ACS_MODE_G = 1,
+	VERMEER_ACS_MODE_A = 2,
+	VERMEER_ACS_MODE_ANY = 4,
+};
+
+static bool vermeer_acs_hostapd(void)
+{
+#ifdef CONFIG_OF
+	/* Keep OF structure definitions out of the cfg80211 export signatures. */
+	extern bool of_machine_compatible_match(const char *const *compats);
+	static const char *const compats[] = { "xiaomi,vermeer", NULL };
+
+	return !strcmp(current->group_leader->comm, "hostapd") &&
+	       of_machine_compatible_match(compats);
+#else
+	return false;
+#endif
+}
+
+static bool vermeer_acs_channel_usable(struct wiphy *wiphy,
+				      struct ieee80211_channel *channel)
+{
+	struct cfg80211_chan_def chandef;
+
+	if (channel->band != NL80211_BAND_2GHZ && channel->band != NL80211_BAND_5GHZ)
+		return false;
+	if (channel->center_freq == 2484)
+		return false;
+	cfg80211_chandef_create(&chandef, channel, NL80211_CHAN_HT20);
+	return cfg80211_chandef_usable(wiphy, &chandef,
+				      IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_NO_IR |
+				      IEEE80211_CHAN_RADAR);
+}
+
+/* Association and BSS pointers are protected by the wiphy mutex. */
+static struct ieee80211_channel *vermeer_acs_upstream(struct wiphy *wiphy)
+{
+	struct wireless_dev *sta;
+	unsigned int link;
+
+	lockdep_assert_wiphy(wiphy);
+	list_for_each_entry(sta, &wiphy->wdev_list, list) {
+		if (sta->iftype != NL80211_IFTYPE_STATION || !sta->connected ||
+		    !sta->netdev || strcmp(sta->netdev->name, "wlan0"))
+			continue;
+		for_each_valid_link(sta, link) {
+			struct cfg80211_internal_bss *bss = sta->links[link].client.current_bss;
+
+			if (bss && vermeer_acs_channel_usable(wiphy, bss->pub.channel))
+				return bss->pub.channel;
+		}
+	}
+	return NULL;
+}
+
+static bool vermeer_acs_request_allows(struct ieee80211_channel *channel,
+				      struct nlattr **attrs)
+{
+	const struct nlattr *list = attrs[VERMEER_ACS_FREQ_LIST];
+	u8 mode = nla_get_u8(attrs[VERMEER_ACS_HW_MODE]);
+	const u8 *entry;
+	int offset;
+
+	if (mode != VERMEER_ACS_MODE_ANY &&
+	    (channel->band == NL80211_BAND_5GHZ ? mode != VERMEER_ACS_MODE_A :
+	     mode != VERMEER_ACS_MODE_B && mode != VERMEER_ACS_MODE_G))
+		return false;
+	if (list && nla_len(list)) {
+		entry = nla_data(list);
+		for (offset = 0; offset < nla_len(list); offset += sizeof(u32)) {
+			u32 freq;
+
+			memcpy(&freq, entry + offset, sizeof(freq));
+			if (freq == channel->center_freq)
+				return true;
+		}
+		return false;
+	}
+	list = attrs[VERMEER_ACS_CHAN_LIST];
+	return !list || !nla_len(list) ||
+	       memchr(nla_data(list), channel->hw_value, nla_len(list));
+}
+
+static struct ieee80211_channel *vermeer_acs_select(struct wiphy *wiphy,
+						   struct nlattr **attrs)
+{
+	struct ieee80211_channel *channel = vermeer_acs_upstream(wiphy);
+	enum nl80211_band band;
+
+	if (channel && vermeer_acs_request_allows(channel, attrs))
+		return channel;
+	/* Respect a user-selected band or restricted list even if it excludes STA. */
+	for (band = NL80211_BAND_2GHZ; band <= NL80211_BAND_5GHZ; band++) {
+		struct ieee80211_supported_band *sband = wiphy->bands[band];
+		int i;
+
+		if (!sband)
+			continue;
+		for (i = 0; i < sband->n_channels; i++) {
+			channel = &sband->channels[i];
+			if (vermeer_acs_channel_usable(wiphy, channel) &&
+			    vermeer_acs_request_allows(channel, attrs))
+				return channel;
+		}
+	}
+	return NULL;
+}
+
+static int vermeer_acs_cmd(struct cfg80211_registered_device *rdev,
+			   struct wireless_dev *wdev, struct nlattr *data)
+{
+	static const struct nla_policy policy[VERMEER_ACS_LINK_ID + 1] = {
+		[VERMEER_ACS_HW_MODE] = { .type = NLA_U8 },
+		[4] = { .type = NLA_FLAG },
+		[5] = { .type = NLA_FLAG },
+		[6] = { .type = NLA_FLAG },
+		[VERMEER_ACS_WIDTH] = { .type = NLA_U16 },
+		[VERMEER_ACS_CHAN_LIST] = { .type = NLA_BINARY, .len = 256 },
+		[VERMEER_ACS_FREQ_LIST] = { .type = NLA_BINARY, .len = 1024 },
+		[VERMEER_ACS_EDMG_ENABLED] = { .type = NLA_FLAG },
+		[VERMEER_ACS_EDMG_CHANNEL] = { .type = NLA_U8 },
+		[VERMEER_ACS_PUNCTURE_BITMAP] = { .type = NLA_U16 },
+		[VERMEER_ACS_EHT_ENABLED] = { .type = NLA_FLAG },
+		[VERMEER_ACS_SCAN_AGEOUT] = { .type = NLA_U32 },
+		[VERMEER_ACS_LINK_ID] = { .type = NLA_U8 },
+	};
+	struct nlattr *attrs[ARRAY_SIZE(policy)];
+	struct ieee80211_channel *channel;
+	struct sk_buff *event;
+	u8 mode;
+	int err;
+
+	if (!wdev || wdev->iftype != NL80211_IFTYPE_AP || !wdev->netdev || !data) {
+		pr_info("vermeer-acs: ACS request without AP interface or parameters\n");
+		return -EINVAL;
+	}
+	err = nla_parse_nested_deprecated(attrs, ARRAY_SIZE(policy) - 1, data, policy, NULL);
+	if (err) {
+		pr_info("vermeer-acs: could not parse ACS request: %d\n", err);
+		return err;
+	}
+	if (!attrs[VERMEER_ACS_HW_MODE] ||
+	    (attrs[VERMEER_ACS_FREQ_LIST] && nla_len(attrs[VERMEER_ACS_FREQ_LIST]) % sizeof(u32)))
+		return -EINVAL;
+
+	channel = vermeer_acs_select(&rdev->wiphy, attrs);
+	if (!channel) {
+		pr_info("vermeer-acs: no allowed AP channel in mode %u\n",
+			nla_get_u8(attrs[VERMEER_ACS_HW_MODE]));
+		return -EINVAL;
+	}
+	mode = nla_get_u8(attrs[VERMEER_ACS_HW_MODE]);
+	if (mode == VERMEER_ACS_MODE_ANY)
+		mode = channel->band == NL80211_BAND_2GHZ ?
+		       VERMEER_ACS_MODE_G : VERMEER_ACS_MODE_A;
+
+	event = __cfg80211_alloc_vendor_skb(rdev, wdev, 64, 0, 0, NL80211_CMD_VENDOR,
+					  NL80211_ATTR_VENDOR_DATA, &vermeer_acs_info, GFP_KERNEL);
+	if (!event)
+		return -ENOMEM;
+	if (nla_put_u8(event, VERMEER_ACS_PRIMARY_CHAN, channel->hw_value) ||
+	    nla_put_u8(event, VERMEER_ACS_SECONDARY_CHAN, 0) ||
+	    nla_put_u8(event, VERMEER_ACS_HW_MODE, mode) ||
+	    nla_put_u16(event, VERMEER_ACS_WIDTH, 20) ||
+	    nla_put_u32(event, VERMEER_ACS_PRIMARY_FREQ, channel->center_freq) ||
+	    nla_put_u32(event, VERMEER_ACS_SECONDARY_FREQ, 0)) {
+		kfree_skb(event);
+		return -EMSGSIZE;
+	}
+	__cfg80211_send_event_skb(event, GFP_KERNEL);
+	pr_info("vermeer-acs: selected %u MHz for %s\n",
+		channel->center_freq, wdev->netdev->name);
+	return 0;
+}
+
 struct nl80211_dump_wiphy_state {
 	s64 filter_wiphy;
 	long start;
@@ -3442,8 +3675,15 @@ static int nl80211_send_wiphy(struct cfg80211_registered_device *rdev,
 
 		state->split_start++;
 		break;
-	case 11:
-		if (rdev->wiphy.n_vendor_commands) {
+	case 11: {
+		bool vermeer_acs = portid && vermeer_acs_hostapd() &&
+				   vermeer_acs_upstream(&rdev->wiphy);
+
+		if (vermeer_acs)
+			pr_info("vermeer-acs: advertised SCC selection to hostapd\n");
+
+
+		if (rdev->wiphy.n_vendor_commands || vermeer_acs) {
 			const struct nl80211_vendor_cmd_info *info;
 			struct nlattr *nested;
 
@@ -3457,10 +3697,16 @@ static int nl80211_send_wiphy(struct cfg80211_registered_device *rdev,
 				if (nla_put(msg, i + 1, sizeof(*info), info))
 					goto nla_put_failure;
 			}
+			if (vermeer_acs && nla_put(msg, i + 1, sizeof(vermeer_acs_info),
+						    &vermeer_acs_info))
+				goto nla_put_failure;
+			if (vermeer_acs && nla_put(msg, i + 2, sizeof(vermeer_acs_features_info),
+						    &vermeer_acs_features_info))
+				goto nla_put_failure;
 			nla_nest_end(msg, nested);
 		}
 
-		if (rdev->wiphy.n_vendor_events) {
+		if (rdev->wiphy.n_vendor_events || vermeer_acs) {
 			const struct nl80211_vendor_cmd_info *info;
 			struct nlattr *nested;
 
@@ -3474,10 +3720,14 @@ static int nl80211_send_wiphy(struct cfg80211_registered_device *rdev,
 				if (nla_put(msg, i + 1, sizeof(*info), info))
 					goto nla_put_failure;
 			}
+			if (vermeer_acs && nla_put(msg, i + 1, sizeof(vermeer_acs_info),
+						    &vermeer_acs_info))
+				goto nla_put_failure;
 			nla_nest_end(msg, nested);
 		}
 		state->split_start++;
 		break;
+	}
 	case 12:
 		if (rdev->wiphy.flags & WIPHY_FLAG_HAS_CHANNEL_SWITCH &&
 		    nla_put_u8(msg, NL80211_ATTR_MAX_CSA_COUNTERS,
@@ -6477,9 +6727,6 @@ nl80211_parse_rnr_elems(struct wiphy *wiphy, struct nlattr *attrs,
 		ret = validate_ie_attr(nl_elems, extack);
 		if (ret)
 			return ERR_PTR(ret);
-
-		if (num_elems >= 255)
-			return ERR_PTR(-EINVAL);
 
 		num_elems++;
 	}
@@ -17518,9 +17765,6 @@ static int nl80211_vendor_cmd(struct sk_buff *skb, struct genl_info *info)
 	int i, err;
 	u32 vid, subcmd;
 
-	if (!rdev->wiphy.vendor_commands)
-		return -EOPNOTSUPP;
-
 	if (IS_ERR(wdev)) {
 		err = PTR_ERR(wdev);
 		if (err != -EINVAL)
@@ -17536,6 +17780,18 @@ static int nl80211_vendor_cmd(struct sk_buff *skb, struct genl_info *info)
 
 	vid = nla_get_u32(info->attrs[NL80211_ATTR_VENDOR_ID]);
 	subcmd = nla_get_u32(info->attrs[NL80211_ATTR_VENDOR_SUBCMD]);
+	if (vid == vermeer_acs_info.vendor_id && vermeer_acs_hostapd()) {
+		if (subcmd == vermeer_acs_info.subcmd)
+			return vermeer_acs_cmd(rdev, wdev, info->attrs[NL80211_ATTR_VENDOR_DATA]);
+		if (subcmd == vermeer_acs_features_info.subcmd && vermeer_acs_upstream(&rdev->wiphy)) {
+			rdev->cur_cmd_info = info;
+			err = vermeer_acs_get_features(&rdev->wiphy);
+			rdev->cur_cmd_info = NULL;
+			return err;
+		}
+	}
+	if (!rdev->wiphy.vendor_commands)
+		return -EOPNOTSUPP;
 	for (i = 0; i < rdev->wiphy.n_vendor_commands; i++) {
 		const struct wiphy_vendor_command *vcmd;
 		void *data = NULL;

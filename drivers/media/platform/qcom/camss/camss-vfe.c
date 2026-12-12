@@ -991,9 +991,9 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 				return -EINVAL;
 			}
 
-			/* if sensor pixel clock is not available */
+			/* if sensor pixel clock is not available or > 1GHz */
 			/* set highest possible VFE clock rate */
-			if (min_rate == 0)
+			if (min_rate == 0 || min_rate > 250000000ULL)
 				j = clock->nfreqs - 1;
 
 			rate = clk_round_rate(clock->clk, clock->freq[j]);
@@ -1008,6 +1008,13 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 				dev_err(dev, "clk set rate failed: %d\n", ret);
 				return ret;
 			}
+		} else if (vfe_check_clock_levels(clock) &&
+			   strncmp(clock->name, "cpas_vfe", 8) &&
+			   strcmp(clock->name, "cpas_ife_lite")) {
+			long rate = clk_round_rate(clock->clk,
+						   clock->freq[clock->nfreqs - 1]);
+			if (rate > 0)
+				clk_set_rate(clock->clk, rate);
 		}
 	}
 
@@ -1085,25 +1092,35 @@ int vfe_get(struct vfe_device *vfe)
 
 	if (vfe->power_count == 0) {
 		ret = vfe->res->hw_ops->pm_domain_on(vfe);
-		if (ret < 0)
+		if (ret < 0) {
+			pr_emerg("K70CAM: vfe%u pm_domain_on FAIL=%d\n", vfe->id, ret);
 			goto error_pm_domain;
+		}
 
 		ret = pm_runtime_resume_and_get(vfe->camss->dev);
-		if (ret < 0)
+		if (ret < 0) {
+			pr_emerg("K70CAM: vfe%u pm_rt_get FAIL=%d\n", vfe->id, ret);
 			goto error_domain_off;
+		}
 
 		ret = vfe_set_clock_rates(vfe);
-		if (ret < 0)
+		if (ret < 0) {
+			pr_emerg("K70CAM: vfe%u set_clk_rates FAIL=%d\n", vfe->id, ret);
 			goto error_pm_runtime_get;
+		}
 
 		ret = camss_enable_clocks(vfe->nclocks, vfe->clock,
 					  vfe->camss->dev);
-		if (ret < 0)
+		if (ret < 0) {
+			pr_emerg("K70CAM: vfe%u enable_clks FAIL=%d\n", vfe->id, ret);
 			goto error_pm_runtime_get;
+		}
 
 		ret = vfe_reset(vfe);
-		if (ret < 0)
+		if (ret < 0) {
+			pr_emerg("K70CAM: vfe%u reset FAIL=%d\n", vfe->id, ret);
 			goto error_reset;
+		}
 
 		vfe_reset_output_maps(vfe);
 

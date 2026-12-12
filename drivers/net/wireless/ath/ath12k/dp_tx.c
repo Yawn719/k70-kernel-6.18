@@ -635,15 +635,14 @@ ath12k_dp_tx_htt_tx_complete_buf(struct ath12k_base *ab,
 	rcu_read_lock();
 	spin_lock_bh(&ab->base_lock);
 	peer = ath12k_peer_find_by_id(ab, peer_id);
-	if (!peer || !peer->sta) {
+	if (!peer) {
 		ath12k_dbg(ab, ATH12K_DBG_DATA,
 			   "dp_tx: failed to find the peer with peer_id %d\n", peer_id);
 		spin_unlock_bh(&ab->base_lock);
 		ieee80211_free_txskb(ath12k_ar_to_hw(ar), msdu);
 		goto exit;
-	} else {
-		status.sta = peer->sta;
 	}
+	status.sta = peer->sta;
 	spin_unlock_bh(&ab->base_lock);
 
 	status.info = info;
@@ -929,29 +928,28 @@ static void ath12k_dp_tx_complete_msdu(struct ath12k *ar,
 
 	spin_lock_bh(&ab->base_lock);
 	peer = ath12k_peer_find_by_id(ab, ts->peer_id);
-	if (!peer || !peer->sta) {
-		ath12k_err(ab,
+	if (!peer) {
+		ath12k_dbg(ab, ATH12K_DBG_DATA,
 			   "dp_tx: failed to find the peer with peer_id %d\n",
 			   ts->peer_id);
 		spin_unlock_bh(&ab->base_lock);
 		ieee80211_free_txskb(ath12k_ar_to_hw(ar), msdu);
 		goto exit;
 	}
-	ahsta = ath12k_sta_to_ahsta(peer->sta);
-	arsta = &ahsta->deflink;
-
+	status.sta = peer->sta;
+	if (status.sta) {
+		ahsta = ath12k_sta_to_ahsta(status.sta);
+		arsta = &ahsta->deflink;
+		rate = arsta->last_txrate;
+		status_rate.rate_idx = rate;
+		status_rate.try_count = 1;
+		status.rates = &status_rate;
+		status.n_rates = 1;
+	}
 	spin_unlock_bh(&ab->base_lock);
 
-	status.sta = peer->sta;
 	status.info = info;
 	status.skb = msdu;
-	rate = arsta->last_txrate;
-
-	status_rate.rate_idx = rate;
-	status_rate.try_count = 1;
-
-	status.rates = &status_rate;
-	status.n_rates = 1;
 	ieee80211_tx_status_ext(ath12k_ar_to_hw(ar), &status);
 
 exit:

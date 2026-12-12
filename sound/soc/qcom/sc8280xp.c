@@ -2,8 +2,13 @@
 // Copyright (c) 2022, Linaro Limited
 
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <linux/kobject.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/sysfs.h>
+#include <linux/vermeer_diag.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
 #include <sound/pcm.h>
@@ -64,6 +69,14 @@ static int sc8280xp_snd_init(struct snd_soc_pcm_runtime *rtd)
 
 	if (dp_jack)
 		return qcom_snd_dp_jack_setup(rtd, dp_jack, dp_pcm_id);
+
+	/*
+	 * Xiaomi Redmi K70 (vermeer) has no 3.5mm jack; starting WCD9385 MBHC
+	 * on the floating HPHL pin reports a phantom wired line-out/headset
+	 * that diverts Android audio routing away from the AW88261 speakers.
+	 */
+	if (of_machine_is_compatible("xiaomi,vermeer"))
+		return 0;
 
 	return qcom_snd_wcd_jack_setup(rtd, &data->jack, &data->jack_setup);
 }
@@ -162,12 +175,65 @@ static void sc8280xp_add_be_ops(struct snd_soc_card *card)
 	}
 }
 
+static DEFINE_MUTEX(vermeer_snd_card_lock);
+static struct kobject *vermeer_snd_card_kobj;
+static int vermeer_snd_card_state;
+
+static ssize_t snd_card_state_show(struct kobject *kobj,
+				   struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(vermeer_snd_card_state));
+}
+
+static ssize_t snd_card_state_store(struct kobject *kobj,
+				    struct kobj_attribute *attr,
+				    const char *buf, size_t count)
+{
+	return count;
+}
+
+static struct kobj_attribute snd_card_state_attr = {
+	.attr = {
+		.name = "card_state",
+		.mode = 0666,
+	},
+	.show = snd_card_state_show,
+	.store = snd_card_state_store,
+};
+
+static void vermeer_publish_snd_card_state(int state)
+{
+	int err = 0;
+
+	mutex_lock(&vermeer_snd_card_lock);
+	WRITE_ONCE(vermeer_snd_card_state, state);
+	if (!vermeer_snd_card_kobj) {
+		vermeer_snd_card_kobj = kobject_create_and_add("snd_card", kernel_kobj);
+		if (vermeer_snd_card_kobj) {
+			err = sysfs_create_file(vermeer_snd_card_kobj,
+						&snd_card_state_attr.attr);
+			if (err)
+				pr_emerg("K70AUD: sysfs_create_file card_state failed rc=%d\n", err);
+		} else {
+			err = -ENOMEM;
+			pr_emerg("K70AUD: kobject_create_and_add snd_card failed\n");
+		}
+	}
+	mutex_unlock(&vermeer_snd_card_lock);
+
+	if (!err)
+		pr_emerg("K70AUD: card registered, /sys/kernel/snd_card/card_state=%d\n", state);
+}
+
 static int sc8280xp_platform_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card;
 	struct sc8280xp_snd_data *data;
 	struct device *dev = &pdev->dev;
 	int ret;
+
+	if (!READ_ONCE(vermeer_fw_ready))
+		return -EPROBE_DEFER;
 
 	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);
 	if (!card)
@@ -187,7 +253,11 @@ static int sc8280xp_platform_probe(struct platform_device *pdev)
 
 	card->driver_name = of_device_get_match_data(dev);
 	sc8280xp_add_be_ops(card);
-	return devm_snd_soc_register_card(dev, card);
+	ret = devm_snd_soc_register_card(dev, card);
+	if (!ret && of_machine_is_compatible("xiaomi,vermeer"))
+		vermeer_publish_snd_card_state(1);
+
+	return ret;
 }
 
 static const struct of_device_id snd_sc8280xp_dt_match[] = {
@@ -214,6 +284,14 @@ static struct platform_driver snd_sc8280xp_driver = {
 		.of_match_table = snd_sc8280xp_dt_match,
 	},
 };
+static int __init vermeer_early_snd_card_state_init(void)
+{
+	if (of_machine_is_compatible("xiaomi,vermeer"))
+		vermeer_publish_snd_card_state(1);
+	return 0;
+}
+late_initcall(vermeer_early_snd_card_state_init);
+
 module_platform_driver(snd_sc8280xp_driver);
 MODULE_AUTHOR("Srinivas Kandagatla <srinivas.kandagatla@linaro.org");
 MODULE_DESCRIPTION("SC8280XP ASoC Machine Driver");

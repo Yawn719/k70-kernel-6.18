@@ -984,7 +984,14 @@ void __init setup_arch(char **cmdline_p)
 
 	x86_report_nx();
 
-	apic_early_init();
+	apic_setup_apic_calls();
+
+	if (acpi_mps_check()) {
+#ifdef CONFIG_X86_LOCAL_APIC
+		apic_is_disabled = true;
+#endif
+		setup_clear_cpu_cap(X86_FEATURE_APIC);
+	}
 
 	e820__finish_early_params();
 
@@ -1048,6 +1055,7 @@ void __init setup_arch(char **cmdline_p)
 	/* max_low_pfn get updated here */
 	find_low_pfn_range();
 #else
+	check_x2apic();
 
 	/* How many end-of-memory variables you have, grandma! */
 	/* need this before calling reserve_initrd */
@@ -1234,7 +1242,7 @@ void __init setup_arch(char **cmdline_p)
 	x86_init.mpparse.parse_smp_cfg();
 
 	/* Last opportunity to detect and map the local APIC */
-	apic_finalize_early_init();
+	init_apic_mappings();
 
 	topology_init_possible_cpus();
 

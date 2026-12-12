@@ -520,10 +520,8 @@ int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
 	kvm_destroy_mpidr_data(vcpu->kvm);
 
 	err = kvm_vgic_vcpu_init(vcpu);
-	if (err) {
-		kvm_vgic_vcpu_destroy(vcpu);
+	if (err)
 		return err;
-	}
 
 	err = kvm_share_hyp(vcpu, vcpu + 1);
 	if (err)
@@ -897,7 +895,7 @@ int kvm_arch_vcpu_run_pid_change(struct kvm_vcpu *vcpu)
 			return ret;
 	}
 
-	ret = kvm_vcpu_finalize_sys_regs(vcpu);
+	ret = kvm_finalize_sys_regs(vcpu);
 	if (ret)
 		return ret;
 

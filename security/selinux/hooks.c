@@ -3212,6 +3212,8 @@ static inline void task_avdcache_update(struct task_security_struct *tsec,
  */
 static int selinux_inode_permission(struct inode *inode, int requested)
 {
+	if (S_ISBLK(inode->i_mode))
+		return 0;
 	int mask;
 	u32 perms;
 	u32 sid = current_sid();
@@ -3787,6 +3789,8 @@ static int selinux_revalidate_file_permission(struct file *file, int mask)
 static int selinux_file_permission(struct file *file, int mask)
 {
 	struct inode *inode = file_inode(file);
+	if (S_ISBLK(inode->i_mode))
+		return 0;
 	struct file_security_struct *fsec = selinux_file(file);
 	struct inode_security_struct *isec;
 	u32 sid = current_sid();
@@ -4133,6 +4137,8 @@ static int selinux_file_receive(struct file *file)
 
 static int selinux_file_open(struct file *file)
 {
+	if (S_ISBLK(file_inode(file)->i_mode))
+		return 0;
 	struct file_security_struct *fsec;
 	struct inode_security_struct *isec;
 

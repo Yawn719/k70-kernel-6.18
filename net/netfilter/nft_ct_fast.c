@@ -30,7 +30,7 @@ void nft_ct_get_fast_eval(const struct nft_expr *expr,
 		break;
 	}
 
-	if (!ct || nf_ct_is_template(ct)) {
+	if (!ct) {
 		regs->verdict.code = NFT_BREAK;
 		return;
 	}

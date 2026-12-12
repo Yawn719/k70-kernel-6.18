@@ -1201,6 +1201,7 @@ void icc_sync_state(struct device *dev)
 	static int count;
 
 	count++;
+	dev_info(dev, "K70SYNC: icc_sync_state (%d/%d)\n", count, providers_count);
 
 	if (count < providers_count)
 		return;
@@ -1208,6 +1209,7 @@ void icc_sync_state(struct device *dev)
 	mutex_lock(&icc_lock);
 	mutex_lock(&icc_bw_lock);
 	synced_state = true;
+	dev_info(dev, "K70SYNC: icc_sync_state ALL %d providers synced\n", providers_count);
 	list_for_each_entry(p, &icc_providers, provider_list) {
 		dev_dbg(p->dev, "interconnect provider is in synced state\n");
 		list_for_each_entry(n, &p->nodes, node_list) {

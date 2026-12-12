@@ -23,6 +23,8 @@
 #include <linux/usb/gadget.h>
 
 #include "debug.h"
+#include <linux/vermeer_diag.h>
+
 #include "core.h"
 #include "gadget.h"
 #include "io.h"
@@ -2685,6 +2687,9 @@ static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on)
 		dwc3_writel(dwc, DWC3_GUSB2PHYCFG(0), reg);
 	}
 
+	pr_info("K70USB: run_stop on=%d dctl=%#x dsts=%#x rc=%d\n",
+		is_on, dwc3_readl(dwc, DWC3_DCTL),
+		dwc3_readl(dwc, DWC3_DSTS), timeout ? 0 : -ETIMEDOUT);
 	if (!timeout)
 		return -ETIMEDOUT;
 
@@ -3934,46 +3939,13 @@ static void dwc3_endpoint_interrupt(struct dwc3 *dwc,
 	}
 }
 
-static bool dwc3_prepare_disconnect_gadget(struct dwc3 *dwc,
-					   struct usb_gadget_driver **driver,
-					   struct usb_gadget **gadget)
-{
-	if (!dwc->async_callbacks || !dwc->gadget_driver ||
-	    !dwc->gadget_driver->disconnect)
-		return false;
-
-	*driver = dwc->gadget_driver;
-	*gadget = dwc->gadget;
-
-	return true;
-}
-
 static void dwc3_disconnect_gadget(struct dwc3 *dwc)
 {
-	struct usb_gadget_driver *driver;
-	struct usb_gadget *gadget;
-
-	if (dwc3_prepare_disconnect_gadget(dwc, &driver, &gadget)) {
+	if (dwc->async_callbacks && dwc->gadget_driver->disconnect) {
 		spin_unlock(&dwc->lock);
-		driver->disconnect(gadget);
+		dwc->gadget_driver->disconnect(dwc->gadget);
 		spin_lock(&dwc->lock);
 	}
-}
-
-static void dwc3_disconnect_gadget_sleepable(struct dwc3 *dwc)
-{
-	struct usb_gadget_driver *driver;
-	struct usb_gadget *gadget;
-	unsigned long flags;
-
-	spin_lock_irqsave(&dwc->lock, flags);
-	if (!dwc3_prepare_disconnect_gadget(dwc, &driver, &gadget)) {
-		spin_unlock_irqrestore(&dwc->lock, flags);
-		return;
-	}
-
-	spin_unlock_irqrestore(&dwc->lock, flags);
-	driver->disconnect(gadget);
 }
 
 static void dwc3_suspend_gadget(struct dwc3 *dwc)
@@ -4134,6 +4106,7 @@ static void dwc3_gadget_reset_interrupt(struct dwc3 *dwc)
 {
 	u32			reg;
 
+	pr_info("K70USB: irq usb_reset\n");
 	dwc->suspended = false;
 
 	/*
@@ -4221,6 +4194,7 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
 
 	reg = dwc3_readl(dwc, DWC3_DSTS);
 	speed = reg & DWC3_DSTS_CONNECTSPD;
+	pr_info("K70USB: irq connect_done speed=%u dsts=%#x\n", speed, reg);
 	dwc->speed = speed;
 
 	if (DWC3_IP_IS(DWC32))
@@ -4813,6 +4787,8 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 		goto err4;
 
 	ret = usb_add_gadget(dwc->gadget);
+	vermeer_ice_note("usb_udc(dev=%s,speed=%d,rc=%d); ",
+			 dev_name(dwc->dev), dwc->maximum_speed, ret);
 	if (ret) {
 		dev_err(dwc->dev, "failed to add gadget\n");
 		goto err5;
@@ -4846,6 +4822,7 @@ err1:
 			dwc->ep0_trb, dwc->ep0_trb_addr);
 
 err0:
+	vermeer_ice_note("usb_gadget_init(dev=%s,err=%d); ", dev_name(dwc->dev), ret);
 	return ret;
 }
 
@@ -4869,6 +4846,7 @@ void dwc3_gadget_exit(struct dwc3 *dwc)
 
 int dwc3_gadget_suspend(struct dwc3 *dwc)
 {
+	unsigned long flags;
 	int ret;
 
 	ret = dwc3_gadget_soft_disconnect(dwc);
@@ -4882,7 +4860,10 @@ int dwc3_gadget_suspend(struct dwc3 *dwc)
 		return -EAGAIN;
 	}
 
-	dwc3_disconnect_gadget_sleepable(dwc);
+	spin_lock_irqsave(&dwc->lock, flags);
+	if (dwc->gadget_driver)
+		dwc3_disconnect_gadget(dwc);
+	spin_unlock_irqrestore(&dwc->lock, flags);
 
 	return 0;
 }

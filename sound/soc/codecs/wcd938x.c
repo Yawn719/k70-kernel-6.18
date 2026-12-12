@@ -1120,6 +1120,17 @@ static int wcd938x_tx_swr_ctrl(struct snd_soc_dapm_widget *w,
 			wcd938x_set_swr_clk_rate(component, rate, bank);
 			/* Copy clk settings to active bank */
 			wcd938x_set_swr_clk_rate(component, rate, !bank);
+			pr_emerg("K70AUD: wcd_tx_swr %s mask=0x%lx rate=%d bank=%d bias=0x%x micb1=0x%x micb4=0x%x ch1=0x%x ch4=0x%x dclk=0x%x aclk=0x%x swrclk=0x%x amux=0x%x\n",
+				 w->name, wcd938x->status_mask, rate, bank,
+				 snd_soc_component_read(component, WCD938X_ANA_BIAS),
+				 snd_soc_component_read(component, WCD938X_ANA_MICB1),
+				 snd_soc_component_read(component, WCD938X_ANA_MICB4),
+				 snd_soc_component_read(component, WCD938X_ANA_TX_CH1),
+				 snd_soc_component_read(component, WCD938X_ANA_TX_CH4),
+				 snd_soc_component_read(component, WCD938X_DIGITAL_CDC_DIG_CLK_CTL),
+				 snd_soc_component_read(component, WCD938X_DIGITAL_CDC_ANA_CLK_CTL),
+				 snd_soc_component_read(component, WCD938X_DIGITAL_SWR_TX_CLK_RATE),
+				 snd_soc_component_read(component, WCD938X_TX_NEW_AMIC_MUX_CFG));
 		}
 		break;
 	case SND_SOC_DAPM_POST_PMD:
@@ -1182,6 +1193,13 @@ static int wcd938x_codec_enable_adc(struct snd_soc_dapm_widget *w,
 					      WCD938X_DIGITAL_CDC_ANA_CLK_CTL,
 					      WCD938X_ANA_TX_DIV2_CLK_EN_MASK, 1);
 		set_bit(w->shift, &wcd938x->status_mask);
+		pr_emerg("K70AUD: wcd_adc_en %s shift=%u mask=0x%lx aclk=0x%x dclk=0x%x mode01=0x%x mode23=0x%x req=0x%x\n",
+			 w->name, w->shift, wcd938x->status_mask,
+			 snd_soc_component_read(component, WCD938X_DIGITAL_CDC_ANA_CLK_CTL),
+			 snd_soc_component_read(component, WCD938X_DIGITAL_CDC_DIG_CLK_CTL),
+			 snd_soc_component_read(component, WCD938X_DIGITAL_CDC_TX_ANA_MODE_0_1),
+			 snd_soc_component_read(component, WCD938X_DIGITAL_CDC_TX_ANA_MODE_2_3),
+			 snd_soc_component_read(component, WCD938X_DIGITAL_CDC_REQ_CTL));
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		snd_soc_component_write_field(component, WCD938X_DIGITAL_CDC_ANA_CLK_CTL,
@@ -3039,6 +3057,10 @@ static int wcd938x_soc_codec_probe(struct snd_soc_component *component)
 	variant = snd_soc_component_read_field(component,
 					       WCD938X_DIGITAL_EFUSE_REG_0,
 					       WCD938X_ID_MASK);
+	pr_emerg("K70AUD: wcd938x_probe variant=0x%x chip_id=0x%x/%x\n",
+		 variant,
+		 snd_soc_component_read(component, WCD938X_DIGITAL_CHIP_ID0),
+		 snd_soc_component_read(component, WCD938X_DIGITAL_CHIP_ID1));
 
 	wcd938x->clsh_info = wcd_clsh_ctrl_alloc(component, WCD938X);
 	if (IS_ERR(wcd938x->clsh_info)) {

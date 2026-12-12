@@ -1086,7 +1086,7 @@ static void mnt_add_to_ns(struct mnt_namespace *ns, struct mount *mnt)
 	bool mnt_first_node = true, mnt_last_node = true;
 
 	WARN_ON(mnt_ns_attached(mnt));
-	WRITE_ONCE(mnt->mnt_ns, ns);
+	mnt->mnt_ns = ns;
 	while (*link) {
 		parent = *link;
 		if (mnt->mnt_id_unique < node_to_mount(parent)->mnt_id_unique) {
@@ -1435,7 +1435,7 @@ EXPORT_SYMBOL_NS_GPL(mntget, "ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_
 void mnt_make_shortterm(struct vfsmount *mnt)
 {
 	if (mnt)
-		WRITE_ONCE(real_mount(mnt)->mnt_ns, NULL);
+		real_mount(mnt)->mnt_ns = NULL;
 }
 
 /**
@@ -1807,7 +1807,7 @@ static void umount_tree(struct mount *mnt, enum umount_tree_flags how)
 			ns->nr_mounts--;
 			__touch_mnt_namespace(ns);
 		}
-		WRITE_ONCE(p->mnt_ns, NULL);
+		p->mnt_ns = NULL;
 		if (how & UMOUNT_SYNC)
 			p->mnt.mnt_flags |= MNT_SYNC_UMOUNT;
 
@@ -4216,12 +4216,447 @@ struct dentry *mount_subtree(struct vfsmount *m, const char *name)
 }
 EXPORT_SYMBOL(mount_subtree);
 
+#define VERMEER_FSTAB_IMAGE "vermeer-assets/vendor-overlay.erofs"
+bool vermeer_firmware_mnt_ready;
+EXPORT_SYMBOL_GPL(vermeer_firmware_mnt_ready);
+/* Included by fs/namespace.c in the temporary Vermeer boot image (Route-B). */
+#include <linux/xattr.h>
+#include <linux/blkdev.h>
+#include <uapi/linux/major.h>
+#include <linux/vermeer_diag.h>
+
+#define VERMEER_FSTAB "/vendor/etc/fstab.qcom"
+#define VERMEER_FSTAB_WORK "/second_stage_resources/vermeer-fstab"
+#define VERMEER_FSTAB_DISK "/dev/.vermeer-ram15"
+#define VERMEER_FSTAB_MOUNT VERMEER_FSTAB_WORK "/mnt"
+
+extern const u8 vermeer_fstab_start[], vermeer_fstab_end[];
+asm(".pushsection .rodata\n"
+    ".balign 4096\n"
+    "vermeer_fstab_start:\n"
+    ".incbin \"" VERMEER_FSTAB_IMAGE "\"\n"
+    "vermeer_fstab_end:\n"
+    ".popsection\n");
+
+static int vermeer_fstab_mount_data(const char *source, const char *target,
+				    const char *type, unsigned long flags,
+				    const char *data_str)
+{
+	struct path path __free(path_put) = {};
+	char *data_page __free(kfree) = NULL;
+	int ret = kern_path(target, LOOKUP_FOLLOW, &path);
+
+	if (ret)
+		return ret;
+	if (data_str) {
+		data_page = kzalloc(PAGE_SIZE, GFP_KERNEL);
+		if (!data_page)
+			return -ENOMEM;
+		strscpy(data_page, data_str, PAGE_SIZE);
+	}
+	return path_mount(source, &path, type, flags, data_page);
+}
+
+static int vermeer_fstab_mount(const char *source, const char *target,
+			       const char *type, unsigned long flags)
+{
+	return vermeer_fstab_mount_data(source, target, type, flags, NULL);
+}
+
+static int vermeer_compare_labels_pair(const char *src_path, const char *dst_path)
+{
+	struct path target __free(path_put) = {};
+	struct path source __free(path_put) = {};
+	char old_label[128], new_label[128];
+	ssize_t old_size, new_size;
+	int ret;
+
+	ret = kern_path(dst_path, LOOKUP_FOLLOW, &target);
+	if (ret)
+		return ret;
+	ret = kern_path(src_path, LOOKUP_FOLLOW, &source);
+	if (ret)
+		return ret;
+	old_size = __vfs_getxattr(target.dentry, d_inode(target.dentry),
+				  XATTR_NAME_SELINUX, old_label, sizeof(old_label));
+	new_size = __vfs_getxattr(source.dentry, d_inode(source.dentry),
+				  XATTR_NAME_SELINUX, new_label, sizeof(new_label));
+	if (old_size <= 0 || new_size <= 0)
+		return old_size < 0 ? old_size : new_size < 0 ? new_size : -ENODATA;
+	/* SELinux xattrs can include a terminating NUL. */
+	old_size = strnlen(old_label, old_size);
+	new_size = strnlen(new_label, new_size);
+	if (old_size != new_size || memcmp(old_label, new_label, old_size)) {
+		pr_emerg("VERMEER FSTAB: label mismatch %s old=%.*s new=%.*s\n",
+			 dst_path, (int)old_size, old_label, (int)new_size, new_label);
+		return -EINVAL;
+	}
+	pr_emerg("VERMEER FSTAB: label verified %s %.*s\n", dst_path, (int)old_size, old_label);
+	return 0;
+}
+
+static int vermeer_check_exact_label(const char *path_str, const char *expected)
+{
+	struct path p __free(path_put) = {};
+	char label[128];
+	ssize_t sz;
+	int ret = kern_path(path_str, LOOKUP_FOLLOW, &p);
+
+	if (ret)
+		return ret;
+	if (!expected)
+		return 0;
+	sz = __vfs_getxattr(p.dentry, d_inode(p.dentry),
+			    XATTR_NAME_SELINUX, label, sizeof(label));
+	if (sz <= 0)
+		return sz < 0 ? sz : -ENODATA;
+	sz = strnlen(label, sz);
+	if (sz != strlen(expected) || memcmp(label, expected, sz)) {
+		pr_emerg("VERMEER FSTAB: overlay label mismatch %s got=%.*s exp=%s\n",
+			 path_str, (int)sz, label, expected);
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static int vermeer_bind_verified(const char *src_path, const char *dst_path)
+{
+	int ret = vermeer_compare_labels_pair(src_path, dst_path);
+
+	if (ret) {
+		pr_emerg("VERMEER FSTAB: label verification failed %s rc=%d\n", dst_path, ret);
+		return ret;
+	}
+	ret = vermeer_fstab_mount(src_path, dst_path, NULL, MS_BIND);
+	pr_emerg("VERMEER FSTAB: bind %s rc=%d\n", dst_path, ret);
+	return ret;
+}
+
+struct vermeer_bind_entry {
+	const char *src;
+	const char *dst;
+	bool required;
+};
+
+static const struct vermeer_bind_entry vermeer_route_b_binds[] = {
+	{ VERMEER_FSTAB_MOUNT "/mi_ric.rc",
+	  "/vendor/etc/init/mi_ric.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/vendor.qsap.sensors.rc",
+	  "/vendor/etc/init/vendor.qsap.sensors.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/qesdk-manager.rc",
+	  "/vendor/etc/init/qesdk-manager.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/gatekeeper-recover.rc",
+	  "/vendor/etc/init/android.hardware.gatekeeper@1.0-service-qti.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/init.qcom.rc",
+	  "/vendor/etc/init/hw/init.qcom.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/dataqti.rc",
+	  "/vendor/etc/init/dataqti.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/fstab.qcom",
+	  "/vendor/etc/fstab.qcom", true },
+	{ VERMEER_FSTAB_MOUNT "/netmgr_config.xml",
+	  "/vendor/etc/data/netmgr_config.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/ueventd.rc",
+	  "/vendor/etc/ueventd.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/vendor_modprobe.sh",
+	  "/vendor/bin/vendor_modprobe.sh", false },
+	{ VERMEER_FSTAB_MOUNT "/system_dlkm_modprobe.sh",
+	  "/vendor/bin/system_dlkm_modprobe.sh", false },
+	{ VERMEER_FSTAB_MOUNT "/build.prop",
+	  "/vendor/build.prop", false },
+	{ VERMEER_FSTAB_MOUNT "/vendor_sepolicy.cil",
+	  "/vendor/etc/selinux/vendor_sepolicy.cil", false },
+	{ VERMEER_FSTAB_MOUNT "/libnativedisplay.so",
+	  "/system/lib64/libnativedisplay.so", false },
+	{ VERMEER_FSTAB_MOUNT "/hevc-init.rc",
+	  "/system/etc/init/hw/init.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/libEGL.so",
+	  "/system/lib64/libEGL.so", false },
+	{ VERMEER_FSTAB_MOUNT "/vendor_file_contexts",
+	  "/vendor/etc/selinux/vendor_file_contexts", false },
+	{ VERMEER_FSTAB_MOUNT "/vendor_service_contexts",
+	  "/vendor/etc/selinux/vendor_service_contexts", false },
+	{ VERMEER_FSTAB_MOUNT "/composer.rc",
+	  "/vendor/etc/init/vendor.qti.hardware.display.composer-service.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/vintf_allocator.xml",
+	  "/vendor/etc/vintf/manifest/vendor.qti.hardware.display.allocator-service.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/vintf_mapper.xml",
+	  "/vendor/etc/vintf/manifest/android.hardware.graphics.mapper-impl-qti-display.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/vintf_composer.xml",
+	  "/vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/vintf_non_qmaa.xml",
+	  "/vendor/etc/vintf/manifest/manifest_non_qmaa.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/vintf_non_qmaa.xml",
+	  "/vendor/etc/vintf/manifest/android.hardware.boot@1.2.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+	  "/vendor/etc/init/android.hardware.boot@1.2-service.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+	  "/vendor/etc/init/cnd.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/sscrpcd.rc",
+	  "/vendor/etc/init/vendor.sensors.sscrpcd.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/sscrpcd",
+	  "/vendor/bin/sscrpcd", false },
+	{ VERMEER_FSTAB_MOUNT "/hals.conf",
+	  "/vendor/etc/sensors/hals.conf", false },
+	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+	  "/vendor/etc/init/vendor.qti.adsprpc-guestos-service.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/audio-pd.rc",
+	  "/vendor/etc/init/vendor.qti.audio-adsprpc-service.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/audioadsprpcd",
+	  "/vendor/bin/audioadsprpcd", false },
+	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+	  "/vendor/etc/init/vendor.qti.cdsprpc-service.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+	  "/vendor/etc/init/vendor.xiaomi.hardware.mimd@2.0-service.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+	  "/vendor/etc/init/qwesd.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+	  "/vendor/etc/init/modemManager.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+	  "/vendor/etc/init/minetd.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+	  "/vendor/etc/init/init.time_daemon.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/video-codec.rc",
+	  "/vendor/etc/init/vendor.qti.media.c2@1.0-service.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/c2_manifest_video.xml",
+	  "/vendor/etc/vintf/manifest/c2_manifest_vendor.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/video_system_specs.json",
+	  "/vendor/etc/media_kalama/video_system_specs.json", false },
+	{ VERMEER_FSTAB_MOUNT "/media_codecs_sw.xml",
+	  "/vendor/etc/media_codecs.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/media_codecs_sw.xml",
+	  "/vendor/etc/media_codecs_kalama.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/media_codecs_sw.xml",
+	  "/vendor/etc/media_codecs_kalama_vendor.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/audio_effects.xml",
+	  "/vendor/etc/audio/sku_kalama/audio_effects.xml", false },
+	{ VERMEER_FSTAB_MOUNT "/allocator-service",
+	  "/vendor/bin/hw/vendor.qti.hardware.display.allocator-service", false },
+	{ VERMEER_FSTAB_MOUNT "/composer3-service",
+	  "/vendor/bin/hw/vendor.qti.hardware.display.composer-service", false },
+	{ VERMEER_FSTAB_MOUNT "/displayfeature-service",
+	  "/vendor/bin/hw/vendor.xiaomi.hardware.displayfeature@1.0-service", false },
+	{ VERMEER_FSTAB_MOUNT "/bt_qti.rc",
+	  "/vendor/etc/init/android.hardware.bluetooth@1.1-service-qti.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/bt_qti_aux-service",
+	  "/vendor/bin/hw/android.hardware.bluetooth@1.1-service-qti", false },
+	{ VERMEER_FSTAB_MOUNT,
+	  "/vendor/vm-system", false },
+};
+
+static int vermeer_is_userdata(struct device *dev, const void *name)
+{
+	struct block_device *bdev = dev_to_bdev(dev);
+
+	return bdev_is_partition(bdev) && bdev->bd_meta_info &&
+	       !strcmp(bdev->bd_meta_info->volname, name);
+}
+
+static void vermeer_enable_writable_userdata(void)
+{
+	struct device *dev;
+
+	dev = class_find_device(&block_class, NULL, "userdata", vermeer_is_userdata);
+	if (!dev) {
+		vermeer_ice_note("userdata_unlock(rc=%d); ", -ENODEV);
+		return;
+	}
+	bdev_clear_flag(dev_to_bdev(dev), BD_VERMEER_USERDATA);
+	put_device(dev);
+	pr_info("VERMEER FSTAB: userdata writable test enabled after fstab verification\n");
+	vermeer_ice_note("userdata_unlock(rc=0); ");
+}
+
+static int vermeer_bind_vendor_fstab(void)
+{
+	struct file *image;
+	struct path parent;
+	struct dentry *dentry;
+	loff_t pos = 0;
+	u8 magic[4];
+	size_t size = vermeer_fstab_end - vermeer_fstab_start;
+	size_t written = 0;
+	ssize_t len;
+	int ret, i, bind_ok = 0, prop_ok = 0;
+
+	/* Stage Route-B EROFS onto /dev/ram15 (RAMDISK_MAJOR, minor 15),
+	 * mark ram15 read-only, and mount EROFS via standard get_tree_bdev_flags().
+	 * Block-backed EROFS uses submit_bio() -> brd_submit_bio() with native
+	 * SECURITY_FS_USE_XATTR and zero backing-file SELinux permission issues. */
+	ret = do_mkdirat(AT_FDCWD, getname_kernel(VERMEER_FSTAB_WORK), 0700);
+	if (ret) {
+		vermeer_ice_note("route_b(mkdir_rc=%d); ", ret);
+		return ret;
+	}
+	dentry = start_creating_path(AT_FDCWD, VERMEER_FSTAB_DISK, &parent, 0);
+	if (IS_ERR(dentry)) {
+		ret = PTR_ERR(dentry);
+		vermeer_ice_note("route_b(path_rc=%d); ", ret);
+		return ret;
+	}
+	ret = vfs_mknod(mnt_idmap(parent.mnt), d_inode(parent.dentry),
+			dentry, S_IFBLK | 0600, MKDEV(RAMDISK_MAJOR, 15));
+	end_creating_path(&parent, dentry);
+	if (ret) {
+		vermeer_ice_note("route_b(mknod_rc=%d); ", ret);
+		return ret;
+	}
+	image = filp_open(VERMEER_FSTAB_DISK, O_RDWR, 0);
+	if (IS_ERR(image)) {
+		ret = PTR_ERR(image);
+		vermeer_ice_note("route_b(open_rc=%d); ", ret);
+		return ret;
+	}
+	while (written < size) {
+		size_t chunk = min_t(size_t, size - written, 1024 * 1024);
+
+		len = kernel_write(image, vermeer_fstab_start + written, chunk, &pos);
+		if (len <= 0) {
+			ret = len < 0 ? len : -EIO;
+			break;
+		}
+		written += len;
+	}
+	if (written == size) {
+		ret = vfs_fsync(image, 0);
+		if (!ret) {
+			pos = 1024;
+			len = kernel_read(image, magic, sizeof(magic), &pos);
+			ret = len == sizeof(magic) && !memcmp(magic, vermeer_fstab_start + 1024, sizeof(magic)) ? 0 : -EIO;
+		}
+	} else if (!ret) {
+		ret = -EIO;
+	}
+	if (!ret)
+		set_disk_ro(file_bdev(image)->bd_disk, true);
+	fput(image);
+	pr_emerg("VERMEER FSTAB: staged ram15 EROFS sz=%zu rc=%d\n", size, ret);
+	if (ret) {
+		vermeer_ice_note("route_b(ram_rc=%d,w=%zu); ", ret, written);
+		return ret;
+	}
+	ret = do_mkdirat(AT_FDCWD, getname_kernel(VERMEER_FSTAB_MOUNT), 0755);
+	if (ret)
+		return ret;
+	ret = vermeer_fstab_mount(VERMEER_FSTAB_DISK, VERMEER_FSTAB_MOUNT,
+				  "erofs", MS_RDONLY);
+	do_unlinkat(AT_FDCWD, getname_kernel(VERMEER_FSTAB_DISK));
+	if (ret) {
+		pr_emerg("VERMEER FSTAB: EROFS mount failed rc=%d\n", ret);
+		vermeer_ice_note("route_b(erofs_rc=%d); ", ret);
+		return ret;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(vermeer_route_b_binds); i++) {
+		int brc = vermeer_bind_verified(vermeer_route_b_binds[i].src,
+						vermeer_route_b_binds[i].dst);
+		if (!brc) {
+			bind_ok++;
+		} else if (vermeer_route_b_binds[i].required) {
+			vermeer_ice_note("route_b(req_fail=%d,rc=%d); ", i, brc);
+			return brc;
+		}
+	}
+
+	/* Bind Linux HCI User Channel Bluetooth HAL into /vendor/bin/hw (disabled boot@1.2 slot)
+	 * so it runs inside the vendor linker namespace with hal_bluetooth_btlinux_exec label. */
+	if (!vermeer_check_exact_label(VERMEER_FSTAB_MOUNT "/vermeer-btlinux-service",
+				       "u:object_r:hal_bluetooth_btlinux_exec:s0")) {
+		int bt_rc = vermeer_fstab_mount(VERMEER_FSTAB_MOUNT "/vermeer-btlinux-service",
+						"/vendor/bin/hw/android.hardware.boot@1.2-service",
+						NULL, MS_BIND);
+		pr_emerg("VERMEER FSTAB: bind btlinux rc=%d\n", bt_rc);
+	}
+
+
+	{
+		struct file *pf = filp_open("/vendor/build.prop", O_RDONLY, 0);
+		if (!IS_ERR(pf)) {
+			char *pbuf = kzalloc(2048, GFP_KERNEL);
+			if (pbuf) {
+				loff_t ppos = 0;
+				ssize_t r = kernel_read(pf, pbuf, 2047, &ppos);
+				if (r > 0 && strstr(pbuf, "ro.vndk.version=33"))
+					prop_ok = 1;
+				kfree(pbuf);
+			}
+			fput(pf);
+		}
+	}
+
+	pr_emerg("K70ROUTEB: binds=%d/%zu prop=%d\n",
+		 bind_ok, ARRAY_SIZE(vermeer_route_b_binds), prop_ok);
+	vermeer_ice_note("route_b(b=%d/%zu,p=%d); ",
+			 bind_ok, ARRAY_SIZE(vermeer_route_b_binds), prop_ok);
+	return 0;
+}
+
+static void vermeer_mount_route_b_hw_overlays(void)
+{
+	static bool done;
+	int ovl64_rc, ovl32_rc, chk_ok = 0, elf_ok = 0;
+
+	if (done)
+		return;
+	done = true;
+
+	/* Called in second-stage init (u:r:init:s0), which has mounton on vendor_file
+	 * (/vendor/lib64, /vendor/lib) and full read/getattr/open/map on vendor_file_type
+	 * (including same_process_hal_file & vendor_hal_file) for overlayfs creator_cred. */
+	ovl64_rc = vermeer_fstab_mount_data("overlay", "/vendor/lib64", "overlay", MS_RDONLY,
+					    "lowerdir=/vendor/vm-system/lib64:/vendor/lib64");
+	ovl32_rc = vermeer_fstab_mount_data("overlay", "/vendor/lib", "overlay", MS_RDONLY,
+					    "lowerdir=/vendor/vm-system/lib:/vendor/lib");
+
+	if (!vermeer_check_exact_label("/vendor/lib64/hw/vulkan.freedreno.so",
+				       "u:object_r:same_process_hal_file:s0"))
+		chk_ok++;
+	if (!vermeer_check_exact_label("/vendor/lib64/hw/mapper.vermeer.so",
+				       "u:object_r:same_process_hal_file:s0"))
+		chk_ok++;
+	if (!vermeer_check_exact_label("/vendor/lib/hw/vulkan.freedreno.so",
+				       "u:object_r:same_process_hal_file:s0"))
+		chk_ok++;
+	if (!vermeer_check_exact_label("/vendor/lib/hw/mapper.vermeer.so",
+				       "u:object_r:same_process_hal_file:s0"))
+		chk_ok++;
+	if (!vermeer_check_exact_label("/vendor/lib64/hw/gralloc.default.so", NULL))
+		chk_ok++;
+
+	{
+		struct file *ef = filp_open("/vendor/lib64/hw/vulkan.freedreno.so", O_RDONLY, 0);
+		if (!IS_ERR(ef)) {
+			u8 hdr[4] = {};
+			loff_t epos = 0;
+			if (kernel_read(ef, hdr, 4, &epos) == 4 &&
+			    hdr[0] == 0x7f && hdr[1] == 'E' && hdr[2] == 'L' && hdr[3] == 'F')
+				elf_ok = 1;
+			fput(ef);
+		}
+	}
+
+	{
+		int ovlfw_rc = vermeer_fstab_mount_data("overlay", "/vendor/firmware", "overlay", MS_RDONLY,
+							"lowerdir=/vendor/vm-system/fw:/vendor/firmware");
+		pr_emerg("K70ROUTEB: ovl64=%d ovl32=%d ovlfw=%d chk=%d/5 elf=%d\n",
+			 ovl64_rc, ovl32_rc, ovlfw_rc, chk_ok, elf_ok);
+		vermeer_ice_note("rb_ovl(o64=%d,o32=%d,fw=%d,c=%d/5,e=%d); ",
+				 ovl64_rc, ovl32_rc, ovlfw_rc, chk_ok, elf_ok);
+	}
+	WRITE_ONCE(vermeer_fw_ready, true);
+	driver_deferred_probe_trigger();
+	pr_emerg("K70CONN: vermeer_fw_ready=1 deferred probes triggered\n");
+	vermeer_logfs_flush_now();
+}
+
 SYSCALL_DEFINE5(mount, char __user *, dev_name, char __user *, dir_name,
 		char __user *, type, unsigned long, flags, void __user *, data)
 {
 	int ret;
 	char *kernel_type;
 	char *kernel_dev;
+	char target[96];
+	long copied;
+	bool userdata_mount;
 	void *options;
 
 	kernel_type = copy_mount_string(type);
@@ -4239,7 +4674,107 @@ SYSCALL_DEFINE5(mount, char __user *, dev_name, char __user *, dir_name,
 	if (IS_ERR(options))
 		goto out_data;
 
+
+	copied = strncpy_from_user(target, dir_name, sizeof(target) - 1);
+	target[sizeof(target) - 1] = '\0';
+	userdata_mount = copied == 5 && !strcmp(target, "/data") &&
+			 kernel_type && !strcmp(kernel_type, "f2fs");
+
 	ret = do_mount(kernel_dev, dir_name, kernel_type, flags, options);
+	if (userdata_mount) {
+		if (!ret) {
+			WRITE_ONCE(vermeer_vold_tgid, task_tgid_nr(current));
+			vermeer_ice_note("vold_watch(tgid=%d,comm=%s); ",
+					 task_tgid_nr(current), current->group_leader->comm);
+		}
+		vermeer_ice_note("userdata_mount(src=%s,ro=%d,rc=%d); ",
+				 kernel_dev ?: "-", !!(flags & MS_RDONLY), ret);
+		pr_emerg("VERMEER FSTAB: /data src=%s ro=%d rc=%d\n",
+			 kernel_dev ?: "-", !!(flags & MS_RDONLY), ret);
+		vermeer_logfs_flush_now();
+	}
+	if (task_pid_nr(current) == 1) {
+		{
+			static bool vendor_mounted, odm_mounted, gpu_probed;
+			if (!ret && copied == 7 && !strcmp(target, "/vendor") &&
+			    kernel_type && !strcmp(kernel_type, "erofs")) {
+				int bind_rc = vermeer_bind_vendor_fstab();
+
+				vendor_mounted = true;
+				pr_emerg("VERMEER FSTAB: override rc=%d\n", bind_rc);
+				if (!bind_rc)
+					vermeer_enable_writable_userdata();
+				vermeer_logfs_flush_now();
+				{
+					extern bool qcom_scm_has_wrapped_key_v0_support(void);
+					bool v0 = qcom_scm_has_wrapped_key_v0_support();
+					pr_emerg("K70DIAG: after vendor mount v0_avail=%d\n", v0);
+					vermeer_logfs_flush_now();
+				}
+			}
+			if (!ret && copied > 0 &&
+			    (!strcmp(target, "/odm") || !strcmp(target, "/system/odm")) &&
+			    kernel_type && !strcmp(kernel_type, "erofs"))
+				odm_mounted = true;
+			if (vendor_mounted && odm_mounted && !gpu_probed) {
+				static const char *const odm_dis[] = {
+					"/odm/etc/init/vendor.xiaomi.sensor.citsensorservice@2.0-service.rc",
+					"/system/odm/etc/init/vendor.xiaomi.sensor.citsensorservice@2.0-service.rc",
+				};
+				size_t di;
+				int d_ok = 0, cam_ok = 0;
+				for (di = 0; di < ARRAY_SIZE(odm_dis); di++) {
+					if (!vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+								   odm_dis[di]))
+						d_ok++;
+				}
+				vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/camxoverridesettings.txt",
+						      "/odm/etc/camera/camxoverridesettings.txt");
+				vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/media_profiles_kalama.xml",
+						      "/odm/etc/media_profiles_kalama.xml");
+				vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/camera.xiaomi.so",
+						      "/odm/lib64/hw/camera.xiaomi.so");
+				vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/com.qti.node.gpu.so",
+						      "/odm/lib64/camera/components/com.qti.node.gpu.so");
+				vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/com.mi.node.gpu3rd.so",
+						      "/odm/lib64/camera/components/com.mi.node.gpu3rd.so");
+				{
+					int rc;
+
+					rc = vermeer_bind_verified(
+						VERMEER_FSTAB_MOUNT "/lib64/libSNPE.so",
+						"/vendor/lib64/libSNPE.so");
+					pr_emerg("VERMEER FSTAB: bound SNPE exception runtime rc=%d\n", rc);
+				}
+				vermeer_ice_note("odm_dis(%d) cam(%d); ", d_ok, cam_ok);
+				gpu_probed = true;
+				vermeer_probe_adreno_hw();
+				vermeer_logfs_flush_now();
+			}
+		}
+		if (!ret && copied > 0 && !strcmp(target, "/vendor/etc/camera") &&
+		    kernel_type && !strcmp(kernel_type, "overlay")) {
+			vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/camxoverridesettings.txt",
+					      "/vendor/etc/camera/camxoverridesettings.txt");
+		}
+		if (copied > 0 && !strcmp(target, "/mnt/vendor/persist")) {
+			pr_emerg("VERMEER FSTAB: persist ro=%d rc=%d\n", !!(flags & MS_RDONLY), ret);
+			vermeer_mount_route_b_hw_overlays();
+		}
+		if (!ret && copied > 0 && !strcmp(target, "/vendor/firmware_mnt")) {
+			WRITE_ONCE(vermeer_firmware_mnt_ready, true);
+			driver_deferred_probe_trigger();
+			pr_emerg("VERMEER FSTAB: firmware_mnt ready, deferred probes triggered\n");
+			vermeer_logfs_flush_now();
+		}
+		if (copied > 0 && !strcmp(target, "/mnt/vendor/qmcs")) {
+			pr_emerg("VERMEER FSTAB: qmcs ro=%d rc=%d\n", !!(flags & MS_RDONLY), ret);
+			vermeer_logfs_flush_now();
+		}
+		pr_emerg("VERMEER INIT: mount %s -> %s type=%s flags=%#lx rc=%d\n",
+			 kernel_dev ?: "-", copied < 0 ? "?" : target,
+			 kernel_type ?: "-", flags, ret);
+	}
 
 	kfree(options);
 out_data:

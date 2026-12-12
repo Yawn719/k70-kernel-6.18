@@ -5127,6 +5127,13 @@ static int ath12k_mac_initiate_hw_scan(struct ieee80211_hw *hw,
 			arg->chan_list[i] = chan_list[i]->center_freq;
 	}
 
+	if ((req->flags & NL80211_SCAN_FLAG_RANDOM_ADDR) &&
+	    test_bit(WMI_TLV_SERVICE_SPOOF_MAC_SUPPORT, ar->wmi->wmi_ab->svc_map)) {
+		arg->scan_f_add_spoofed_mac_in_probe = 1;
+		ether_addr_copy(arg->mac_addr.addr, req->mac_addr);
+		ether_addr_copy(arg->mac_mask.addr, req->mac_addr_mask);
+	}
+
 	ret = ath12k_start_scan(ar, arg);
 	if (ret) {
 		if (ret == -EBUSY)
@@ -5604,7 +5611,25 @@ static int ath12k_mac_update_key_cache(struct ath12k_vif_cache *cache,
 	return 0;
 }
 
+static atomic_t k70wifi_budget = ATOMIC_INIT(4000);
+
+static int ath12k_mac_op_set_key_inner(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+				 struct ieee80211_vif *vif, struct ieee80211_sta *sta,
+				 struct ieee80211_key_conf *key);
+
 static int ath12k_mac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+				 struct ieee80211_vif *vif, struct ieee80211_sta *sta,
+				 struct ieee80211_key_conf *key)
+{
+	int r = ath12k_mac_op_set_key_inner(hw, cmd, vif, sta, key);
+
+	if (atomic_dec_if_positive(&k70wifi_budget) >= 0)
+		pr_emerg("K70WIFI: setkey cmd=%d idx=%d cipher=%#x flags=%#x sta=%d ret=%d\n",
+			 cmd, key->keyidx, key->cipher, key->flags, sta ? 1 : 0, r);
+	return r;
+}
+
+static int ath12k_mac_op_set_key_inner(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 				 struct ieee80211_vif *vif, struct ieee80211_sta *sta,
 				 struct ieee80211_key_conf *key)
 {
@@ -13931,6 +13956,8 @@ static int ath12k_mac_hw_register(struct ath12k_hw *ah)
 		ieee80211_hw_set(hw, SW_CRYPTO_CONTROL);
 		ieee80211_hw_set(hw, SUPPORT_FAST_XMIT);
 	}
+
+	wiphy->features |= NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR;
 
 	if (test_bit(WMI_TLV_SERVICE_NLO, ar->wmi->wmi_ab->svc_map)) {
 		wiphy->max_sched_scan_ssids = WMI_PNO_MAX_SUPP_NETWORKS;

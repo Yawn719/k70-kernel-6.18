@@ -35,6 +35,7 @@
 #include <linux/debugfs.h>
 #include <linux/sysfs.h>
 #include <linux/context_tracking.h>
+#include <linux/vermeer_diag.h>
 #include <linux/seq_buf.h>
 #include <linux/sys_info.h>
 #include <trace/events/error_report.h>
@@ -441,6 +442,23 @@ void vpanic(const char *fmt, va_list args)
 		 * panic_mutex in panic().
 		 */
 		panic_on_warn = 0;
+	}
+
+	{
+		va_list args_copy;
+		static atomic_t vermeer_panic_flushed = ATOMIC_INIT(0);
+
+		if (panic_timeout > 6)
+			panic_timeout = 6;
+		if (!in_interrupt() && !irqs_disabled() && !in_atomic() &&
+		    !atomic_xchg(&vermeer_panic_flushed, 1)) {
+			va_copy(args_copy, args);
+			vsnprintf(buf, sizeof(buf), fmt, args_copy);
+			va_end(args_copy);
+			pr_emerg("VERMEER PANIC PRE-FLUSH: %s\n", buf);
+			dump_stack();
+			vermeer_logfs_flush_now();
+		}
 	}
 
 	/*

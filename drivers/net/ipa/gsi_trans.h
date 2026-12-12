@@ -204,6 +204,7 @@ void gsi_trans_commit(struct gsi_trans *trans, bool ring_db);
  * @trans:	Transaction to commit
  */
 void gsi_trans_commit_wait(struct gsi_trans *trans);
+int gsi_trans_commit_wait_timeout(struct gsi_trans *trans);
 
 /**
  * gsi_trans_read_byte() - Issue a single byte read TRE on a channel

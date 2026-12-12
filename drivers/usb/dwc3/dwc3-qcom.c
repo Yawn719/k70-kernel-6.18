@@ -17,8 +17,11 @@
 #include <linux/usb/of.h>
 #include <linux/reset.h>
 #include <linux/iopoll.h>
+#include <linux/power_supply.h>
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
+#include <linux/vermeer_diag.h>
+
 #include "core.h"
 #include "glue.h"
 
@@ -79,6 +82,7 @@ struct dwc3_qcom {
 	u8			num_ports;
 
 	enum usb_dr_mode	mode;
+	bool			ignore_pipe_clk;
 	bool			is_suspended;
 	bool			pm_suspended;
 	struct icc_path		*icc_path_ddr;
@@ -369,6 +373,8 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 	return 0;
 }
 
+static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom);
+
 static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 {
 	int ret;
@@ -383,6 +389,11 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 	ret = clk_bulk_prepare_enable(qcom->num_clocks, qcom->clks);
 	if (ret < 0)
 		return ret;
+
+	if (qcom->ignore_pipe_clk)
+		dwc3_qcom_select_utmi_clk(qcom);
+	if (qcom->mode == USB_DR_MODE_PERIPHERAL)
+		dwc3_qcom_vbus_override_enable(qcom, true);
 
 	ret = dwc3_qcom_interconnect_enable(qcom);
 	if (ret)
@@ -598,6 +609,8 @@ static void dwc3_qcom_run_stop_notifier(struct dwc3 *dwc, bool is_on)
 	if (!is_on)
 		return;
 
+	if (qcom->ignore_pipe_clk)
+		dwc3_qcom_select_utmi_clk(qcom);
 	dwc3_qcom_vbus_override_enable(qcom, true);
 	pm_runtime_mark_last_busy(qcom->dev);
 }
@@ -680,6 +693,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	 */
 	ignore_pipe_clk = device_property_read_bool(dev,
 				"qcom,select-utmi-as-pipe-clk");
+	qcom->ignore_pipe_clk = ignore_pipe_clk;
 	if (ignore_pipe_clk)
 		dwc3_qcom_select_utmi_clk(qcom);
 
@@ -711,6 +725,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	}
 
 	ret = dwc3_qcom_interconnect_init(qcom);
+	vermeer_ice_note("usb_qcom_interconnect(rc=%d); ", ret);
 	if (ret)
 		goto remove_core;
 
@@ -791,9 +806,51 @@ static void dwc3_qcom_complete(struct device *dev)
 	dwc3_pm_complete(dwc);
 }
 
+static bool dwc3_qcom_vermeer_usb_session(struct dwc3 *dwc)
+{
+	union power_supply_propval online;
+	struct power_supply *usb;
+	unsigned long flags;
+	bool configured;
+	int ret;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return false;
+
+	spin_lock_irqsave(&dwc->lock, flags);
+	configured = dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE &&
+		     dwc->connected && dwc->gadget &&
+		     dwc->gadget->state == USB_STATE_CONFIGURED;
+	spin_unlock_irqrestore(&dwc->lock, flags);
+	if (!configured)
+		return false;
+
+	/*
+	 * The board forces VBUS-valid, so the PHY can retain stale link
+	 * state after unplug. Confirm that the PMIC still detects input.
+	 */
+	usb = power_supply_get_by_name("usb");
+	if (!usb)
+		return false;
+	ret = power_supply_get_property(usb, POWER_SUPPLY_PROP_ONLINE, &online);
+	power_supply_put(usb);
+
+	return !ret && online.intval;
+}
+
 static int dwc3_qcom_prepare(struct device *dev)
 {
 	struct dwc3 *dwc = dev_get_drvdata(dev);
+
+	/*
+	 * System suspend tears down and re-enumerates this gadget.
+	 * Defer it before invoking any device suspend callbacks while a
+	 * configured USB data session is physically connected.
+	 */
+	if (dwc3_qcom_vermeer_usb_session(dwc)) {
+		dev_dbg(dev, "keeping configured Vermeer USB session active\n");
+		return -EBUSY;
+	}
 
 	return dwc3_pm_prepare(dwc);
 }
@@ -807,7 +864,8 @@ static int dwc3_qcom_runtime_suspend(struct device *dev)
 	ret = dwc3_runtime_suspend(&qcom->dwc);
 	if (ret)
 		return ret;
-
+	pr_info("K70USB: qcom_rpm_susp connected=%d softconnect=%d\n",
+		qcom->dwc.connected, qcom->dwc.softconnect);
 	return dwc3_qcom_suspend(qcom, true);
 }
 

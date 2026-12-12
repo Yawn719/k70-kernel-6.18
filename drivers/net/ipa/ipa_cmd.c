@@ -614,9 +614,9 @@ u32 ipa_cmd_pipeline_clear_count(void)
 	return 4;
 }
 
-void ipa_cmd_pipeline_clear_wait(struct ipa *ipa)
+int ipa_cmd_pipeline_clear_wait(struct ipa *ipa)
 {
-	wait_for_completion(&ipa->completion);
+	return wait_for_completion_timeout(&ipa->completion, HZ) ? 0 : -ETIMEDOUT;
 }
 
 /* Allocate a transaction for the command TX endpoint */

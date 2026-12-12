@@ -163,9 +163,14 @@ static int csiphy_set_clock_rates(struct csiphy_device *csiphy)
 					break;
 
 			if (j == clock->nfreqs) {
-				dev_err(dev,
-					"Pixel clock is too high for CSIPHY\n");
-				return -EINVAL;
+				if (csiphy->camss->res->version == CAMSS_8550 ||
+				    csiphy->cfg.csi2->bus_type == V4L2_MBUS_CSI2_CPHY) {
+					j = clock->nfreqs - 1;
+				} else {
+					dev_err(dev,
+						"Pixel clock is too high for CSIPHY\n");
+					return -EINVAL;
+				}
 			}
 
 			/* if sensor pixel clock is not available */
@@ -209,18 +214,22 @@ static int csiphy_set_power(struct v4l2_subdev *sd, int on)
 		int ret;
 
 		ret = pm_runtime_resume_and_get(dev);
-		if (ret < 0)
+		if (ret < 0) {
+			pr_emerg("K70CAM: csiphy%u pm_get FAIL=%d\n", csiphy->id, ret);
 			return ret;
+		}
 
 		ret = regulator_bulk_enable(csiphy->num_supplies,
 					    csiphy->supplies);
 		if (ret < 0) {
+			pr_emerg("K70CAM: csiphy%u reg_en FAIL=%d\n", csiphy->id, ret);
 			pm_runtime_put_sync(dev);
 			return ret;
 		}
 
 		ret = csiphy_set_clock_rates(csiphy);
 		if (ret < 0) {
+			pr_emerg("K70CAM: csiphy%u clk_rate FAIL=%d\n", csiphy->id, ret);
 			regulator_bulk_disable(csiphy->num_supplies,
 					       csiphy->supplies);
 			pm_runtime_put_sync(dev);
@@ -229,6 +238,7 @@ static int csiphy_set_power(struct v4l2_subdev *sd, int on)
 
 		ret = camss_enable_clocks(csiphy->nclocks, csiphy->clock, dev);
 		if (ret < 0) {
+			pr_emerg("K70CAM: csiphy%u clk_en FAIL=%d\n", csiphy->id, ret);
 			regulator_bulk_disable(csiphy->num_supplies,
 					       csiphy->supplies);
 			pm_runtime_put_sync(dev);

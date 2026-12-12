@@ -101,10 +101,13 @@ static irqreturn_t q6v5_wdog_interrupt(int irq, void *data)
 	}
 
 	msg = qcom_smem_get(QCOM_SMEM_HOST_ANY, q6v5->crash_reason, &len);
-	if (!IS_ERR(msg) && len > 0 && msg[0])
+	if (!IS_ERR(msg) && len > 0 && msg[0]) {
+		pr_emerg("K70MODEM: %s WDOG: %.*s\n", dev_name(q6v5->dev), (int)min_t(size_t, len, 200), msg);
 		dev_err(q6v5->dev, "watchdog received: %s\n", msg);
-	else
+	} else {
+		pr_emerg("K70MODEM: %s WDOG: (no msg)\n", dev_name(q6v5->dev));
 		dev_err(q6v5->dev, "watchdog without message\n");
+	}
 
 	q6v5->running = false;
 	rproc_report_crash(q6v5->rproc, RPROC_WATCHDOG);
@@ -122,10 +125,13 @@ static irqreturn_t q6v5_fatal_interrupt(int irq, void *data)
 		return IRQ_HANDLED;
 
 	msg = qcom_smem_get(QCOM_SMEM_HOST_ANY, q6v5->crash_reason, &len);
-	if (!IS_ERR(msg) && len > 0 && msg[0])
+	if (!IS_ERR(msg) && len > 0 && msg[0]) {
+		pr_emerg("K70MODEM: %s FATAL: %.*s\n", dev_name(q6v5->dev), (int)min_t(size_t, len, 200), msg);
 		dev_err(q6v5->dev, "fatal error received: %s\n", msg);
-	else
+	} else {
+		pr_emerg("K70MODEM: %s FATAL: (no msg)\n", dev_name(q6v5->dev));
 		dev_err(q6v5->dev, "fatal error without message\n");
+	}
 
 	q6v5->running = false;
 	rproc_report_crash(q6v5->rproc, RPROC_FATAL_ERROR);

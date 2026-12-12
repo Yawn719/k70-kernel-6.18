@@ -1084,7 +1084,6 @@ static int do_vrf_add_slave(struct net_device *dev, struct net_device *port_dev,
 
 err:
 	port_dev->priv_flags &= ~IFF_L3MDEV_SLAVE;
-	synchronize_net();
 	return ret;
 }
 
@@ -1104,16 +1103,10 @@ static int vrf_add_slave(struct net_device *dev, struct net_device *port_dev,
 }
 
 /* inverse of do_vrf_add_slave */
-static int do_vrf_del_slave(struct net_device *dev, struct net_device *port_dev,
-			    bool needs_sync)
+static int do_vrf_del_slave(struct net_device *dev, struct net_device *port_dev)
 {
 	netdev_upper_dev_unlink(port_dev, dev);
 	port_dev->priv_flags &= ~IFF_L3MDEV_SLAVE;
-	/* Make sure that concurrent RCU readers that identified the device
-	 * as a VRF port see a VRF master or no master at all.
-	 */
-	if (needs_sync)
-		synchronize_net();
 
 	cycle_netdev(port_dev, NULL);
 
@@ -1122,7 +1115,7 @@ static int do_vrf_del_slave(struct net_device *dev, struct net_device *port_dev,
 
 static int vrf_del_slave(struct net_device *dev, struct net_device *port_dev)
 {
-	return do_vrf_del_slave(dev, port_dev, true);
+	return do_vrf_del_slave(dev, port_dev);
 }
 
 static void vrf_dev_uninit(struct net_device *dev)
@@ -1676,7 +1669,7 @@ static void vrf_dellink(struct net_device *dev, struct list_head *head)
 	struct list_head *iter;
 
 	netdev_for_each_lower_dev(dev, port_dev, iter)
-		do_vrf_del_slave(dev, port_dev, false);
+		vrf_del_slave(dev, port_dev);
 
 	vrf_map_unregister_dev(dev);
 
@@ -1808,7 +1801,7 @@ static int vrf_device_event(struct notifier_block *unused,
 			goto out;
 
 		vrf_dev = netdev_master_upper_dev_get(dev);
-		do_vrf_del_slave(vrf_dev, dev, false);
+		vrf_del_slave(vrf_dev, dev);
 	}
 out:
 	return NOTIFY_DONE;

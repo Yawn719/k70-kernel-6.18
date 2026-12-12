@@ -3,6 +3,7 @@
 #include <linux/compiler.h>
 #include <linux/context_tracking.h>
 #include <linux/errno.h>
+#include <linux/vermeer_diag.h>
 #include <linux/nospec.h>
 #include <linux/ptrace.h>
 #include <linux/randomize_kstack.h>
@@ -51,6 +52,26 @@ static void invoke_syscall(struct pt_regs *regs, unsigned int scno,
 		ret = do_ni_syscall(regs, scno);
 	}
 
+	if (ret < 0 && unlikely(task_tgid_nr(current) == READ_ONCE(vermeer_vold_tgid))) {
+		switch (scno) {
+		case __NR_openat:
+		case __NR_openat2:
+		case __NR_ioctl:
+		case __NR_connect:
+		case __NR_sendto:
+		case __NR_sendmsg:
+		case __NR_faccessat:
+		case __NR_fchmodat:
+		case __NR_unlinkat:
+		case __NR_renameat2:
+		case __NR_mkdirat:
+		case __NR_statx:
+		case __NR_newfstatat:
+			if (ret >= -MAX_ERRNO && ret != -EAGAIN && ret != -EINTR)
+				vermeer_ice_note("vold_sys(n=%u,r=%ld); ", scno, ret);
+			break;
+		}
+	}
 	syscall_set_return_value(current, regs, 0, ret);
 
 	/*

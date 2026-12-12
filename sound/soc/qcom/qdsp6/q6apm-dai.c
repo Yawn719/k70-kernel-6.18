@@ -238,10 +238,26 @@ static int q6apm_dai_prepare(struct snd_soc_component *component,
 	if (prtd->state) {
 		/* clear the previous setup if any  */
 		q6apm_graph_stop(prtd->graph);
-		q6apm_unmap_memory_regions(prtd->graph, substream->stream);
+		if (!q6apm_graph_is_hostless(prtd->graph))
+			q6apm_unmap_memory_regions(prtd->graph, substream->stream);
 	}
 
 	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
+
+	if (q6apm_graph_is_hostless(prtd->graph)) {
+		ret = q6apm_graph_hostless_config(prtd->graph);
+		if (!ret)
+			ret = q6apm_graph_prepare(prtd->graph);
+		if (!ret)
+			ret = q6apm_graph_start(prtd->graph);
+		if (ret) {
+			dev_err(dev, "Failed to start hostless graph %d\n", ret);
+			return ret;
+		}
+		prtd->state = Q6APM_STREAM_RUNNING;
+		return 0;
+	}
+
 	/* rate and channels are sent to audio driver */
 	ret = q6apm_graph_media_format_shmem(prtd->graph, &cfg);
 	if (ret < 0) {
@@ -424,7 +440,8 @@ static int q6apm_dai_close(struct snd_soc_component *component,
 
 	if (prtd->state) { /* only stop graph that is started */
 		q6apm_graph_stop(prtd->graph);
-		q6apm_unmap_memory_regions(prtd->graph, substream->stream);
+		if (!q6apm_graph_is_hostless(prtd->graph))
+			q6apm_unmap_memory_regions(prtd->graph, substream->stream);
 	}
 
 	q6apm_graph_close(prtd->graph);

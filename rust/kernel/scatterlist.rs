@@ -147,9 +147,8 @@ impl SGTable {
         unsafe { &*ptr.cast() }
     }
 
-    /// Obtain the raw `struct sg_table *`.
     #[inline]
-    pub fn as_raw(&self) -> *mut bindings::sg_table {
+    fn as_raw(&self) -> *mut bindings::sg_table {
         self.inner.0.get()
     }
 

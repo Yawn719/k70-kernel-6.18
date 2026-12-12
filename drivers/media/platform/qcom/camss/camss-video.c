@@ -15,8 +15,12 @@
 #include <media/v4l2-mc.h>
 #include <media/videobuf2-dma-sg.h>
 
+#include <linux/moduleparam.h>
 #include "camss-video.h"
 #include "camss.h"
+
+static char camss_video_last_err[256] = "none";
+module_param_string(video_last_err, camss_video_last_err, sizeof(camss_video_last_err), 0444);
 
 #define CAMSS_FRAME_MIN_WIDTH		1
 #define CAMSS_FRAME_MAX_WIDTH		8191
@@ -233,6 +237,9 @@ static int video_prepare_streaming(struct vb2_queue *q)
 
 	ret = v4l2_pipeline_pm_get(&vdev->entity);
 	if (ret < 0) {
+		snprintf(camss_video_last_err, sizeof(camss_video_last_err),
+			 "pm_get failed: %d", ret);
+		pr_emerg("K70CAM: video(%s) pm_get FAIL=%d\n", vdev->name, ret);
 		dev_err(video->camss->dev, "Failed to power up pipeline: %d\n",
 			ret);
 	}
@@ -251,13 +258,20 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	ret = video_device_pipeline_alloc_start(vdev);
 	if (ret < 0) {
+		snprintf(camss_video_last_err, sizeof(camss_video_last_err),
+			 "pipeline_start failed: %d", ret);
+		pr_emerg("K70CAM: video(%s) pipeline_start FAIL=%d\n", vdev->name, ret);
 		dev_err(video->camss->dev, "Failed to start media pipeline: %d\n", ret);
 		goto flush_buffers;
 	}
 
 	ret = video_check_format(video);
-	if (ret < 0)
+	if (ret < 0) {
+		snprintf(camss_video_last_err, sizeof(camss_video_last_err),
+			 "check_format failed: %d", ret);
+		pr_emerg("K70CAM: video(%s) check_format FAIL=%d\n", vdev->name, ret);
 		goto error;
+	}
 
 	entity = &vdev->entity;
 	while (1) {
@@ -273,10 +287,17 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 		subdev = media_entity_to_v4l2_subdev(entity);
 
 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
-		if (ret < 0 && ret != -ENOIOCTLCMD)
+		if (ret < 0 && ret != -ENOIOCTLCMD) {
+			snprintf(camss_video_last_err, sizeof(camss_video_last_err),
+				 "s_stream(%s) failed: %d", subdev->name, ret);
+			pr_emerg("K70CAM: video(%s) s_stream(%s) FAIL=%d\n",
+				 vdev->name, subdev->name, ret);
 			goto error;
+		}
 	}
 
+	snprintf(camss_video_last_err, sizeof(camss_video_last_err), "stream_ok");
+	pr_emerg("K70CAM: video(%s) start_streaming OK\n", vdev->name);
 	return 0;
 
 error:

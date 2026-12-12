@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config QCOM_SMCINVOKE
+	tristate "Qualcomm SMC Invoke driver"
+	depends on QCOM_SCM
+	help
+	  Qualcomm SMC Invoke driver, providing /dev/smcinvoke for the
+	  vendor qseecom service.  This port uses the mainline QTEE SCM
+	  entry points and coherent DMA instead of qtee_shmbridge.

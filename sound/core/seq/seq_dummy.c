@@ -9,7 +9,6 @@
 #include <linux/module.h>
 #include <sound/core.h>
 #include "seq_clientmgr.h"
-#include "seq_memory.h"
 #include <sound/initval.h>
 #include <sound/asoundef.h>
 
@@ -82,21 +81,19 @@ dummy_input(struct snd_seq_event *ev, int direct, void *private_data,
 	    int atomic, int hop)
 {
 	struct snd_seq_dummy_port *p;
-	union __snd_seq_event tmpev;
-	size_t size;
+	struct snd_seq_event tmpev;
 
 	p = private_data;
 	if (ev->source.client == SNDRV_SEQ_CLIENT_SYSTEM ||
 	    ev->type == SNDRV_SEQ_EVENT_KERNEL_ERROR)
 		return 0; /* ignore system messages */
-	size = snd_seq_event_packet_size(ev);
-	memcpy(&tmpev, ev, size);
+	tmpev = *ev;
 	if (p->duplex)
-		tmpev.legacy.source.port = p->connect;
+		tmpev.source.port = p->connect;
 	else
-		tmpev.legacy.source.port = p->port;
-	tmpev.legacy.dest.client = SNDRV_SEQ_ADDRESS_SUBSCRIBERS;
-	return snd_seq_kernel_client_dispatch(p->client, &tmpev.legacy, atomic, hop);
+		tmpev.source.port = p->port;
+	tmpev.dest.client = SNDRV_SEQ_ADDRESS_SUBSCRIBERS;
+	return snd_seq_kernel_client_dispatch(p->client, &tmpev, atomic, hop);
 }
 
 /*

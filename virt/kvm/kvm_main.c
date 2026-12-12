@@ -3029,7 +3029,7 @@ retry:
 			goto retry;
 		if (r < 0) {
 			pfn = KVM_PFN_ERR_FAULT;
-		} else if (!is_error_pfn(pfn) && kfp->backing_file && vma->vm_file) {
+		} else if (kfp->backing_file && vma->vm_file) {
 			get_file(vma->vm_file);
 			*kfp->backing_file = vma->vm_file;
 		}
@@ -3081,8 +3081,6 @@ kvm_pfn_t ___kvm_faultin_pfn(const struct kvm_memory_slot *slot, gfn_t gfn,
 
 	*writable = false;
 	*refcounted_page = NULL;
-	if (backing_file)
-		*backing_file = NULL;
 
 	return kvm_follow_pfn(&kfp);
 }
@@ -3547,8 +3545,7 @@ void mark_page_dirty_in_slot(struct kvm *kvm,
 	if (WARN_ON_ONCE(vcpu && vcpu->kvm != kvm))
 		return;
 
-	WARN_ON_ONCE(!vcpu && refcount_read(&kvm->users_count) &&
-		     !kvm_arch_allow_write_without_running_vcpu(kvm));
+	WARN_ON_ONCE(!vcpu && !kvm_arch_allow_write_without_running_vcpu(kvm));
 #endif
 
 	if (memslot && kvm_slot_dirty_track_enabled(memslot)) {

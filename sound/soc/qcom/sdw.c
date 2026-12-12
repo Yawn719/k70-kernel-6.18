@@ -141,8 +141,10 @@ int qcom_snd_sdw_prepare(struct snd_pcm_substream *substream,
 		return 0;
 
 	ret = sdw_prepare_stream(sruntime);
-	if (ret)
+	if (ret) {
+		pr_emerg("K70AUD: sdw_prepare_stream id=%d failed rc=%d\n", cpu_dai->id, ret);
 		return ret;
+	}
 
 	/**
 	 * NOTE: there is a strict hw requirement about the ordering of port
@@ -154,9 +156,12 @@ int qcom_snd_sdw_prepare(struct snd_pcm_substream *substream,
 
 	ret = sdw_enable_stream(sruntime);
 	if (ret) {
+		pr_emerg("K70AUD: sdw_enable_stream id=%d failed rc=%d\n", cpu_dai->id, ret);
 		sdw_deprepare_stream(sruntime);
 		return ret;
 	}
+	if (cpu_dai->id == TX_CODEC_DMA_TX_3)
+		pr_emerg("K70AUD: sdw_enable_stream id=%d OK\n", cpu_dai->id);
 	*stream_prepared  = true;
 
 	return ret;

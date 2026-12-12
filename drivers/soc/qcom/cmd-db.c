@@ -185,6 +185,31 @@ static int cmd_db_get_header(const char *id, const struct entry_header **eh,
  * This is used to retrieve resource address based on resource
  * id.
  */
+void k70_cmd_db_addr_to_name(u32 addr, char out[9]);
+void k70_cmd_db_addr_to_name(u32 addr, char out[9])
+{
+	const struct rsc_hdr *rsc_hdr;
+	const struct entry_header *ent;
+	int i, j;
+
+	scnprintf(out, 9, "%05x", addr);
+	if (cmd_db_ready())
+		return;
+	for (i = 0; i < MAX_SLV_ID; i++) {
+		rsc_hdr = &cmd_db_header->header[i];
+		if (!rsc_hdr->slv_id)
+			break;
+		ent = rsc_to_entry_header(rsc_hdr);
+		for (j = 0; j < le16_to_cpu(rsc_hdr->cnt); j++, ent++) {
+			if (le32_to_cpu(ent->addr) == addr) {
+				memcpy(out, ent->id, 8);
+				out[8] = '\0';
+				return;
+			}
+		}
+	}
+}
+
 u32 cmd_db_read_addr(const char *id)
 {
 	int ret;

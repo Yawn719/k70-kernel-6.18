@@ -2,6 +2,7 @@
 // Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
 
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/init.h>
 #include <linux/clk.h>
 #include <linux/io.h>
@@ -263,12 +264,17 @@ struct tx_macro_data {
 	size_t extra_routes_num;
 };
 
+#define TX_MACRO_VOICE_DECIMATORS 2
+
 struct tx_macro {
 	struct device *dev;
 	const struct tx_macro_data *data;
 	struct snd_soc_component *component;
 	struct hpf_work tx_hpf_work[NUM_DECIMATORS];
 	struct tx_mute_work tx_mute_dwork[NUM_DECIMATORS];
+	struct mutex mute_lock;
+	bool path_mute[NUM_DECIMATORS];
+	bool voice_mute;
 	unsigned long active_ch_mask[TX_MACRO_MAX_DAIS];
 	unsigned long active_ch_cnt[TX_MACRO_MAX_DAIS];
 	int active_decimator[TX_MACRO_MAX_DAIS];
@@ -713,22 +719,30 @@ static void tx_macro_tx_hpf_corner_freq_callback(struct work_struct *work)
 	}
 }
 
+static int tx_macro_update_pga_mute_locked(struct tx_macro *tx, unsigned int decimator,
+					  bool voice_mute)
+{
+	bool mute = tx->path_mute[decimator] ||
+		    (decimator < TX_MACRO_VOICE_DECIMATORS && voice_mute);
+
+	return snd_soc_component_update_bits(tx->component, CDC_TXn_TX_PATH_CTL(decimator),
+					     CDC_TXn_PGA_MUTE_MASK,
+					     mute ? CDC_TXn_PGA_MUTE_MASK : 0);
+}
+
+static void tx_macro_set_path_mute(struct tx_macro *tx, unsigned int decimator, bool mute)
+{
+	mutex_lock(&tx->mute_lock);
+	tx->path_mute[decimator] = mute;
+	tx_macro_update_pga_mute_locked(tx, decimator, tx->voice_mute);
+	mutex_unlock(&tx->mute_lock);
+}
+
 static void tx_macro_mute_update_callback(struct work_struct *work)
 {
-	struct tx_mute_work *tx_mute_dwork;
-	struct snd_soc_component *component;
-	struct tx_macro *tx;
-	struct delayed_work *delayed_work;
-	u8 decimator;
+	struct tx_mute_work *mute = container_of(to_delayed_work(work), struct tx_mute_work, dwork);
 
-	delayed_work = to_delayed_work(work);
-	tx_mute_dwork = container_of(delayed_work, struct tx_mute_work, dwork);
-	tx = tx_mute_dwork->tx;
-	component = tx->component;
-	decimator = tx_mute_dwork->decimator;
-
-	snd_soc_component_write_field(component, CDC_TXn_TX_PATH_CTL(decimator),
-				      CDC_TXn_PGA_MUTE_MASK, 0x0);
+	tx_macro_set_path_mute(mute->tx, mute->decimator, false);
 }
 
 static int tx_macro_mclk_event(struct snd_soc_dapm_widget *w,
@@ -887,19 +901,23 @@ static int tx_macro_tx_mixer_put(struct snd_kcontrol *kcontrol,
 	struct tx_macro *tx = snd_soc_component_get_drvdata(component);
 
 	if (enable) {
-		if (tx->active_decimator[dai_id] == dec_id)
+		if (test_bit(dec_id, &tx->active_ch_mask[dai_id]))
 			return 0;
 
 		set_bit(dec_id, &tx->active_ch_mask[dai_id]);
 		tx->active_ch_cnt[dai_id]++;
 		tx->active_decimator[dai_id] = dec_id;
 	} else {
-		if (tx->active_decimator[dai_id] == -1)
+		if (!test_bit(dec_id, &tx->active_ch_mask[dai_id]))
 			return 0;
 
-		tx->active_ch_cnt[dai_id]--;
+		if (tx->active_ch_cnt[dai_id] > 0)
+			tx->active_ch_cnt[dai_id]--;
 		clear_bit(dec_id, &tx->active_ch_mask[dai_id]);
-		tx->active_decimator[dai_id] = -1;
+		if (!tx->active_ch_mask[dai_id])
+			tx->active_decimator[dai_id] = -1;
+		else
+			tx->active_decimator[dai_id] = __ffs(tx->active_ch_mask[dai_id]);
 	}
 	snd_soc_dapm_mixer_update_power(widget->dapm, kcontrol, enable, update);
 
@@ -945,8 +963,7 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
 					      CDC_TXn_ADC_MODE_MASK,
 					      tx->dec_mode[decimator]);
 		/* Enable TX PGA Mute */
-		snd_soc_component_write_field(component, tx_vol_ctl_reg,
-					      CDC_TXn_PGA_MUTE_MASK, 0x1);
+		tx_macro_set_path_mute(tx, decimator, true);
 		break;
 	case SND_SOC_DAPM_POST_PMU:
 		snd_soc_component_write_field(component, tx_vol_ctl_reg,
@@ -1002,6 +1019,15 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
 		snd_soc_component_write(component, tx_gain_ctl_reg,
 			      snd_soc_component_read(component,
 					tx_gain_ctl_reg));
+		pr_emerg("K70AUD: tx_dec%u cfg0=0x%x cfg1=0x%x ctl=0x%x pcfg0=0x%x vol=0x%x amic0=0x%x amic1=0x%x\n",
+			 decimator,
+			 snd_soc_component_read(component, CDC_TX_INP_MUX_ADC_MUXn_CFG0(decimator)),
+			 snd_soc_component_read(component, CDC_TX_INP_MUX_ADC_MUXn_CFG1(decimator)),
+			 snd_soc_component_read(component, tx_vol_ctl_reg),
+			 snd_soc_component_read(component, dec_cfg_reg),
+			 snd_soc_component_read(component, tx_gain_ctl_reg),
+			 snd_soc_component_read(component, CDC_TX_TOP_CSR_SWR_AMIC0_CTL),
+			 snd_soc_component_read(component, CDC_TX_TOP_CSR_SWR_AMIC1_CTL));
 		if (tx->bcs_enable) {
 			snd_soc_component_update_bits(component, dec_cfg_reg,
 					0x01, 0x01);
@@ -1011,8 +1037,7 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
 	case SND_SOC_DAPM_PRE_PMD:
 		hpf_cut_off_freq =
 			tx->tx_hpf_work[decimator].hpf_cut_off_freq;
-		snd_soc_component_write_field(component, tx_vol_ctl_reg,
-					      CDC_TXn_PGA_MUTE_MASK, 0x1);
+		tx_macro_set_path_mute(tx, decimator, true);
 		if (cancel_delayed_work_sync(
 		    &tx->tx_hpf_work[decimator].dwork)) {
 			if (hpf_cut_off_freq != CF_MIN_3DB_150HZ) {
@@ -1051,8 +1076,7 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
 					      CDC_TXn_CLK_EN_MASK, 0x0);
 		snd_soc_component_write_field(component, dec_cfg_reg,
 					      CDC_TXn_ADC_MODE_MASK, 0x0);
-		snd_soc_component_write_field(component, tx_vol_ctl_reg,
-					      CDC_TXn_PGA_MUTE_MASK, 0x0);
+		tx_macro_set_path_mute(tx, decimator, false);
 		if (tx->bcs_enable) {
 			snd_soc_component_write_field(component, dec_cfg_reg,
 						      CDC_TXn_PH_EN_MASK, 0x0);
@@ -1190,22 +1214,13 @@ static int tx_macro_digital_mute(struct snd_soc_dai *dai, int mute, int stream)
 {
 	struct snd_soc_component *component = dai->component;
 	struct tx_macro *tx = snd_soc_component_get_drvdata(component);
-	u8 decimator;
+	unsigned long decimator;
 
-	/* active decimator not set yet */
-	if (tx->active_decimator[dai->id] == -1)
+	if (!tx->active_ch_mask[dai->id])
 		return 0;
 
-	decimator = tx->active_decimator[dai->id];
-
-	if (mute)
-		snd_soc_component_write_field(component,
-					      CDC_TXn_TX_PATH_CTL(decimator),
-					      CDC_TXn_PGA_MUTE_MASK, 0x1);
-	else
-		snd_soc_component_update_bits(component,
-					      CDC_TXn_TX_PATH_CTL(decimator),
-					      CDC_TXn_PGA_MUTE_MASK, 0x0);
+	for_each_set_bit(decimator, &tx->active_ch_mask[dai->id], TX_MACRO_DEC_MAX)
+		tx_macro_set_path_mute(tx, decimator, mute);
 
 	return 0;
 }
@@ -2025,7 +2040,48 @@ static const struct snd_soc_dapm_route tx_audio_map_v9_2[] = {
 	{"TX SMIC MUX7", "SWR_MIC11", "TX SWR_INPUT11"},
 };
 
+static int tx_macro_voice_mute_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tx_macro *tx = snd_soc_component_get_drvdata(component);
+
+	mutex_lock(&tx->mute_lock);
+	value->value.integer.value[0] = tx->voice_mute;
+	mutex_unlock(&tx->mute_lock);
+	return 0;
+}
+
+static int tx_macro_voice_mute_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tx_macro *tx = snd_soc_component_get_drvdata(component);
+	bool mute = value->value.integer.value[0];
+	int decimator, ret = 0;
+
+	mutex_lock(&tx->mute_lock);
+	if (mute == tx->voice_mute)
+		goto unlock;
+
+	/* Vermeer routes the two call microphones through DEC0 and DEC1. */
+	for (decimator = 0; decimator < TX_MACRO_VOICE_DECIMATORS; decimator++) {
+		ret = tx_macro_update_pga_mute_locked(tx, decimator, mute);
+		if (ret < 0) {
+			for (; decimator >= 0; decimator--)
+				tx_macro_update_pga_mute_locked(tx, decimator, tx->voice_mute);
+			goto unlock;
+		}
+	}
+
+	tx->voice_mute = mute;
+	ret = 1;
+unlock:
+	mutex_unlock(&tx->mute_lock);
+	return ret;
+}
+
 static const struct snd_kcontrol_new tx_macro_snd_controls[] = {
+	SOC_SINGLE_BOOL_EXT("TX Voice Capture Mute", 0,
+			    tx_macro_voice_mute_get, tx_macro_voice_mute_put),
 	SOC_SINGLE_S8_TLV("TX_DEC0 Volume",
 			  CDC_TX0_TX_VOL_CTL,
 			  -84, 40, digital_gain),
@@ -2116,6 +2172,7 @@ static int tx_macro_component_probe(struct snd_soc_component *comp)
 		return ret;
 
 	snd_soc_component_init_regmap(comp, tx->regmap);
+	mutex_init(&tx->mute_lock);
 
 	for (i = 0; i < NUM_DECIMATORS; i++) {
 		tx->tx_hpf_work[i].tx = tx;

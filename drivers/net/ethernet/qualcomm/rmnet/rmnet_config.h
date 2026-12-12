@@ -18,7 +18,6 @@ struct rmnet_endpoint {
 	u8 mux_id;
 	struct net_device *egress_dev;
 	struct hlist_node hlnode;
-	struct rcu_head rcu;
 };
 
 struct rmnet_egress_agg_params {
@@ -99,4 +98,7 @@ int rmnet_del_bridge(struct net_device *rmnet_dev,
 		     struct net_device *slave_dev);
 struct rmnet_port*
 rmnet_get_port_rtnl(const struct net_device *real_dev);
+struct net_device *rmnet_create_vnd_link(struct net_device *real_dev,
+					  u16 mux_id, const char *name,
+					  u32 data_format);
 #endif /* _RMNET_CONFIG_H_ */

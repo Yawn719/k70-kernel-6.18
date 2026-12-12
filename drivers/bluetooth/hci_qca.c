@@ -31,6 +31,7 @@
 #include <linux/pwrseq/consumer.h>
 #include <linux/regulator/consumer.h>
 #include <linux/serdev.h>
+#include <linux/vermeer_diag.h>
 #include <linux/string_choices.h>
 #include <linux/mutex.h>
 #include <linux/unaligned.h>
@@ -1676,8 +1677,8 @@ static void qca_hw_error(struct hci_dev *hdev, u8 code)
 		mod_timer(&qca->tx_idle_timer, jiffies +
 				  msecs_to_jiffies(qca->tx_idle_delay));
 
-		/* Wait for the controller to load the rampatch and NVM. */
-		msleep(100);
+		/* Controller reset completion time is 50ms */
+		msleep(50);
 
 		clear_bit(QCA_SSR_TRIGGERED, &qca->flags);
 		clear_bit(QCA_IBS_DISABLED, &qca->flags);
@@ -2370,6 +2371,11 @@ static int qca_init_regulators(struct qca_power *qca,
 static int qca_serdev_probe(struct serdev_device *serdev)
 {
 	struct qca_serdev *qcadev;
+
+	if (!READ_ONCE(vermeer_fw_ready)) {
+		pr_info("K70CONN: qca_serdev_probe defer until fw_ready\n");
+		return -EPROBE_DEFER;
+	}
 	struct hci_dev *hdev;
 	const struct qca_device_data *data;
 	int err;
@@ -2437,10 +2443,15 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 			 * through the power sequence. In such cases, fall through
 			 * to follow the legacy flow.
 			 */
-			if (IS_ERR(qcadev->bt_power->pwrseq))
+			if (IS_ERR(qcadev->bt_power->pwrseq)) {
+				if (PTR_ERR(qcadev->bt_power->pwrseq) == -EPROBE_DEFER)
+					return -EPROBE_DEFER;
 				qcadev->bt_power->pwrseq = NULL;
-			else
+			} else {
+				pr_emerg("K70CONN: qca_serdev_probe got pwrseq soc=%d\n", qcadev->btsoc_type);
+				vermeer_ice_note("bt_probe(p=1); ");
 				break;
+			}
 		}
 		fallthrough;
 	case QCA_WCN3950:

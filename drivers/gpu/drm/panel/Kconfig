@@ -1156,4 +1156,14 @@ config DRM_PANEL_XINPENG_XPP055C272
 	  Say Y here if you want to enable support for the Xinpeng
 	  XPP055C272 controller for 720x1280 LCD panels with MIPI/RGB/SPI
 	  system interfaces.
+config DRM_PANEL_XIAOMI_VERMEER_N11
+	tristate "Xiaomi Redmi K70 (vermeer) N11 Novatek DSC panel driver"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y here to enable support for the Xiaomi Redmi K70 (vermeer)
+	  N11 Novatek 1440x3200 10bpc DSC command-mode AMOLED panel.
+
 endmenu

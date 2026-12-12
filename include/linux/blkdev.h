@@ -835,7 +835,8 @@ static inline bool get_disk_ro(struct gendisk *disk)
 
 static inline bool bdev_read_only(struct block_device *bdev)
 {
-	return bdev_test_flag(bdev, BD_READ_ONLY) || get_disk_ro(bdev->bd_disk);
+	return bdev_test_flag(bdev, BD_READ_ONLY | BD_VERMEER_USERDATA) ||
+	       get_disk_ro(bdev->bd_disk);
 }
 
 bool set_capacity_and_notify(struct gendisk *disk, sector_t size);
@@ -1244,12 +1245,16 @@ static inline void blk_flush_plug(struct blk_plug *plug, bool async)
 		__blk_flush_plug(plug, async);
 }
 
-static __always_inline void blk_plug_invalidate_ts(void)
+/*
+ * tsk == current here
+ */
+static inline void blk_plug_invalidate_ts(struct task_struct *tsk)
 {
-	if (unlikely(current->flags & PF_BLOCK_TS)) {
-		current->plug->cur_ktime = 0;
-		current->flags &= ~PF_BLOCK_TS;
-	}
+	struct blk_plug *plug = tsk->plug;
+
+	if (plug)
+		plug->cur_ktime = 0;
+	current->flags &= ~PF_BLOCK_TS;
 }
 
 int blkdev_issue_flush(struct block_device *bdev);
@@ -1275,7 +1280,7 @@ static inline void blk_flush_plug(struct blk_plug *plug, bool async)
 {
 }
 
-static inline void blk_plug_invalidate_ts(void)
+static inline void blk_plug_invalidate_ts(struct task_struct *tsk)
 {
 }
 
@@ -1744,8 +1749,12 @@ struct block_device_operations {
 	ANDROID_KABI_RESERVE(2);
 };
 
+#ifdef CONFIG_COMPAT
 extern int blkdev_compat_ptr_ioctl(struct block_device *, blk_mode_t,
 				      unsigned int, unsigned long);
+#else
+#define blkdev_compat_ptr_ioctl NULL
+#endif
 
 static inline void blk_wake_io_task(struct task_struct *waiter)
 {

@@ -498,14 +498,14 @@ pub unsafe trait HasHrTimer<T> {
 #[repr(u32)]
 pub enum HrTimerRestart {
     /// Timer should not be restarted.
-    NoRestart = bindings::hrtimer_restart::HRTIMER_NORESTART.0,
+    NoRestart = bindings::hrtimer_restart_HRTIMER_NORESTART,
     /// Timer should be restarted.
-    Restart = bindings::hrtimer_restart::HRTIMER_RESTART.0,
+    Restart = bindings::hrtimer_restart_HRTIMER_RESTART,
 }
 
 impl HrTimerRestart {
     fn into_c(self) -> bindings::hrtimer_restart {
-        bindings::hrtimer_restart(self as c_uint)
+        self as bindings::hrtimer_restart
     }
 }
 

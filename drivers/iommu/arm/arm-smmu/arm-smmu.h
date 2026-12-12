@@ -236,6 +236,9 @@ enum arm_smmu_cbar_type {
 #define ARM_SMMU_CB_FSYNR0_S1CBNDX	GENMASK(23, 16)
 
 #define ARM_SMMU_CB_FSYNR1		0x6c
+#define ARM_SMMU_CB_FSYNR1_BID		GENMASK(15, 13)
+#define ARM_SMMU_CB_FSYNR1_PID		GENMASK(12, 8)
+#define ARM_SMMU_CB_FSYNR1_MID		GENMASK(7, 0)
 
 #define ARM_SMMU_CB_S1_TLBIVA		0x600
 #define ARM_SMMU_CB_S1_TLBIASID		0x610
@@ -384,6 +387,8 @@ struct arm_smmu_domain {
 	enum arm_smmu_domain_stage	stage;
 	struct mutex			init_mutex; /* Protects smmu pointer */
 	spinlock_t			cb_lock; /* Serialises ATS1* ops and TLB syncs */
+	u32				last_fsynr1;
+	bool				has_fault_ids;
 	struct iommu_domain		domain;
 };
 

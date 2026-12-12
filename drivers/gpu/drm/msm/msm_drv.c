@@ -10,6 +10,7 @@
 #include <linux/debugfs.h>
 #include <linux/of_address.h>
 #include <linux/uaccess.h>
+#include <linux/vermeer_diag.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
@@ -104,6 +105,8 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 	return 0;
 }
 
+static struct drm_device *vermeer_msm_gpu_drm;
+
 static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 			const struct component_ops *gpu_ops)
 {
@@ -180,6 +183,9 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 	if (priv->kms_init)
 		msm_drm_kms_post_init(dev);
 
+	if (priv->gpu_pdev)
+		WRITE_ONCE(vermeer_msm_gpu_drm, ddev);
+
 	return 0;
 
 err_msm_uninit:
@@ -208,6 +214,22 @@ static void load_gpu(struct drm_device *dev)
 		priv->gpu = adreno_load_gpu(dev);
 
 	mutex_unlock(&init_lock);
+}
+
+void vermeer_probe_adreno_hw(void)
+{
+	struct drm_device *ddev = READ_ONCE(vermeer_msm_gpu_drm);
+	struct msm_drm_private *priv;
+
+	if (!ddev) {
+		vermeer_ice_note("gpu_hw(nodrm); ");
+		pr_err("K70GPU: no bound msm GPU drm device\n");
+		return;
+	}
+	priv = ddev->dev_private;
+	load_gpu(ddev);
+	vermeer_ice_note("gpu_hw(ok=%d,render=%d); ", !!priv->gpu, !!ddev->render);
+	pr_info("K70GPU: probe_adreno_hw ok=%d render=%d\n", !!priv->gpu, !!ddev->render);
 }
 
 /**
@@ -1022,11 +1044,13 @@ static int add_gpu_components(struct device *dev,
 
 static int msm_drm_bind(struct device *dev)
 {
-	return msm_drm_init(dev,
-			    msm_gpu_no_components() ?
-				    &msm_kms_driver :
-				    &msm_driver,
-			    NULL);
+	int ret = msm_drm_init(dev,
+			       msm_gpu_no_components() ?
+				       &msm_kms_driver :
+				       &msm_driver,
+			       NULL);
+	vermeer_ice_note("msm_bind(rc=%d); ", ret);
+	return ret;
 }
 
 static void msm_drm_unbind(struct device *dev)

@@ -214,6 +214,14 @@ config INPUT_PM8XXX_VIBRATOR
 	  To compile this driver as module, choose M here: the
 	  module will be called pm8xxx-vibrator.
 
+config INPUT_QCOM_HV_HAPTICS
+	tristate "Qualcomm High-Voltage Haptics (PM8350B/PM8550B) support"
+	depends on MFD_SPMI_PMIC
+	select INPUT_FF_MEMLESS
+	help
+	  This option enables device driver support for Qualcomm SPMI
+	  high-voltage haptics on PM8350B / PM8550B PMICs.
+
 config INPUT_PMIC8XXX_PWRKEY
 	tristate "PMIC8XXX power key support"
 	depends on MFD_PM8XXX

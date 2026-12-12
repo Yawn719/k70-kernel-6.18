@@ -65,9 +65,10 @@ static void rfcomm_make_uih(struct sk_buff *skb, u8 addr);
 
 static void rfcomm_process_connect(struct rfcomm_session *s);
 
-static struct socket *rfcomm_session_connect(bdaddr_t *src, bdaddr_t *dst,
-					     u8 sec_level, int *err);
-static struct rfcomm_session *rfcomm_session_add(struct socket *sock, int state);
+static struct rfcomm_session *rfcomm_session_create(bdaddr_t *src,
+							bdaddr_t *dst,
+							u8 sec_level,
+							int *err);
 static struct rfcomm_session *rfcomm_session_get(bdaddr_t *src, bdaddr_t *dst);
 static struct rfcomm_session *rfcomm_session_del(struct rfcomm_session *s);
 
@@ -367,16 +368,27 @@ static int rfcomm_check_channel(u8 channel)
 	return channel < 1 || channel > 30;
 }
 
-static int __rfcomm_dlc_open(struct rfcomm_dlc *d, struct rfcomm_session *s,
-			     u8 channel)
+static int __rfcomm_dlc_open(struct rfcomm_dlc *d, bdaddr_t *src, bdaddr_t *dst, u8 channel)
 {
+	struct rfcomm_session *s;
+	int err = 0;
 	u8 dlci;
 
-	BT_DBG("dlc %p state %ld session %p channel %d",
-	       d, d->state, s, channel);
+	BT_DBG("dlc %p state %ld %pMR -> %pMR channel %d",
+	       d, d->state, src, dst, channel);
+
+	if (rfcomm_check_channel(channel))
+		return -EINVAL;
 
 	if (d->state != BT_OPEN && d->state != BT_CLOSED)
 		return 0;
+
+	s = rfcomm_session_get(src, dst);
+	if (!s) {
+		s = rfcomm_session_create(src, dst, d->sec_level, &err);
+		if (!s)
+			return err;
+	}
 
 	dlci = __dlci(__session_dir(s), channel);
 
@@ -412,84 +424,14 @@ static int __rfcomm_dlc_open(struct rfcomm_dlc *d, struct rfcomm_session *s,
 
 int rfcomm_dlc_open(struct rfcomm_dlc *d, bdaddr_t *src, bdaddr_t *dst, u8 channel)
 {
-	struct rfcomm_session *s;
-	struct socket *sock;
-	int err;
-
-	BT_DBG("dlc %p state %ld %pMR -> %pMR channel %d",
-	       d, d->state, src, dst, channel);
-
-	if (rfcomm_check_channel(channel))
-		return -EINVAL;
+	int r;
 
 	rfcomm_lock();
 
-	clear_bit(RFCOMM_CLOSED, &d->flags);
-
-	/* Do not page the remote device for a DLC that cannot be opened
-	 * anyway.  __rfcomm_dlc_open() looks at the state again once the
-	 * lock has been re-acquired below.
-	 */
-	if (d->state != BT_OPEN && d->state != BT_CLOSED) {
-		rfcomm_unlock();
-		return 0;
-	}
-
-	s = rfcomm_session_get(src, dst);
-	if (s) {
-		err = __rfcomm_dlc_open(d, s, channel);
-		rfcomm_unlock();
-		return err;
-	}
-	rfcomm_unlock();
-
-	/* There is no session for this pair yet.  kernel_connect() ends up in
-	 * l2cap_chan_connect(), which takes hdev->lock, and the HCI event
-	 * path takes rfcomm_mutex while holding hdev->lock, so the socket has
-	 * to be connected with rfcomm_mutex released.
-	 */
-	sock = rfcomm_session_connect(src, dst, d->sec_level, &err);
-	if (!sock)
-		return err;
-
-	rfcomm_lock();
-
-	/* The DLC may have been closed while the socket was connecting.  It
-	 * was not on a session, so rfcomm_dlc_close() could only mark it;
-	 * attaching it now would leave it with no owner.
-	 */
-	if (test_bit(RFCOMM_CLOSED, &d->flags)) {
-		rfcomm_unlock();
-		sock_release(sock);
-		return -ECONNRESET;
-	}
-
-	/* Another opener may have added a session for the same pair in the
-	 * meantime; that one is used and this socket is dropped.
-	 */
-	s = rfcomm_session_get(src, dst);
-	if (!s) {
-		s = rfcomm_session_add(sock, BT_BOUND);
-		if (s) {
-			s->initiator = 1;
-			sock = NULL;
-		}
-	}
-
-	err = s ? __rfcomm_dlc_open(d, s, channel) : -ENOMEM;
+	r = __rfcomm_dlc_open(d, src, dst, channel);
 
 	rfcomm_unlock();
-
-	if (sock)
-		sock_release(sock);
-
-	/* Over an existing ACL link the connection can complete before the
-	 * session reaches the list, and that wakeup is then lost, so let
-	 * krfcommd look at the socket state now.
-	 */
-	rfcomm_schedule();
-
-	return err;
+	return r;
 }
 
 static void __rfcomm_dlc_disconn(struct rfcomm_dlc *d)
@@ -569,14 +511,8 @@ int rfcomm_dlc_close(struct rfcomm_dlc *d, int err)
 	rfcomm_lock();
 
 	s = d->session;
-	if (!s) {
-		/* Not on a session yet: rfcomm_dlc_open() may be connecting a
-		 * socket for it with rfcomm_mutex released.  Leave a mark so
-		 * that it does not attach the DLC once it holds the lock again.
-		 */
-		set_bit(RFCOMM_CLOSED, &d->flags);
+	if (!s)
 		goto no_session;
-	}
 
 	/* after waiting on the mutex check the session still exists
 	 * then check the dlc still exists
@@ -824,12 +760,12 @@ static struct rfcomm_session *rfcomm_session_close(struct rfcomm_session *s,
 	return rfcomm_session_del(s);
 }
 
-/* Creates the L2CAP socket a new session will run on and starts connecting
- * it.  Must be called with rfcomm_mutex released.
- */
-static struct socket *rfcomm_session_connect(bdaddr_t *src, bdaddr_t *dst,
-					     u8 sec_level, int *err)
+static struct rfcomm_session *rfcomm_session_create(bdaddr_t *src,
+							bdaddr_t *dst,
+							u8 sec_level,
+							int *err)
 {
+	struct rfcomm_session *s = NULL;
 	struct sockaddr_l2 addr;
 	struct socket *sock;
 	struct sock *sk;
@@ -859,16 +795,24 @@ static struct socket *rfcomm_session_connect(bdaddr_t *src, bdaddr_t *dst,
 		l2cap_pi(sk)->chan->mode = L2CAP_MODE_ERTM;
 	release_sock(sk);
 
+	s = rfcomm_session_add(sock, BT_BOUND);
+	if (!s) {
+		*err = -ENOMEM;
+		goto failed;
+	}
+
+	s->initiator = 1;
+
 	bacpy(&addr.l2_bdaddr, dst);
 	addr.l2_family = AF_BLUETOOTH;
 	addr.l2_psm    = cpu_to_le16(L2CAP_PSM_RFCOMM);
 	addr.l2_cid    = 0;
 	addr.l2_bdaddr_type = BDADDR_BREDR;
 	*err = kernel_connect(sock, (struct sockaddr *) &addr, sizeof(addr), O_NONBLOCK);
-	if (*err && *err != -EINPROGRESS)
-		goto failed;
+	if (*err == 0 || *err == -EINPROGRESS)
+		return s;
 
-	return sock;
+	return rfcomm_session_del(s);
 
 failed:
 	sock_release(sock);
@@ -1505,15 +1449,10 @@ static int rfcomm_apply_pn(struct rfcomm_dlc *d, int cr, struct rfcomm_pn *pn)
 
 static int rfcomm_recv_pn(struct rfcomm_session *s, int cr, struct sk_buff *skb)
 {
-	struct rfcomm_pn *pn;
+	struct rfcomm_pn *pn = (void *) skb->data;
 	struct rfcomm_dlc *d;
-	u8 dlci;
+	u8 dlci = pn->dlci;
 
-	pn = skb_pull_data(skb, sizeof(*pn));
-	if (!pn)
-		return -EILSEQ;
-
-	dlci = pn->dlci;
 	BT_DBG("session %p state %ld dlci %d", s, s->state, dlci);
 
 	if (!dlci)
@@ -1562,8 +1501,8 @@ static int rfcomm_recv_pn(struct rfcomm_session *s, int cr, struct sk_buff *skb)
 
 static int rfcomm_recv_rpn(struct rfcomm_session *s, int cr, int len, struct sk_buff *skb)
 {
-	struct rfcomm_rpn *rpn;
-	u8 dlci;
+	struct rfcomm_rpn *rpn = (void *) skb->data;
+	u8 dlci = __get_dlci(rpn->dlci);
 
 	u8 bit_rate  = 0;
 	u8 data_bits = 0;
@@ -1574,16 +1513,15 @@ static int rfcomm_recv_rpn(struct rfcomm_session *s, int cr, int len, struct sk_
 	u8 xoff_char = 0;
 	u16 rpn_mask = RFCOMM_RPN_PM_ALL;
 
+	BT_DBG("dlci %d cr %d len 0x%x bitr 0x%x line 0x%x flow 0x%x xonc 0x%x xoffc 0x%x pm 0x%x",
+		dlci, cr, len, rpn->bit_rate, rpn->line_settings, rpn->flow_ctrl,
+		rpn->xon_char, rpn->xoff_char, rpn->param_mask);
+
+	if (!cr)
+		return 0;
+
 	if (len == 1) {
-		rpn = skb_pull_data(skb, 1);
-		if (!rpn)
-			return -EILSEQ;
-
-		dlci = __get_dlci(rpn->dlci);
-
-		if (!cr)
-			return 0;
-
+		/* This is a request, return default (according to ETSI TS 07.10) settings */
 		bit_rate  = RFCOMM_RPN_BR_9600;
 		data_bits = RFCOMM_RPN_DATA_8;
 		stop_bits = RFCOMM_RPN_STOP_1;
@@ -1593,19 +1531,6 @@ static int rfcomm_recv_rpn(struct rfcomm_session *s, int cr, int len, struct sk_
 		xoff_char = RFCOMM_RPN_XOFF_CHAR;
 		goto rpn_out;
 	}
-
-	rpn = skb_pull_data(skb, sizeof(*rpn));
-	if (!rpn)
-		return -EILSEQ;
-
-	dlci = __get_dlci(rpn->dlci);
-
-	BT_DBG("dlci %d cr %d len 0x%x bitr 0x%x line 0x%x flow 0x%x xonc 0x%x xoffc 0x%x pm 0x%x",
-	       dlci, cr, len, rpn->bit_rate, rpn->line_settings, rpn->flow_ctrl,
-	       rpn->xon_char, rpn->xoff_char, rpn->param_mask);
-
-	if (!cr)
-		return 0;
 
 	/* Check for sane values, ignore/accept bit_rate, 8 bits, 1 stop bit,
 	 * no parity, no flow control lines, normal XON/XOFF chars */
@@ -1682,14 +1607,9 @@ rpn_out:
 
 static int rfcomm_recv_rls(struct rfcomm_session *s, int cr, struct sk_buff *skb)
 {
-	struct rfcomm_rls *rls;
-	u8 dlci;
+	struct rfcomm_rls *rls = (void *) skb->data;
+	u8 dlci = __get_dlci(rls->dlci);
 
-	rls = skb_pull_data(skb, sizeof(*rls));
-	if (!rls)
-		return -EILSEQ;
-
-	dlci = __get_dlci(rls->dlci);
 	BT_DBG("dlci %d cr %d status 0x%x", dlci, cr, rls->status);
 
 	if (!cr)
@@ -1706,15 +1626,10 @@ static int rfcomm_recv_rls(struct rfcomm_session *s, int cr, struct sk_buff *skb
 
 static int rfcomm_recv_msc(struct rfcomm_session *s, int cr, struct sk_buff *skb)
 {
-	struct rfcomm_msc *msc;
+	struct rfcomm_msc *msc = (void *) skb->data;
 	struct rfcomm_dlc *d;
-	u8 dlci;
+	u8 dlci = __get_dlci(msc->dlci);
 
-	msc = skb_pull_data(skb, sizeof(*msc));
-	if (!msc)
-		return -EILSEQ;
-
-	dlci = __get_dlci(msc->dlci);
 	BT_DBG("dlci %d cr %d v24 0x%x", dlci, cr, msc->v24_sig);
 
 	d = rfcomm_dlc_get(s, dlci);
@@ -1747,18 +1662,16 @@ static int rfcomm_recv_msc(struct rfcomm_session *s, int cr, struct sk_buff *skb
 
 static int rfcomm_recv_mcc(struct rfcomm_session *s, struct sk_buff *skb)
 {
-	struct rfcomm_mcc *mcc;
+	struct rfcomm_mcc *mcc = (void *) skb->data;
 	u8 type, cr, len;
-
-	mcc = skb_pull_data(skb, sizeof(*mcc));
-	if (!mcc)
-		return -EILSEQ;
 
 	cr   = __test_cr(mcc->type);
 	type = __get_mcc_type(mcc->type);
 	len  = __get_mcc_len(mcc->len);
 
 	BT_DBG("%p type 0x%x cr %d", s, type, cr);
+
+	skb_pull(skb, 2);
 
 	switch (type) {
 	case RFCOMM_PN:

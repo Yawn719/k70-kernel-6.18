@@ -589,7 +589,9 @@ static int csid_set_clock_rates(struct csid_device *csid)
 				return ret;
 			}
 		} else if (clock->nfreqs) {
-			clk_set_rate(clock->clk, clock->freq[0]);
+			int idx = (csid->phy.bus_type == V4L2_MBUS_CSI2_CPHY) ?
+				  (clock->nfreqs - 1) : 0;
+			clk_set_rate(clock->clk, clock->freq[idx]);
 		}
 	}
 
@@ -689,22 +691,28 @@ static int csid_set_power(struct v4l2_subdev *sd, int on)
 		 * drawback in following the same powering order on older SoCs.
 		 */
 		ret = csid->res->parent_dev_ops->get(camss, csid->id);
-		if (ret < 0)
+		if (ret < 0) {
+			pr_emerg("K70CAM: csid%u parent_get FAIL=%d\n", csid->id, ret);
 			return ret;
+		}
 
 		ret = pm_runtime_resume_and_get(dev);
-		if (ret < 0)
+		if (ret < 0) {
+			pr_emerg("K70CAM: csid%u pm_get FAIL=%d\n", csid->id, ret);
 			return ret;
+		}
 
 		ret = regulator_bulk_enable(csid->num_supplies,
 					    csid->supplies);
 		if (ret < 0) {
+			pr_emerg("K70CAM: csid%u reg_en FAIL=%d\n", csid->id, ret);
 			pm_runtime_put_sync(dev);
 			return ret;
 		}
 
 		ret = csid_set_clock_rates(csid);
 		if (ret < 0) {
+			pr_emerg("K70CAM: csid%u clk_rate FAIL=%d\n", csid->id, ret);
 			regulator_bulk_disable(csid->num_supplies,
 					       csid->supplies);
 			pm_runtime_put_sync(dev);
@@ -713,6 +721,7 @@ static int csid_set_power(struct v4l2_subdev *sd, int on)
 
 		ret = camss_enable_clocks(csid->nclocks, csid->clock, dev);
 		if (ret < 0) {
+			pr_emerg("K70CAM: csid%u clk_en FAIL=%d\n", csid->id, ret);
 			regulator_bulk_disable(csid->num_supplies,
 					       csid->supplies);
 			pm_runtime_put_sync(dev);
@@ -725,6 +734,7 @@ static int csid_set_power(struct v4l2_subdev *sd, int on)
 
 		ret = csid->res->hw_ops->reset(csid);
 		if (ret < 0) {
+			pr_emerg("K70CAM: csid%u reset FAIL=%d\n", csid->id, ret);
 			disable_irq(csid->irq);
 			camss_disable_clocks(csid->nclocks, csid->clock);
 			regulator_bulk_disable(csid->num_supplies,
@@ -773,6 +783,25 @@ static int csid_set_stream(struct v4l2_subdev *sd, int enable)
 		if (!csid->testgen.enabled &&
 		    !media_pad_remote_pad_first(&csid->pads[MSM_CSID_PAD_SINK]))
 			return -ENOLINK;
+	}
+
+	if (!enable && (csid->id == 0 || csid->id == 3)) {
+		pr_emerg("K70CAM: csid%u off bus=%d bd=%x rx_irq=%x rdi0_irq=%x cfg1=%x p210=%x,%x,%x,%x,%x tot=%u ecc=%x crc=%x rdi_st=%x\n",
+			 csid->id,
+			 csid->phy.bus_type,
+			 readl(csid->base + 0x8C),
+			 readl(csid->base + 0x9C),
+			 readl(csid->base + 0xEC),
+			 readl(csid->base + 0x204),
+			 readl(csid->base + 0x210),
+			 readl(csid->base + 0x214),
+			 readl(csid->base + 0x218),
+			 readl(csid->base + 0x21C),
+			 readl(csid->base + 0x220),
+			 readl(csid->base + 0x240),
+			 readl(csid->base + 0x244),
+			 readl(csid->base + 0x248),
+			 readl(csid->base + 0x508));
 	}
 
 	if (csid->phy.need_vc_update) {
@@ -1289,6 +1318,7 @@ static int csid_link_setup(struct media_entity *entity,
 		lane_cfg = &csiphy->cfg.csi2->lane_cfg;
 		csid->phy.lane_cnt = lane_cfg->num_data;
 		csid->phy.lane_assign = csid_get_lane_assign(lane_cfg);
+		csid->phy.bus_type = csiphy->cfg.csi2->bus_type;
 	}
 	/* Decide which virtual channels to enable based on which source pads are enabled */
 	if (local->flags & MEDIA_PAD_FL_SOURCE) {

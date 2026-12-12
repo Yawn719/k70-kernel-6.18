@@ -22,6 +22,8 @@
 #include <linux/capability.h>
 #include <linux/init.h>
 #include <linux/file.h>
+#include <linux/dma-buf.h>
+#include <linux/vermeer_diag.h>
 #include <linux/fs.h>
 #include <linux/personality.h>
 #include <linux/security.h>
@@ -37,7 +39,6 @@
 #include <linux/perf_event.h>
 #include <linux/audit.h>
 #include <linux/khugepaged.h>
-#include <linux/ptshare.h>
 #include <linux/uprobes.h>
 #include <linux/notifier.h>
 #include <linux/memory.h>
@@ -346,7 +347,6 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 {
 	struct mm_struct *mm = current->mm;
 	int pkey = 0;
-	int ret;
 
 	*populate = 0;
 
@@ -511,7 +511,7 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 			break;
 		case MAP_DROPPABLE:
 			if (VM_DROPPABLE == VM_NONE)
-				return -EOPNOTSUPP;
+				return -ENOTSUPP;
 			/*
 			 * A locked or stack area makes no sense to be droppable.
 			 *
@@ -566,23 +566,10 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 
 	pgoff = __bpf_pgoff_fixup(file, pgoff);
 
-	ret = ptshare_validate_mmap(file, addr, len, &vm_flags);
-	if (ret)
-		return ret;
-
 	addr = mmap_region(file, addr, len, vm_flags, pgoff, uf);
-	if (IS_ERR_VALUE(addr))
-		return addr;
-
-	if (ptshare_install_vma(mm, addr, len, vm_flags)) {
-		struct vm_area_struct *vma = vma_lookup(mm, addr);
-
-		/* uprobe_mmap() skipped this VMA while VM_PT_SHARED was set. */
-		if (vma && vma->vm_file)
-			uprobe_mmap(vma);
-	}
-	if ((vm_flags & VM_LOCKED) ||
-	    (flags & (MAP_POPULATE | MAP_NONBLOCK)) == MAP_POPULATE)
+	if (!IS_ERR_VALUE(addr) &&
+	    ((vm_flags & VM_LOCKED) ||
+	     (flags & (MAP_POPULATE | MAP_NONBLOCK)) == MAP_POPULATE))
 		*populate = len;
 	return addr;
 }
@@ -626,6 +613,14 @@ unsigned long ksys_mmap_pgoff(unsigned long addr, unsigned long len,
 	}
 
 	retval = vm_mmap_pgoff(file, addr, len, prot, flags, pgoff);
+	if (file && is_dma_buf_file(file) &&
+	    vermeer_diag_current_target() == VERMEER_DIAG_KEYMINT) {
+		const struct dma_buf *dmabuf = file->private_data;
+
+		pr_info_ratelimited("K70KMM: pid=%d %s ino=%lu len=%lu prot=%#lx rc=%ld\n",
+				    task_tgid_nr(current), dmabuf->exp_name, file_inode(file)->i_ino,
+				    len, prot, IS_ERR_VALUE(retval) ? (long)retval : 0L);
+	}
 out_fput:
 	if (file)
 		fput(file);
@@ -840,7 +835,6 @@ __get_unmapped_area(struct file *file, unsigned long addr, unsigned long len,
 	unsigned long (*get_area)(struct file *, unsigned long,
 				  unsigned long, unsigned long, unsigned long)
 				  = NULL;
-	unsigned long ptshare_addr;
 
 	unsigned long error = arch_mmap_check(addr, len, flags);
 	if (error)
@@ -865,12 +859,6 @@ __get_unmapped_area(struct file *file, unsigned long addr, unsigned long len,
 	if (!file)
 		pgoff = 0;
 
-	ptshare_addr = ptshare_get_unmapped_area(addr, len, flags, vm_flags);
-	if (ptshare_addr) {
-		addr = ptshare_addr;
-		goto check_addr;
-	}
-
 	if (get_area) {
 		addr = get_area(file, addr, len, pgoff, flags);
 	} else if (IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE) && !file
@@ -883,8 +871,6 @@ __get_unmapped_area(struct file *file, unsigned long addr, unsigned long len,
 		addr = mm_get_unmapped_area_vmflags(current->mm, file, addr, len,
 						    pgoff, flags, vm_flags);
 	}
-
-check_addr:
 	if (IS_ERR_VALUE(addr))
 		return addr;
 
@@ -1162,7 +1148,7 @@ SYSCALL_DEFINE5(remap_file_pages, unsigned long, start, unsigned long, size,
 	 */
 	vma = vma_lookup(mm, start);
 
-	if (!vma || !(vma->vm_flags & VM_SHARED) || vma->vm_flags & VM_NO_REMAP_FILE_PAGES) {
+	if (!vma || !(vma->vm_flags & VM_SHARED)) {
 		mmap_read_unlock(mm);
 		return -EINVAL;
 	}
@@ -1874,10 +1860,7 @@ __latent_entropy int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 			i_mmap_unlock_write(mapping);
 		}
 
-		ptshare_dup_vma(mm, tmp);
-
-		if (!(tmp->vm_flags & VM_WIPEONFORK) &&
-		    !vma_is_ptshare_client(mpnt))
+		if (!(tmp->vm_flags & VM_WIPEONFORK))
 			retval = copy_page_range(tmp, mpnt);
 
 		if (retval) {

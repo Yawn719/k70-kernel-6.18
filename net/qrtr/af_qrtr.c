@@ -707,13 +707,13 @@ static void qrtr_port_remove(struct qrtr_sock *ipc)
 	if (port == QRTR_PORT_CTRL)
 		port = 0;
 
+	__sock_put(&ipc->sk);
+
 	xa_erase(&qrtr_ports, port);
 
 	/* Ensure that if qrtr_port_lookup() did enter the RCU read section we
 	 * wait for it to up increment the refcount */
 	synchronize_rcu();
-
-	__sock_put(&ipc->sk);
 }
 
 /* Assign port number to socket.
@@ -950,6 +950,8 @@ static int qrtr_sendmsg(struct socket *sock, struct msghdr *msg, size_t len)
 	} else {
 		node = qrtr_node_lookup(addr->sq_node);
 		if (!node) {
+			pr_err_ratelimited("K70QE: send node=%u port=%u ECONNRESET\n",
+					   addr->sq_node, addr->sq_port);
 			release_sock(sk);
 			return -ECONNRESET;
 		}

@@ -249,11 +249,7 @@ static struct page *binder_page_lookup(struct binder_alloc *alloc,
 					       &page, NULL);
 	mmap_read_unlock(mm);
 
-	if (npages <= 0)
-		return NULL;
-
-	put_page(page);
-	return page;
+	return npages > 0 ? page : NULL;
 }
 
 static int binder_page_insert(struct binder_alloc *alloc,

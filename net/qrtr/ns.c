@@ -519,8 +519,13 @@ static int ctrl_cmd_new_server(struct sockaddr_qrtr *from,
 	}
 
 	srv = server_add(service, instance, node_id, port);
-	if (!srv)
+	if (!srv) {
+		pr_emerg_ratelimited("K70NS: srv svc=%u inst=%u node=%u port=%u ADD_FAIL cnt=%u\n",
+		       service, instance, node_id, port, qrtr_ns.lookup_count);
 		return -EINVAL;
+	}
+	pr_emerg_ratelimited("K70NS: srv svc=%u inst=%u node=%u port=%u cnt=%u\n",
+	       service, instance, srv->node, srv->port, qrtr_ns.lookup_count);
 
 	if (srv->node == qrtr_ns.local_node) {
 		ret = service_announce_new(&qrtr_ns.bcast_sq, srv);
@@ -569,6 +574,15 @@ static int ctrl_cmd_del_server(struct sockaddr_qrtr *from,
 	return 0;
 }
 
+static bool k70ns_want(unsigned int svc)
+{
+	switch (svc) {
+	case 1: case 2: case 3: case 9: case 11: case 18: case 48:
+		return true;
+	}
+	return false;
+}
+
 static int ctrl_cmd_new_lookup(struct sockaddr_qrtr *from,
 			       unsigned int service, unsigned int instance)
 {
@@ -585,6 +599,8 @@ static int ctrl_cmd_new_lookup(struct sockaddr_qrtr *from,
 
 	if (qrtr_ns.lookup_count >= QRTR_NS_MAX_LOOKUPS) {
 		pr_err_ratelimited("QRTR client node exceeds max lookup limit!\n");
+		pr_emerg_ratelimited("K70NS: lookup svc=%u inst=%u cport=%u REJECT cnt=%u\n",
+				   service, instance, from->sq_port, qrtr_ns.lookup_count);
 		return -ENOSPC;
 	}
 
@@ -607,12 +623,19 @@ static int ctrl_cmd_new_lookup(struct sockaddr_qrtr *from,
 			if (!server_match(srv, &filter))
 				continue;
 
+			if (k70ns_want(service))
+				pr_emerg_ratelimited("K70NS: lookup svc=%u inst=%u cport=%u -> srv node=%u port=%u\n",
+					 service, instance, from->sq_port, srv->node, srv->port);
 			lookup_notify(from, srv, true);
 		}
 	}
 
 	/* Empty notification, to indicate end of listing */
 	lookup_notify(from, NULL, true);
+
+	if (k70ns_want(service))
+		pr_emerg_ratelimited("K70NS: lookup svc=%u inst=%u cport=%u cnt=%u\n",
+			 service, instance, from->sq_port, qrtr_ns.lookup_count);
 
 	return 0;
 }

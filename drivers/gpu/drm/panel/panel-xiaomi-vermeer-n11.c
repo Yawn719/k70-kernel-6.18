@@ -1,0 +1,1416 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Xiaomi Redmi K70 (vermeer) N11 Novatek 42-02-0a DSC command-mode panel driver.
+ * Init sequence extracted from verified stock DTBO entry 53 (120 Hz timing@1),
+ * on-table SHA-256: aeadb68d7dda9be07cab8712b3f8cc0053304e82b7e985b9558f279e7d47aa75.
+ */
+
+#include <linux/backlight.h>
+#include <linux/cdev.h>
+#include <linux/delay.h>
+#include <linux/fs.h>
+#include <linux/gpio/consumer.h>
+#include <linux/init.h>
+#include <linux/ioctl.h>
+#include <linux/list.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/poll.h>
+#include <linux/regulator/consumer.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/wait.h>
+#include <linux/workqueue.h>
+#include <linux/vermeer_diag.h>
+
+#include <drm/display/drm_dsc.h>
+#include <drm/display/drm_dsc_helper.h>
+#include <drm/drm_mipi_dsi.h>
+#include <drm/drm_modes.h>
+#include <drm/drm_panel.h>
+#include <drm/drm_probe_helper.h>
+
+#include <video/mipi_display.h>
+
+struct vermeer_n11_cmd {
+	u8 data_type;
+	u16 offset;
+	u16 len;
+	u8 wait_ms;
+};
+
+static const u8 vermeer_n11_on_payloads[] = {
+	0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00, 0x6f, 0x1a, 0xb5, 0x16, 0x6f, 0x02,
+	0xb5, 0x15, 0x6f, 0x23, 0xb5, 0x15, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01,
+	0xd2, 0x00, 0x00, 0x00, 0x00, 0x15, 0x6f, 0x05, 0xd2, 0x01, 0x00, 0x00,
+	0x6f, 0x0e, 0xd2, 0x00, 0x00, 0x10, 0x13, 0x32, 0xe4, 0x80, 0x03, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x33, 0x6f, 0x0a, 0xe4, 0x80, 0x03,
+	0x00, 0x10, 0x00, 0x53, 0x6f, 0x03, 0xd8, 0x00, 0x6f, 0x09, 0xd8, 0x00,
+	0x6f, 0x0f, 0xd8, 0x00, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01, 0x6f, 0x01,
+	0xd2, 0x00, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00, 0x6f, 0x1a, 0xc2, 0x00,
+	0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01, 0x6f, 0x0e, 0xb4, 0x1f, 0xff, 0xaa,
+	0x55, 0xa5, 0x80, 0x6f, 0x02, 0xf5, 0x10, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+	0x01, 0x6f, 0x01, 0xc4, 0xe3, 0xff, 0xaa, 0x55, 0xa5, 0x80, 0x6f, 0x18,
+	0xf8, 0x19, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01, 0x6f, 0x02, 0xd2, 0x2a,
+	0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01, 0x6f, 0x01, 0xc5, 0x0b, 0x0b, 0x0b,
+	0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00, 0x6f, 0x20, 0xc6, 0x55, 0x55, 0x55,
+	0x55, 0x55, 0x55, 0x55, 0x55, 0xff, 0xaa, 0x55, 0xa5, 0x80, 0x6f, 0x1b,
+	0xf4, 0x55, 0x6f, 0x19, 0xf2, 0x00, 0xff, 0xaa, 0x55, 0xa5, 0x81, 0x6f,
+	0x18, 0xfb, 0x04, 0xff, 0xaa, 0x55, 0xa5, 0x81, 0x6f, 0x07, 0xfc, 0x08,
+	0x2a, 0x00, 0x00, 0x05, 0x9f, 0x2b, 0x00, 0x00, 0x0c, 0x7f, 0x90, 0x03,
+	0x91, 0xab, 0xa8, 0x00, 0x20, 0xd2, 0x00, 0x02, 0x86, 0x03, 0x5e, 0x00,
+	0x0a, 0x03, 0x5b, 0x02, 0x63, 0x10, 0xf0, 0x35, 0x00, 0x5a, 0x01, 0x3b,
+	0x00, 0x18, 0x00, 0x10, 0x53, 0x20, 0x51, 0x00, 0x00, 0x00, 0x00, 0x0f,
+	0xff, 0x9c, 0x01, 0x2c, 0x00, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00, 0x6f,
+	0x11, 0xb2, 0x0f, 0x2f, 0x4f, 0x0b, 0x03, 0x00, 0x00, 0x2f, 0x00, 0x5f,
+	0x00, 0x26, 0x00, 0x8b, 0x00, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00, 0x6f,
+	0x03, 0xc0, 0x10, 0x6f, 0x31, 0xdf, 0x20, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+	0x02, 0xcc, 0x30, 0xce, 0x01, 0xcc, 0x00, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+	0x01, 0xc3, 0x90, 0x04, 0x20, 0x13, 0xff, 0x00, 0x04, 0x20, 0x0e, 0xff,
+	0x00, 0x6f, 0x0b, 0xc3, 0x06, 0x38, 0x1d, 0x06, 0x58, 0x17, 0x6f, 0x11,
+	0xc3, 0x06, 0x45, 0x1d, 0x06, 0x41, 0x16, 0x6f, 0x17, 0xc3, 0x06, 0x38,
+	0x1d, 0x06, 0x58, 0x17, 0x6f, 0x1d, 0xc3, 0x06, 0x38, 0x1d, 0x06, 0x41,
+	0x16, 0x6f, 0x23, 0xc3, 0x06, 0x38, 0x1d, 0x06, 0x58, 0x17, 0xf0, 0x55,
+	0xaa, 0x52, 0x08, 0x07, 0xc0, 0xb1, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00,
+	0x6f, 0x01, 0xbe, 0x45, 0x6f, 0x05, 0xbe, 0x88, 0xf0, 0x55, 0xaa, 0x52,
+	0x08, 0x00, 0x6f, 0x1a, 0xb5, 0x16, 0x6f, 0x02, 0xb5, 0x15, 0x6f, 0x23,
+	0xb5, 0x15, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01, 0xd2, 0x00, 0x00, 0x00,
+	0x01, 0x20, 0x6f, 0x05, 0xd2, 0x01, 0x01, 0x00, 0x6f, 0x0e, 0xd2, 0x03,
+	0x00, 0x10, 0x03, 0xe4, 0xe4, 0x80, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x33, 0x6f, 0x0a, 0xe4, 0x80, 0x03, 0x00, 0x10, 0x00, 0x53,
+	0x6f, 0x03, 0xd8, 0x00, 0x6f, 0x09, 0xd8, 0x00, 0x6f, 0x0f, 0xd8, 0x00,
+	0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01, 0x6f, 0x03, 0xc7, 0x37, 0xf0, 0x55,
+	0xaa, 0x52, 0x08, 0x00, 0x6f, 0x18, 0xb4, 0x00, 0x10, 0x00, 0x10, 0x00,
+	0x10, 0x00, 0x10, 0x00, 0x10, 0x00, 0x10, 0x00, 0x10, 0x00, 0x10, 0x00,
+	0x10, 0x00, 0x10, 0x00, 0x10, 0x6f, 0x46, 0xb4, 0x00, 0x10, 0x00, 0x10,
+	0x00, 0x10, 0x00, 0x10, 0x00, 0x10, 0x00, 0x10, 0x00, 0x10, 0x00, 0x10,
+	0x00, 0x10, 0x00, 0x10, 0x00, 0x10, 0x6f, 0x02, 0xe4, 0x00, 0x00,
+};
+
+static const struct vermeer_n11_cmd vermeer_n11_on_cmds[] = {
+	{ 0x39, 0, 6, 0 },
+	{ 0x15, 6, 2, 0 },
+	{ 0x15, 8, 2, 0 },
+	{ 0x15, 10, 2, 0 },
+	{ 0x15, 12, 2, 0 },
+	{ 0x15, 14, 2, 0 },
+	{ 0x15, 16, 2, 0 },
+	{ 0x39, 18, 6, 0 },
+	{ 0x39, 24, 6, 0 },
+	{ 0x15, 30, 2, 0 },
+	{ 0x39, 32, 4, 0 },
+	{ 0x15, 36, 2, 0 },
+	{ 0x39, 38, 6, 0 },
+	{ 0x39, 44, 11, 0 },
+	{ 0x15, 55, 2, 0 },
+	{ 0x39, 57, 7, 0 },
+	{ 0x15, 64, 2, 0 },
+	{ 0x15, 66, 2, 0 },
+	{ 0x15, 68, 2, 0 },
+	{ 0x15, 70, 2, 0 },
+	{ 0x15, 72, 2, 0 },
+	{ 0x15, 74, 2, 0 },
+	{ 0x39, 76, 6, 0 },
+	{ 0x15, 82, 2, 0 },
+	{ 0x15, 84, 2, 0 },
+	{ 0x39, 86, 6, 0 },
+	{ 0x15, 92, 2, 0 },
+	{ 0x15, 94, 2, 0 },
+	{ 0x39, 96, 6, 0 },
+	{ 0x15, 102, 2, 0 },
+	{ 0x15, 104, 2, 0 },
+	{ 0x39, 106, 5, 0 },
+	{ 0x15, 111, 2, 0 },
+	{ 0x15, 113, 2, 0 },
+	{ 0x39, 115, 6, 0 },
+	{ 0x15, 121, 2, 0 },
+	{ 0x15, 123, 2, 0 },
+	{ 0x39, 125, 5, 0 },
+	{ 0x15, 130, 2, 0 },
+	{ 0x15, 132, 2, 0 },
+	{ 0x39, 134, 6, 0 },
+	{ 0x15, 140, 2, 0 },
+	{ 0x15, 142, 2, 0 },
+	{ 0x39, 144, 6, 0 },
+	{ 0x15, 150, 2, 0 },
+	{ 0x39, 152, 4, 0 },
+	{ 0x39, 156, 6, 0 },
+	{ 0x15, 162, 2, 0 },
+	{ 0x39, 164, 9, 0 },
+	{ 0x39, 173, 5, 0 },
+	{ 0x15, 178, 2, 0 },
+	{ 0x15, 180, 2, 0 },
+	{ 0x15, 182, 2, 0 },
+	{ 0x15, 184, 2, 0 },
+	{ 0x39, 186, 5, 0 },
+	{ 0x15, 191, 2, 0 },
+	{ 0x15, 193, 2, 0 },
+	{ 0x39, 195, 5, 0 },
+	{ 0x15, 200, 2, 0 },
+	{ 0x15, 202, 2, 0 },
+	{ 0x39, 204, 5, 0 },
+	{ 0x39, 209, 5, 0 },
+	{ 0x15, 214, 2, 0 },
+	{ 0x39, 216, 19, 0 },
+	{ 0x15, 235, 2, 0 },
+	{ 0x15, 237, 2, 0 },
+	{ 0x39, 239, 5, 0 },
+	{ 0x15, 244, 2, 0 },
+	{ 0x39, 246, 7, 0 },
+	{ 0x15, 253, 2, 0 },
+	{ 0x15, 255, 2, 0 },
+	{ 0x39, 257, 6, 0 },
+	{ 0x15, 263, 2, 0 },
+	{ 0x39, 265, 8, 0 },
+	{ 0x15, 273, 2, 0 },
+	{ 0x15, 275, 2, 0 },
+	{ 0x15, 277, 2, 0 },
+	{ 0x15, 279, 2, 0 },
+	{ 0x39, 281, 6, 0 },
+	{ 0x15, 287, 2, 0 },
+	{ 0x39, 289, 2, 0 },
+	{ 0x15, 291, 2, 0 },
+	{ 0x15, 293, 2, 0 },
+	{ 0x39, 295, 6, 0 },
+	{ 0x15, 301, 2, 0 },
+	{ 0x15, 303, 2, 20 },
+	{ 0x15, 305, 2, 0 },
+	{ 0x39, 307, 6, 0 },
+	{ 0x39, 313, 12, 0 },
+	{ 0x15, 325, 2, 0 },
+	{ 0x39, 327, 7, 0 },
+	{ 0x15, 334, 2, 0 },
+	{ 0x39, 336, 7, 0 },
+	{ 0x15, 343, 2, 0 },
+	{ 0x39, 345, 7, 0 },
+	{ 0x15, 352, 2, 0 },
+	{ 0x39, 354, 7, 0 },
+	{ 0x15, 361, 2, 0 },
+	{ 0x39, 363, 7, 0 },
+	{ 0x39, 370, 6, 0 },
+	{ 0x15, 376, 2, 0 },
+	{ 0x39, 378, 6, 0 },
+	{ 0x15, 384, 2, 0 },
+	{ 0x15, 386, 2, 0 },
+	{ 0x15, 388, 2, 0 },
+	{ 0x15, 390, 2, 0 },
+	{ 0x39, 392, 6, 0 },
+	{ 0x15, 398, 2, 0 },
+	{ 0x15, 400, 2, 0 },
+	{ 0x15, 402, 2, 0 },
+	{ 0x15, 404, 2, 0 },
+	{ 0x15, 406, 2, 0 },
+	{ 0x15, 408, 2, 0 },
+	{ 0x39, 410, 6, 0 },
+	{ 0x39, 416, 6, 0 },
+	{ 0x15, 422, 2, 0 },
+	{ 0x39, 424, 4, 0 },
+	{ 0x15, 428, 2, 0 },
+	{ 0x39, 430, 6, 0 },
+	{ 0x39, 436, 11, 0 },
+	{ 0x15, 447, 2, 0 },
+	{ 0x39, 449, 7, 0 },
+	{ 0x15, 456, 2, 0 },
+	{ 0x15, 458, 2, 0 },
+	{ 0x15, 460, 2, 0 },
+	{ 0x15, 462, 2, 0 },
+	{ 0x15, 464, 2, 0 },
+	{ 0x15, 466, 2, 0 },
+	{ 0x39, 468, 6, 0 },
+	{ 0x15, 474, 2, 0 },
+	{ 0x15, 476, 2, 0 },
+	{ 0x39, 478, 6, 0 },
+	{ 0x15, 484, 2, 0 },
+	{ 0x39, 486, 23, 0 },
+	{ 0x15, 509, 2, 0 },
+	{ 0x39, 511, 23, 0 },
+	{ 0x15, 534, 2, 0 },
+	{ 0x39, 536, 3, 0 },
+};
+
+struct mi_disp_event_resp {
+	s32 disp_id;
+	u32 type;
+	u32 length;
+	s32 data;
+};
+
+struct mi_disp_event_req {
+	u32 flag;
+	s32 disp_id;
+	u32 type;
+};
+
+struct mi_disp_local_hbm_req {
+	u32 flag;
+	s32 disp_id;
+	u32 local_hbm_value;
+};
+
+struct mi_disp_feature_req {
+	u32 flag;
+	s32 disp_id;
+	s32 feature_id;
+	s32 feature_val;
+	u32 tx_len;
+	u64 tx_ptr;
+	u32 rx_len;
+	u64 rx_ptr;
+};
+
+struct mi_disp_common_req {
+	u32 flag;
+	s32 disp_id;
+	u32 value;
+};
+
+#define MI_DISP_EVENT_FOD		2
+#define MI_DISP_EVENT_51_BRIGHTNESS	5
+
+#define MI_LHBM_OFF_FINGER_UP		0
+#define MI_LHBM_OFF_AUTH_STOP		1
+#define MI_LHBM_ON_WHITE_1000NIT	2
+#define MI_LHBM_ON_WHITE_110NIT		3
+#define MI_LHBM_ON_GREEN_500NIT		4
+
+#define MI_DISP_CLIENT_QSIZE		32
+
+struct mi_disp_client {
+	struct list_head node;
+	struct vermeer_n11 *ctx;
+	spinlock_t lock;
+	wait_queue_head_t wq;
+	unsigned long event_mask;
+	struct mi_disp_event_resp queue[MI_DISP_CLIENT_QSIZE];
+	u32 head;
+	u32 tail;
+};
+
+struct vermeer_n11 {
+	struct drm_panel panel;
+	struct mipi_dsi_device *dsi;
+	struct drm_dsc_config dsc;
+	struct gpio_desc *reset_gpio;
+	struct regulator *vddio;
+	struct regulator *vddd_gpio;
+	struct regulator *vddd_l11b;
+	struct regulator *vci;
+	struct mutex dsi_lock;
+	bool prepared;
+	bool bl_logged;
+	bool lhbm_on;
+	u32 lhbm_mode;
+	u16 last_bl;
+	struct delayed_work bl_work;
+	int bl_work_step;
+	spinlock_t boled_lock;
+	u32 boled_power;
+	u32 boled_bl_dbv;
+	u32 boled_r;
+	u32 boled_g;
+	u32 boled_b;
+	/* Xiaomi mi_display /dev/mi_display/disp_feature & disp-DSI-0 sysfs */
+	dev_t mi_devt;
+	struct cdev mi_cdev;
+	struct class *mi_class;
+	struct device *mi_feat_dev;
+	struct device *mi_dsi0_dev;
+	spinlock_t clients_lock;
+	struct list_head clients;
+	u8 panel_id[3];
+	char wp_info_str[64];
+};
+
+static inline struct vermeer_n11 *to_vermeer_n11(struct drm_panel *panel)
+{
+	return container_of(panel, struct vermeer_n11, panel);
+}
+
+static void mi_disp_client_push_locked(struct mi_disp_client *cli,
+				       s32 disp_id, u32 type, s32 data)
+{
+	u32 next = (cli->head + 1) % MI_DISP_CLIENT_QSIZE;
+
+	if (next == cli->tail)
+		cli->tail = (cli->tail + 1) % MI_DISP_CLIENT_QSIZE;
+
+	cli->queue[cli->head].disp_id = disp_id;
+	cli->queue[cli->head].type = type;
+	cli->queue[cli->head].length = sizeof(struct mi_disp_event_resp);
+	cli->queue[cli->head].data = data;
+	cli->head = next;
+}
+
+static void mi_disp_notify_clients(struct vermeer_n11 *ctx,
+				   s32 disp_id, u32 type, s32 data)
+{
+	struct mi_disp_client *cli;
+	unsigned long flags, cflags;
+
+	if (type >= BITS_PER_LONG)
+		return;
+
+	spin_lock_irqsave(&ctx->clients_lock, flags);
+	list_for_each_entry(cli, &ctx->clients, node) {
+		spin_lock_irqsave(&cli->lock, cflags);
+		if (test_bit(type, &cli->event_mask)) {
+			mi_disp_client_push_locked(cli, disp_id, type, data);
+			wake_up_interruptible(&cli->wq);
+		}
+		spin_unlock_irqrestore(&cli->lock, cflags);
+	}
+	spin_unlock_irqrestore(&ctx->clients_lock, flags);
+}
+
+static int vermeer_n11_dsi_write_hs(struct mipi_dsi_device *dsi,
+				    u8 dtype, const u8 *buf, size_t len)
+{
+	struct mipi_dsi_msg msg = {
+		.channel = dsi->channel,
+		.type = dtype,
+		.flags = 0,
+		.tx_buf = buf,
+		.tx_len = len,
+	};
+	ssize_t ret;
+
+	ret = dsi->host->ops->transfer(dsi->host, &msg);
+	return ret < 0 ? (int)ret : 0;
+}
+
+/*
+ * Exact stock N11 Novatek LHBM ON/OFF sequences from DTBO entry 54.
+ * Command #22 (88 01 02 d0 0b 44) places the optical FOD LHBM circle at (720, 2884).
+ */
+static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	unsigned long saved_flags;
+	int ret = 0;
+
+	if (!ctx->prepared) {
+		pr_emerg("K70DISP: lhbm mode=%u ignored (not prepared)\n", mode);
+		return 0;
+	}
+
+	saved_flags = dsi->mode_flags;
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+
+	if (mode == MI_LHBM_OFF_FINGER_UP || mode == MI_LHBM_OFF_AUTH_STOP) {
+		static const u8 cmd_86[] = { 0x86, 0x00 };
+		static const u8 cmd_87[] = { 0x87, 0x20 };
+		static const u8 dim_off[] = { 0x53, 0x20 };
+		u16 bl = ctx->last_bl ? ctx->last_bl : 2048;
+
+		ret = vermeer_n11_dsi_write_hs(dsi, 0x39, cmd_86, sizeof(cmd_86));
+		if (!ret)
+			ret = vermeer_n11_dsi_write_hs(dsi, 0x39, cmd_87, sizeof(cmd_87));
+		if (!ret) {
+			mipi_dsi_dcs_write_buffer(dsi, dim_off, sizeof(dim_off));
+			mipi_dsi_dcs_set_display_brightness_large(dsi, bl);
+		}
+		ctx->lhbm_on = false;
+		ctx->lhbm_mode = mode;
+	} else {
+		static const u8 p01[] = { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x02 };
+		static const u8 p02[] = { 0xcc, 0x00 };
+		static const u8 p03[] = { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x07 };
+		static const u8 p04[] = { 0xc0, 0xb1 };
+		static const u8 p05[] = { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00 };
+		static const u8 p06[] = { 0xdf, 0x45, 0x00, 0x00 };
+		static const u8 p07[] = { 0x6f, 0x13 };
+		static const u8 p08[] = { 0xdf, 0x02, 0xd0, 0x0b, 0x42 };
+		static const u8 p09[] = { 0x6f, 0x1b };
+		static const u8 p10[] = { 0xdf, 0x02, 0x54, 0x0a, 0xc6 };
+		static const u8 p11[] = { 0x6f, 0x1f };
+		static const u8 p12[] = { 0xdf, 0x03, 0x4c, 0x0b, 0xbe };
+		static const u8 p13[] = { 0x6f, 0x2b };
+		static const u8 p14[] = { 0xdf, 0x3f, 0xff, 0x3f, 0xff, 0x3f, 0xff };
+		static const u8 p15[] = { 0x6f, 0x32 };
+		static const u8 p16[] = { 0xdf, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00 };
+		static const u8 p17[] = { 0x6f, 0x38 };
+		static const u8 p18[] = { 0xdf, 0x00, 0x40 };
+		static const u8 p19[] = { 0x6f, 0x88 };
+		static const u8 p20[] = { 0xdf, 0x40 };
+		static const u8 p21[] = { 0x6f, 0x00 };
+		static const u8 p22[] = { 0x88, 0x01, 0x02, 0xd0, 0x0b, 0x44 };
+		static const u8 p23[] = { 0x53, 0x20 };
+		static const u8 p24[] = { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00 };
+		static const u8 p25[] = { 0x6f, 0x4c };
+		u8 p26[3] = { 0xdf, 0x05, 0x1c };
+		static const u8 p27[] = { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x02 };
+		static const u8 rgb_1000[] = { 0xd0, 0x0b, 0x06, 0x09, 0x97, 0x0b, 0x69 };
+		static const u8 rgb_110[]  = { 0xd0, 0x08, 0x00, 0x07, 0x26, 0x08, 0x7f };
+		static const u8 rgb_grn[]  = { 0xd0, 0x00, 0x00, 0x08, 0xff, 0x00, 0x00 };
+		static const u8 p29[] = { 0x6f, 0x01 };
+		u8 p30[3] = { 0x87, 0x0d, 0xff };
+		static const u8 p31[] = { 0x87, 0x21 };
+		static const u8 p32[] = { 0x85, 0x00 };
+		u16 cur_bl = ctx->last_bl ? ctx->last_bl : 2048;
+		const u8 *rgb = (mode == MI_LHBM_ON_WHITE_110NIT) ? rgb_110 :
+				(mode == MI_LHBM_ON_GREEN_500NIT) ? rgb_grn : rgb_1000;
+		const struct { u8 dt; const u8 *buf; size_t len; } seq[] = {
+			{ 0x39, p01, sizeof(p01) }, { 0x15, p02, sizeof(p02) },
+			{ 0x39, p03, sizeof(p03) }, { 0x39, p04, sizeof(p04) },
+			{ 0x39, p05, sizeof(p05) }, { 0x39, p06, sizeof(p06) },
+			{ 0x39, p07, sizeof(p07) }, { 0x39, p08, sizeof(p08) },
+			{ 0x39, p09, sizeof(p09) }, { 0x39, p10, sizeof(p10) },
+			{ 0x39, p11, sizeof(p11) }, { 0x39, p12, sizeof(p12) },
+			{ 0x39, p13, sizeof(p13) }, { 0x39, p14, sizeof(p14) },
+			{ 0x39, p15, sizeof(p15) }, { 0x39, p16, sizeof(p16) },
+			{ 0x39, p17, sizeof(p17) }, { 0x39, p18, sizeof(p18) },
+			{ 0x39, p19, sizeof(p19) }, { 0x39, p20, sizeof(p20) },
+			{ 0x39, p21, sizeof(p21) }, { 0x39, p22, sizeof(p22) },
+			{ 0x39, p23, sizeof(p23) }, { 0x39, p24, sizeof(p24) },
+			{ 0x39, p25, sizeof(p25) }, { 0x39, p26, sizeof(p26) },
+			{ 0x39, p27, sizeof(p27) }, { 0x39, rgb, 7 },
+			{ 0x39, p29, sizeof(p29) }, { 0x39, p30, sizeof(p30) },
+			{ 0x39, p31, sizeof(p31) }, { 0x39, p32, sizeof(p32) },
+		};
+		size_t i;
+
+		/* Match stock msm_drm.ko mi_dsi_update_lhbm_cmd_DF_reg & 87reg for N11 */
+		if (cur_bl >= 0x148) {
+			u32 df_val = (u32)cur_bl << 2;
+			p26[1] = (u8)((df_val >> 8) & 0xff);
+			p26[2] = (u8)(df_val & 0xff);
+			p30[1] = 0x1f;
+			p30[2] = 0xff;
+		}
+
+		for (i = 0; i < ARRAY_SIZE(seq); i++) {
+			ret = vermeer_n11_dsi_write_hs(dsi, seq[i].dt,
+						       seq[i].buf, seq[i].len);
+			if (ret) {
+				pr_emerg("K70DISP: lhbm mode=%u cmd %zu failed rc=%d\n",
+					 mode, i, ret);
+				break;
+			}
+		}
+		if (!ret) {
+			ctx->lhbm_on = true;
+			ctx->lhbm_mode = mode;
+		}
+	}
+
+	dsi->mode_flags = saved_flags;
+	pr_emerg("K70DISP: lhbm mode=%u on=%d rc=%d\n", mode, ctx->lhbm_on, ret);
+	return ret;
+}
+
+static int vermeer_n11_power_on(struct vermeer_n11 *ctx)
+{
+	int ret;
+
+	/* Exact stock dsi_panel_pwr_supply_N11 order and post-on delays. */
+	ret = regulator_enable(ctx->vddio);
+	if (ret)
+		return ret;
+	usleep_range(1000, 2000);
+
+	ret = regulator_enable(ctx->vddd_gpio);
+	if (ret)
+		goto err_vddio;
+	usleep_range(1000, 2000);
+
+	ret = regulator_enable(ctx->vddd_l11b);
+	if (ret)
+		goto err_vddd_gpio;
+
+	ret = regulator_enable(ctx->vci);
+	if (ret)
+		goto err_vddd_l11b;
+	usleep_range(10000, 11000);
+
+	return 0;
+
+err_vddd_l11b:
+	regulator_disable(ctx->vddd_l11b);
+err_vddd_gpio:
+	regulator_disable(ctx->vddd_gpio);
+err_vddio:
+	regulator_disable(ctx->vddio);
+	return ret;
+}
+
+static void vermeer_n11_power_off(struct vermeer_n11 *ctx)
+{
+	regulator_disable(ctx->vci);
+	regulator_disable(ctx->vddd_l11b);
+	usleep_range(3000, 4000);
+	usleep_range(15000, 16000);
+	regulator_disable(ctx->vddd_gpio);
+	usleep_range(25000, 26000);
+	regulator_disable(ctx->vddio);
+}
+
+static void vermeer_n11_reset(struct vermeer_n11 *ctx)
+{
+	/* Stock qcom,mdss-dsi-reset-sequence = <1 11 0 1 1 11> (GPIO_ACTIVE_LOW). */
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	usleep_range(11000, 12000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	usleep_range(11000, 12000);
+}
+
+static int vermeer_n11_send_on_table(struct vermeer_n11 *ctx)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(vermeer_n11_on_cmds); i++) {
+		const struct vermeer_n11_cmd *cmd = &vermeer_n11_on_cmds[i];
+		struct mipi_dsi_msg msg = {
+			.channel = dsi->channel,
+			.type = cmd->data_type,
+			.flags = MIPI_DSI_MSG_USE_LPM,
+			.tx_buf = &vermeer_n11_on_payloads[cmd->offset],
+			.tx_len = cmd->len,
+		};
+		ssize_t ret;
+
+		ret = dsi->host->ops->transfer(dsi->host, &msg);
+		if (ret < 0) {
+			dev_err(&dsi->dev, "K70DISP: n11 init cmd %zu failed: %zd\n", i, ret);
+			return ret;
+		}
+		if (cmd->wait_ms)
+			msleep(cmd->wait_ms);
+	}
+
+	return 0;
+}
+
+static void vermeer_n11_diag_read(struct vermeer_n11 *ctx, const char *tag)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	unsigned long saved_flags = dsi->mode_flags;
+	u8 rdid = 0, pwr = 0, sig = 0, errcnt = 0, ctrl = 0, fps = 0, dbv[2] = { 0, 0 };
+	ssize_t r_id, r_pw, r_sg, r_er, r_ct, r_fp, r_db;
+
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	r_id = mipi_dsi_dcs_read(dsi, 0xda, &rdid, 1);
+	r_pw = mipi_dsi_dcs_read(dsi, 0x0a, &pwr, 1);
+	r_sg = mipi_dsi_dcs_read(dsi, 0x0e, &sig, 1);
+	r_er = mipi_dsi_dcs_read(dsi, 0x05, &errcnt, 1);
+	r_ct = mipi_dsi_dcs_read(dsi, 0x54, &ctrl, 1);
+	r_fp = mipi_dsi_dcs_read(dsi, 0x2f, &fps, 1);
+	r_db = mipi_dsi_dcs_read(dsi, 0x52, dbv, 2);
+	dsi->mode_flags = saved_flags;
+
+	pr_err("K70DISP: n11_%s id=%02x(%zd) pwr=%02x(%zd) sig=%02x(%zd) "
+	       "err=%02x(%zd) ctrl=%02x(%zd) fps=%02x(%zd) dbv=%02x%02x(%zd)\n",
+	       tag, rdid, r_id, pwr, r_pw, sig, r_sg, errcnt, r_er,
+	       ctrl, r_ct, fps, r_fp, dbv[0], dbv[1], r_db);
+	vermeer_ice_note("n11_%s(id=%02x,pw=%02x,sg=%02x,fp=%02x,er=%02x,bl=%02x%02x); ",
+			 tag, rdid, pwr, sig, fps, errcnt, dbv[0], dbv[1]);
+}
+
+static int vermeer_n11_send_bl(struct vermeer_n11 *ctx, u16 brightness)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	unsigned long saved_flags;
+	u8 dim_off[2] = { 0x53, 0x20 };
+	int ret1 = 0, ret2 = 0;
+
+	if (brightness > 0 && brightness < 0x19)
+		brightness = 0x19;
+
+	mutex_lock(&ctx->dsi_lock);
+	ctx->last_bl = brightness;
+	if (!ctx->lhbm_on && ctx->prepared) {
+		saved_flags = dsi->mode_flags;
+		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		ret1 = mipi_dsi_dcs_write_buffer(dsi, dim_off, sizeof(dim_off));
+		ret2 = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+		dsi->mode_flags = saved_flags;
+		pr_err("K70DISP: n11_send_bl v=%u dim_rc=%d bl_rc=%d\n",
+		       brightness, ret1, ret2);
+	}
+	mutex_unlock(&ctx->dsi_lock);
+
+	if (brightness > 0) {
+		extern void k70_gk_on_screen_on(void);
+		k70_gk_on_screen_on();
+	}
+	mi_disp_notify_clients(ctx, 0, MI_DISP_EVENT_51_BRIGHTNESS, (s32)brightness);
+	return ret2;
+}
+
+static void vermeer_n11_bl_work_fn(struct work_struct *work)
+{
+	struct vermeer_n11 *ctx = container_of(to_delayed_work(work),
+					       struct vermeer_n11, bl_work);
+	u16 target = 2048;
+
+	if (!ctx->prepared)
+		return;
+
+	if (ctx->panel.backlight) {
+		u16 cur = backlight_get_brightness(ctx->panel.backlight);
+		if (cur == 0)
+			return;
+		target = cur;
+	}
+
+	ctx->bl_work_step++;
+	vermeer_n11_send_bl(ctx, target);
+	if (ctx->bl_work_step == 1) {
+		vermeer_n11_diag_read(ctx, "post1");
+		schedule_delayed_work(&ctx->bl_work, msecs_to_jiffies(2500));
+	} else if (ctx->bl_work_step == 2) {
+		vermeer_n11_diag_read(ctx, "post2");
+	}
+}
+
+static int vermeer_n11_prepare(struct drm_panel *panel)
+{
+	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	struct drm_dsc_picture_parameter_set pps;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+	int ret;
+
+	ret = vermeer_n11_power_on(ctx);
+	if (ret < 0) {
+		vermeer_ice_note("n11_pwr(rc=%d); ", ret);
+		pr_err("K70DISP: n11_power_on rc=%d\n", ret);
+		return ret;
+	}
+
+	vermeer_n11_reset(ctx);
+
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	ret = vermeer_n11_send_on_table(ctx);
+	if (ret < 0)
+		goto err;
+
+	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 120);
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 20);
+	if (dsi_ctx.accum_err) {
+		ret = dsi_ctx.accum_err;
+		goto err;
+	}
+
+	/* Clear LPM after LP init commands, then send 128-byte PPS in HS mode like stock. */
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+
+	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
+	{
+		const u8 *pb = (const u8 *)&pps;
+		pr_err("K70DISP: pps[0..15]=%*ph pps[16..35]=%*ph pps[58..87]=%*ph\n",
+		       16, pb, 20, pb + 16, 30, pb + 58);
+	}
+	ret = mipi_dsi_picture_parameter_set(dsi, &pps);
+	if (ret < 0) {
+		pr_err("K70DISP: n11 PPS failed: %d\n", ret);
+		goto err;
+	}
+
+	/* Stock N11 enables DSC via 0x90 0x03 + 0x91 + 0x0a PPS and NEVER sends 0x07. */
+	msleep(28);
+	ctx->prepared = true;
+	vermeer_n11_diag_read(ctx, "prep");
+	vermeer_ice_note("n11_prep(rc=0); ");
+	return 0;
+
+err:
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	vermeer_ice_note("n11_prep(rc=%d); ", ret);
+	pr_err("K70DISP: n11_prep failed rc=%d\n", ret);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	vermeer_n11_power_off(ctx);
+	return ret;
+}
+
+static int vermeer_n11_enable(struct drm_panel *panel)
+{
+	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
+
+	ctx->bl_work_step = 0;
+	schedule_delayed_work(&ctx->bl_work, msecs_to_jiffies(300));
+	vermeer_ice_note("n11_en(rc=0); ");
+	return 0;
+}
+
+static int vermeer_n11_disable(struct drm_panel *panel)
+{
+	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 20);
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 100);
+	return dsi_ctx.accum_err;
+}
+
+static int vermeer_n11_unprepare(struct drm_panel *panel)
+{
+	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
+
+	ctx->prepared = false;
+	ctx->lhbm_on = false;
+	cancel_delayed_work_sync(&ctx->bl_work);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	vermeer_n11_power_off(ctx);
+	pr_err("K70DISP: n11_unprepare\n");
+	return 0;
+}
+
+static const struct drm_display_mode vermeer_n11_mode_120hz = {
+	.clock = (1440 + 8 + 12 + 8) * (3200 + 16 + 14 + 6) * 120 / 1000,
+	.hdisplay = 1440,
+	.hsync_start = 1440 + 8,
+	.hsync_end = 1440 + 8 + 12,
+	.htotal = 1440 + 8 + 12 + 8,
+	.vdisplay = 3200,
+	.vsync_start = 3200 + 16,
+	.vsync_end = 3200 + 16 + 14,
+	.vtotal = 3200 + 16 + 14 + 6,
+	.width_mm = 70,
+	.height_mm = 155,
+	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+};
+
+static int vermeer_n11_get_modes(struct drm_panel *panel,
+				 struct drm_connector *connector)
+{
+	return drm_connector_helper_get_modes_fixed(connector,
+						    &vermeer_n11_mode_120hz);
+}
+
+static const struct drm_panel_funcs vermeer_n11_funcs = {
+	.prepare = vermeer_n11_prepare,
+	.enable = vermeer_n11_enable,
+	.disable = vermeer_n11_disable,
+	.unprepare = vermeer_n11_unprepare,
+	.get_modes = vermeer_n11_get_modes,
+};
+
+static int vermeer_n11_bl_update_status(struct backlight_device *bl)
+{
+	struct vermeer_n11 *ctx = bl_get_data(bl);
+	u16 brightness = backlight_get_brightness(bl);
+	int ret;
+
+	if (!ctx->prepared)
+		return 0;
+
+	ret = vermeer_n11_send_bl(ctx, brightness);
+
+	if (!ctx->bl_logged) {
+		ctx->bl_logged = true;
+		vermeer_ice_note("n11_bl(v=%u,rc=%d); ", brightness, ret);
+	}
+	return ret;
+}
+
+static const struct backlight_ops vermeer_n11_bl_ops = {
+	.update_status = vermeer_n11_bl_update_status,
+};
+
+static ssize_t boled_state_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct backlight_device *bl = to_backlight_device(dev);
+	struct vermeer_n11 *ctx = bl_get_data(bl);
+	unsigned long flags;
+	u32 pwr, dbv, r, g, b;
+	u32 hw_bl = ctx->prepared ? backlight_get_brightness(bl) : 0;
+
+	spin_lock_irqsave(&ctx->boled_lock, flags);
+	pwr = ctx->boled_power;
+	dbv = ctx->boled_bl_dbv;
+	r = ctx->boled_r;
+	g = ctx->boled_g;
+	b = ctx->boled_b;
+	spin_unlock_irqrestore(&ctx->boled_lock, flags);
+
+	return sysfs_emit(buf, "%u %u %u %u %u %u %u\n",
+			  ctx->prepared ? 1U : 0U, hw_bl, pwr, dbv, r, g, b);
+}
+
+static ssize_t boled_state_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct backlight_device *bl = to_backlight_device(dev);
+	struct vermeer_n11 *ctx = bl_get_data(bl);
+	unsigned long flags;
+	u32 pwr = 0, dbv = 0, r = 0, g = 0, b = 0;
+
+	if (sscanf(buf, "%u %u %u %u %u", &pwr, &dbv, &r, &g, &b) != 5)
+		return -EINVAL;
+
+	if (r > 1000) r = 1000;
+	if (g > 1000) g = 1000;
+	if (b > 1000) b = 1000;
+
+	spin_lock_irqsave(&ctx->boled_lock, flags);
+	ctx->boled_power = pwr ? 1U : 0U;
+	ctx->boled_bl_dbv = dbv;
+	ctx->boled_r = r;
+	ctx->boled_g = g;
+	ctx->boled_b = b;
+	spin_unlock_irqrestore(&ctx->boled_lock, flags);
+
+	return count;
+}
+static DEVICE_ATTR_RW(boled_state);
+
+static void vermeer_n11_parse_cmdline_wp(struct vermeer_n11 *ctx)
+{
+	const char *keys[] = { "msm_drm.oled_wp=", "oled_wp=" };
+	const char *p, *end;
+	size_t len;
+	int i;
+
+	if (!saved_command_line)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(keys); i++) {
+		p = strstr(saved_command_line, keys[i]);
+		if (!p)
+			continue;
+		p += strlen(keys[i]);
+		end = p;
+		while (*end && *end != ' ' && *end != '\t' && *end != '\n')
+			end++;
+		len = min_t(size_t, end - p, sizeof(ctx->wp_info_str) - 1);
+		if (len > 0) {
+			memcpy(ctx->wp_info_str, p, len);
+			ctx->wp_info_str[len] = '\0';
+			pr_emerg("K70DISP: wp_info from cmdline (%s) = '%s'\n",
+				 keys[i], ctx->wp_info_str);
+			return;
+		}
+	}
+	pr_emerg("K70DISP: msm_drm.oled_wp not found in cmdline\n");
+}
+
+static ssize_t wp_info_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	struct vermeer_n11 *ctx = dev_get_drvdata(dev);
+	u8 raw[8] = { 0 };
+	int ret = 0, i, pos = 0;
+
+	if (!ctx->wp_info_str[0] && ctx->dsi) {
+		unsigned long saved_flags;
+
+		mutex_lock(&ctx->dsi_lock);
+		saved_flags = ctx->dsi->mode_flags;
+		ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+		ret = mipi_dsi_dcs_read(ctx->dsi, 0xA3, raw, sizeof(raw));
+		ctx->dsi->mode_flags = saved_flags;
+		mutex_unlock(&ctx->dsi_lock);
+
+		if (ret > 0) {
+			int n = min_t(int, ret, sizeof(raw));
+
+			for (i = 0; i < n && pos + 2 < sizeof(ctx->wp_info_str); i++)
+				pos += scnprintf(ctx->wp_info_str + pos,
+						 sizeof(ctx->wp_info_str) - pos,
+						 "%02x", raw[i]);
+			pr_emerg("K70DISP: wp_info from DCS 0xA3 (n=%d) = '%s'\n",
+				 n, ctx->wp_info_str);
+		} else {
+			pr_emerg("K70DISP: wp_info DCS 0xA3 read failed rc=%d\n", ret);
+		}
+	}
+
+	return sysfs_emit(buf, "%s\n",
+			  ctx->wp_info_str[0] ? ctx->wp_info_str : "0000000000000000");
+}
+static DEVICE_ATTR_RO(wp_info);
+
+static ssize_t panel_info_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "panel_name=dsi_n11_42_02_0a_dsc_cmd\n");
+}
+static DEVICE_ATTR_RO(panel_info);
+
+static ssize_t flatmode_check_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "1\n");
+}
+static DEVICE_ATTR_RO(flatmode_check);
+
+static ssize_t brightness_clone_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct vermeer_n11 *ctx = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(ctx->last_bl));
+}
+static DEVICE_ATTR_RO(brightness_clone);
+
+static ssize_t disp_param_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct vermeer_n11 *ctx = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "lhbm=%d mode=%u bl=%u\n",
+			  ctx->lhbm_on ? 1 : 0, ctx->lhbm_mode, ctx->last_bl);
+}
+
+static ssize_t disp_param_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	return count;
+}
+static DEVICE_ATTR_RW(disp_param);
+
+static struct attribute *mi_dsi0_attrs[] = {
+	&dev_attr_wp_info.attr,
+	&dev_attr_panel_info.attr,
+	&dev_attr_flatmode_check.attr,
+	&dev_attr_brightness_clone.attr,
+	&dev_attr_disp_param.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(mi_dsi0);
+
+static int mi_disp_open(struct inode *inode, struct file *filp)
+{
+	struct vermeer_n11 *ctx = container_of(inode->i_cdev,
+					       struct vermeer_n11, mi_cdev);
+	struct mi_disp_client *cli;
+	unsigned long flags;
+
+	cli = kzalloc(sizeof(*cli), GFP_KERNEL);
+	if (!cli)
+		return -ENOMEM;
+
+	cli->ctx = ctx;
+	spin_lock_init(&cli->lock);
+	init_waitqueue_head(&cli->wq);
+	INIT_LIST_HEAD(&cli->node);
+
+	spin_lock_irqsave(&ctx->clients_lock, flags);
+	list_add_tail(&cli->node, &ctx->clients);
+	spin_unlock_irqrestore(&ctx->clients_lock, flags);
+
+	filp->private_data = cli;
+	return 0;
+}
+
+static int mi_disp_release(struct inode *inode, struct file *filp)
+{
+	struct mi_disp_client *cli = filp->private_data;
+	unsigned long flags;
+
+	if (!cli)
+		return 0;
+
+	spin_lock_irqsave(&cli->ctx->clients_lock, flags);
+	list_del(&cli->node);
+	spin_unlock_irqrestore(&cli->ctx->clients_lock, flags);
+	kfree(cli);
+	return 0;
+}
+
+static __poll_t mi_disp_poll(struct file *filp, struct poll_table_struct *wait)
+{
+	struct mi_disp_client *cli = filp->private_data;
+	unsigned long flags;
+	__poll_t mask = 0;
+
+	poll_wait(filp, &cli->wq, wait);
+	spin_lock_irqsave(&cli->lock, flags);
+	if (cli->head != cli->tail)
+		mask |= EPOLLIN | EPOLLRDNORM;
+	spin_unlock_irqrestore(&cli->lock, flags);
+	return mask;
+}
+
+static ssize_t mi_disp_read(struct file *filp, char __user *buf,
+			    size_t count, loff_t *ppos)
+{
+	struct mi_disp_client *cli = filp->private_data;
+	struct mi_disp_event_resp ev;
+	unsigned long flags;
+	ssize_t copied = 0;
+	int ret;
+
+	if (count < sizeof(ev))
+		return -EINVAL;
+
+	while (1) {
+		spin_lock_irqsave(&cli->lock, flags);
+		if (cli->head != cli->tail) {
+			ev = cli->queue[cli->tail];
+			cli->tail = (cli->tail + 1) % MI_DISP_CLIENT_QSIZE;
+			spin_unlock_irqrestore(&cli->lock, flags);
+
+			if (copy_to_user(buf + copied, &ev, sizeof(ev)))
+				return copied ? copied : -EFAULT;
+			copied += sizeof(ev);
+			if (count - copied < sizeof(ev))
+				break;
+			/* Return as soon as we drained queued events */
+			spin_lock_irqsave(&cli->lock, flags);
+			if (cli->head == cli->tail) {
+				spin_unlock_irqrestore(&cli->lock, flags);
+				break;
+			}
+			spin_unlock_irqrestore(&cli->lock, flags);
+			continue;
+		}
+		spin_unlock_irqrestore(&cli->lock, flags);
+
+		if (copied > 0)
+			break;
+		if (filp->f_flags & O_NONBLOCK)
+			return -EAGAIN;
+
+		ret = wait_event_interruptible(cli->wq,
+					       READ_ONCE(cli->head) != READ_ONCE(cli->tail));
+		if (ret)
+			return ret;
+	}
+
+	return copied;
+}
+
+static long mi_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	struct mi_disp_client *cli = filp->private_data;
+	struct vermeer_n11 *ctx = cli->ctx;
+	unsigned int nr = _IOC_NR(cmd);
+	unsigned long flags;
+
+	if (_IOC_TYPE(cmd) != 'D')
+		return -ENOTTY;
+
+	switch (nr) {
+	case 0: { /* GET_VERSION */
+		struct mi_disp_common_req req = { .flag = 0, .disp_id = 0, .value = 1 };
+
+		if (_IOC_SIZE(cmd) >= sizeof(req) &&
+		    copy_to_user((void __user *)arg, &req, sizeof(req)))
+			return -EFAULT;
+		return 0;
+	}
+	case 1: /* SET_FEATURE */
+	case 2: /* SET_DOZE_BRIGHTNESS */
+	case 9: /* WRITE_DSI_CMD */
+	case 10: /* READ_DSI_CMD */
+	case 12: /* SET_COUNT_INFO */
+	case 13: /* GET_FEATURE */
+		return 0;
+	case 3: { /* GET_DOZE_BRIGHTNESS */
+		struct mi_disp_common_req req = { 0 };
+
+		if (copy_to_user((void __user *)arg, &req, min_t(size_t, _IOC_SIZE(cmd), sizeof(req))))
+			return -EFAULT;
+		return 0;
+	}
+	case 6: { /* GET_FPS */
+		struct mi_disp_common_req req = { .flag = 0, .disp_id = 0, .value = 120 };
+
+		if (copy_to_user((void __user *)arg, &req, min_t(size_t, _IOC_SIZE(cmd), sizeof(req))))
+			return -EFAULT;
+		return 0;
+	}
+	case 7: { /* MI_DISP_IOCTL_REGISTER_EVENT (0x400c4407) */
+		struct mi_disp_event_req req;
+
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+			return -EFAULT;
+		if (req.type < BITS_PER_LONG) {
+			spin_lock_irqsave(&cli->lock, flags);
+			set_bit(req.type, &cli->event_mask);
+			if (req.disp_id == 0 && req.type == MI_DISP_EVENT_51_BRIGHTNESS) {
+				u16 bl = ctx->last_bl ? ctx->last_bl : 2048;
+
+				mi_disp_client_push_locked(cli, 0,
+							   MI_DISP_EVENT_51_BRIGHTNESS,
+							   (s32)bl);
+				wake_up_interruptible(&cli->wq);
+			}
+			spin_unlock_irqrestore(&cli->lock, flags);
+		}
+		pr_emerg("K70DISP: register_event disp=%d type=%u\n", req.disp_id, req.type);
+		return 0;
+	}
+	case 8: { /* MI_DISP_IOCTL_DEREGISTER_EVENT (0x400c4408) */
+		struct mi_disp_event_req req;
+
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+			return -EFAULT;
+		if (req.type < BITS_PER_LONG) {
+			spin_lock_irqsave(&cli->lock, flags);
+			clear_bit(req.type, &cli->event_mask);
+			spin_unlock_irqrestore(&cli->lock, flags);
+		}
+		return 0;
+	}
+	case 11: { /* GET_BRIGHTNESS */
+		struct mi_disp_common_req req = {
+			.flag = 0,
+			.disp_id = 0,
+			.value = ctx->last_bl ? ctx->last_bl : 2048,
+		};
+
+		if (copy_to_user((void __user *)arg, &req, min_t(size_t, _IOC_SIZE(cmd), sizeof(req))))
+			return -EFAULT;
+		return 0;
+	}
+	case 14: { /* MI_DISP_IOCTL_SET_LOCAL_HBM (0x400c440e) */
+		struct mi_disp_local_hbm_req req;
+		ktime_t t0;
+		s64 elapsed_us;
+		int ret;
+		s32 fod_evt;
+
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+			return -EFAULT;
+		if (req.disp_id != 0)
+			return 0;
+
+		t0 = ktime_get();
+		mutex_lock(&ctx->dsi_lock);
+		ret = vermeer_n11_send_lhbm_locked(ctx, req.local_hbm_value);
+		mutex_unlock(&ctx->dsi_lock);
+		elapsed_us = ktime_to_us(ktime_sub(ktime_get(), t0));
+		pr_emerg("K70DISP: lhbm_ioctl mode=%u rc=%d dt=%lldus bl=%u\n",
+			 req.local_hbm_value, ret, elapsed_us, ctx->last_bl);
+
+		if (!ret) {
+			if (req.local_hbm_value == MI_LHBM_OFF_FINGER_UP ||
+			    req.local_hbm_value == MI_LHBM_OFF_AUTH_STOP) {
+				fod_evt = 0x0;
+			} else {
+				/* Wait ~16ms (~2 frames @ 120Hz) for LHBM circle emission */
+				usleep_range(16000, 17500);
+				fod_evt = (req.local_hbm_value == MI_LHBM_ON_WHITE_110NIT) ?
+					  0xc : 0x8;
+			}
+			mi_disp_notify_clients(ctx, 0, MI_DISP_EVENT_FOD, fod_evt);
+			pr_emerg("K70DISP: fod_event notify val=0x%x (lhbm=%u)\n",
+				 fod_evt, req.local_hbm_value);
+		}
+		return ret;
+	}
+	default:
+		return 0;
+	}
+}
+
+static const struct file_operations mi_disp_fops = {
+	.owner = THIS_MODULE,
+	.open = mi_disp_open,
+	.release = mi_disp_release,
+	.poll = mi_disp_poll,
+	.read = mi_disp_read,
+	.unlocked_ioctl = mi_disp_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
+};
+
+static int vermeer_n11_mi_disp_init(struct vermeer_n11 *ctx)
+{
+	int ret;
+
+	ret = alloc_chrdev_region(&ctx->mi_devt, 0, 1, "disp_feature");
+	if (ret)
+		return ret;
+
+	cdev_init(&ctx->mi_cdev, &mi_disp_fops);
+	ctx->mi_cdev.owner = THIS_MODULE;
+	ret = cdev_add(&ctx->mi_cdev, ctx->mi_devt, 1);
+	if (ret)
+		goto err_unreg;
+
+	ctx->mi_class = class_create("mi_display");
+	if (IS_ERR(ctx->mi_class)) {
+		ret = PTR_ERR(ctx->mi_class);
+		goto err_cdev;
+	}
+
+	ctx->mi_feat_dev = device_create(ctx->mi_class, NULL, ctx->mi_devt,
+					 ctx, "disp_feature");
+	if (IS_ERR(ctx->mi_feat_dev)) {
+		ret = PTR_ERR(ctx->mi_feat_dev);
+		goto err_class;
+	}
+
+	/* Parent = mi_feat_dev so sysfs path matches SELinux rule:
+	 * /sys/devices/virtual/mi_display/disp_feature/disp-DSI-0/...
+	 */
+	ctx->mi_dsi0_dev = device_create_with_groups(ctx->mi_class,
+						     ctx->mi_feat_dev,
+						     MKDEV(0, 0), ctx,
+						     mi_dsi0_groups,
+						     "disp-DSI-0");
+	if (IS_ERR(ctx->mi_dsi0_dev)) {
+		ret = PTR_ERR(ctx->mi_dsi0_dev);
+		ctx->mi_dsi0_dev = NULL;
+		pr_emerg("K70DISP: disp-DSI-0 sysfs create failed rc=%d\n", ret);
+	}
+
+	pr_emerg("K70DISP: mi_display disp_feature + disp-DSI-0 registered\n");
+	return 0;
+
+err_class:
+	class_destroy(ctx->mi_class);
+	ctx->mi_class = NULL;
+err_cdev:
+	cdev_del(&ctx->mi_cdev);
+err_unreg:
+	unregister_chrdev_region(ctx->mi_devt, 1);
+	ctx->mi_devt = 0;
+	return ret;
+}
+
+static void vermeer_n11_mi_disp_exit(struct vermeer_n11 *ctx)
+{
+	if (ctx->mi_dsi0_dev)
+		device_unregister(ctx->mi_dsi0_dev);
+	if (ctx->mi_feat_dev)
+		device_destroy(ctx->mi_class, ctx->mi_devt);
+	if (ctx->mi_class)
+		class_destroy(ctx->mi_class);
+	if (ctx->mi_devt) {
+		cdev_del(&ctx->mi_cdev);
+		unregister_chrdev_region(ctx->mi_devt, 1);
+	}
+}
+
+static struct backlight_device *
+vermeer_n11_create_backlight(struct vermeer_n11 *ctx)
+{
+	struct device *dev = &ctx->dsi->dev;
+	const struct backlight_properties props = {
+		.type = BACKLIGHT_RAW,
+		.brightness = 2048,
+		.max_brightness = 4095,
+	};
+
+	return devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
+					      &vermeer_n11_bl_ops, &props);
+}
+
+static int vermeer_n11_probe(struct mipi_dsi_device *dsi)
+{
+	struct device *dev = &dsi->dev;
+	struct vermeer_n11 *ctx;
+	int ret;
+
+	ctx = devm_drm_panel_alloc(dev, struct vermeer_n11, panel,
+				   &vermeer_n11_funcs,
+				   DRM_MODE_CONNECTOR_DSI);
+	if (IS_ERR(ctx))
+		return PTR_ERR(ctx);
+
+	ctx->vddio = devm_regulator_get(dev, "vddio");
+	if (IS_ERR(ctx->vddio))
+		return dev_err_probe(dev, PTR_ERR(ctx->vddio), "Failed to get vddio\n");
+
+	ctx->vddd_gpio = devm_regulator_get(dev, "vddd-gpio");
+	if (IS_ERR(ctx->vddd_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->vddd_gpio), "Failed to get vddd-gpio\n");
+
+	ctx->vddd_l11b = devm_regulator_get(dev, "vddd-l11b");
+	if (IS_ERR(ctx->vddd_l11b))
+		return dev_err_probe(dev, PTR_ERR(ctx->vddd_l11b), "Failed to get vddd-l11b\n");
+
+	ctx->vci = devm_regulator_get(dev, "vci");
+	if (IS_ERR(ctx->vci))
+		return dev_err_probe(dev, PTR_ERR(ctx->vci), "Failed to get vci\n");
+
+	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
+	if (IS_ERR(ctx->reset_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
+				     "Failed to get reset-gpios\n");
+
+	ctx->dsi = dsi;
+	mutex_init(&ctx->dsi_lock);
+	spin_lock_init(&ctx->boled_lock);
+	spin_lock_init(&ctx->clients_lock);
+	INIT_LIST_HEAD(&ctx->clients);
+	ctx->last_bl = 2048;
+	INIT_DELAYED_WORK(&ctx->bl_work, vermeer_n11_bl_work_fn);
+	mipi_dsi_set_drvdata(dsi, ctx);
+
+	dsi->lanes = 4;
+	dsi->format = MIPI_DSI_FMT_RGB888;
+	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS;
+
+	ctx->panel.prepare_prev_first = true;
+	ctx->panel.backlight = vermeer_n11_create_backlight(ctx);
+	if (IS_ERR(ctx->panel.backlight))
+		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
+				     "Failed to create backlight\n");
+	device_create_file(&ctx->panel.backlight->dev, &dev_attr_boled_state);
+
+	drm_panel_add(&ctx->panel);
+
+	/* Verified from stock DTBO entry 53 + stock msm_drm.ko N11 quirk. */
+	dsi->dsc = &ctx->dsc;
+	dsi->dsc_slices_per_packet = 2;
+	ctx->dsc.dsc_version_major = 1;
+	ctx->dsc.dsc_version_minor = 2;
+	ctx->dsc.slice_height = 32;
+	ctx->dsc.slice_width = 720;
+	ctx->dsc.slice_count = 1440 / ctx->dsc.slice_width;
+	ctx->dsc.bits_per_component = 10;
+	ctx->dsc.bits_per_pixel = 8 << 4;
+	ctx->dsc.block_pred_enable = true;
+	ctx->dsc.first_line_bpg_offset = 13;
+
+	ret = mipi_dsi_attach(dsi);
+	if (ret < 0) {
+		drm_panel_remove(&ctx->panel);
+		vermeer_ice_note("n11_attach(rc=%d); ", ret);
+		return dev_err_probe(dev, ret, "Failed to attach to DSI host\n");
+	}
+
+	vermeer_n11_parse_cmdline_wp(ctx);
+	vermeer_n11_mi_disp_init(ctx);
+	vermeer_ice_note("n11_probe(rc=0); ");
+	return 0;
+}
+
+static void vermeer_n11_remove(struct mipi_dsi_device *dsi)
+{
+	struct vermeer_n11 *ctx = mipi_dsi_get_drvdata(dsi);
+
+	vermeer_n11_mi_disp_exit(ctx);
+	if (ctx->panel.backlight)
+		device_remove_file(&ctx->panel.backlight->dev, &dev_attr_boled_state);
+	cancel_delayed_work_sync(&ctx->bl_work);
+	mipi_dsi_detach(dsi);
+	drm_panel_remove(&ctx->panel);
+}
+
+static const struct of_device_id vermeer_n11_of_match[] = {
+	{ .compatible = "xiaomi,vermeer-n11-42-02-0a" },
+	{}
+};
+MODULE_DEVICE_TABLE(of, vermeer_n11_of_match);
+
+static struct mipi_dsi_driver vermeer_n11_driver = {
+	.probe = vermeer_n11_probe,
+	.remove = vermeer_n11_remove,
+	.driver = {
+		.name = "panel-xiaomi-vermeer-n11",
+		.of_match_table = vermeer_n11_of_match,
+	},
+};
+module_mipi_dsi_driver(vermeer_n11_driver);
+
+MODULE_DESCRIPTION("Xiaomi Redmi K70 (vermeer) N11 Novatek DSC panel driver");
+MODULE_LICENSE("GPL");

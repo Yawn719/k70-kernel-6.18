@@ -1215,8 +1215,7 @@ struct p9_fid *p9_client_walk(struct p9_fid *oldfid, uint16_t nwname,
 
 clunk_fid:
 	kfree(wqids);
-	if (fid != oldfid)
-		p9_fid_put(fid);
+	p9_fid_put(fid);
 	fid = NULL;
 
 error:

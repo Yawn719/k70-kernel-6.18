@@ -831,9 +831,6 @@
   netdev_increment_features
   netdev_lower_state_changed
   netdev_pick_tx
-  netif_close
-  netif_open
-  netif_set_mtu
   register_netdev
   vlan_uses_dev
   vlan_vid_add
@@ -1346,6 +1343,3 @@
   xa_erase
   xa_find
   xa_find_after
-
-# required by zram.ko
-  LZ4_decompress_safe_usingDict

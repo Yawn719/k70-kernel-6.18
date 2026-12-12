@@ -1177,7 +1177,6 @@ int topup_hyp_memcache(struct kvm_hyp_memcache *mc, unsigned long min_pages,
 	return __topup_hyp_memcache(mc, min_pages, hyp_mc_alloc_fn,
 				    kvm_host_pa, mc, order);
 }
-EXPORT_SYMBOL(topup_hyp_memcache);
 
 int topup_hyp_memcache_gfp(struct kvm_hyp_memcache *mc, unsigned long min_pages,
 			   unsigned long order, gfp_t gfp)
@@ -1506,11 +1505,6 @@ static void sanitise_mte_tags(struct kvm *kvm, kvm_pfn_t pfn,
 	if (!kvm_has_mte(kvm))
 		return;
 
-	if (is_zero_pfn(pfn)) {
-		WARN_ON_ONCE(nr_pages != 1);
-		return;
-	}
-
 	if (folio_test_hugetlb(folio)) {
 		/* Hugetlb has MTE flags set on head page only */
 		if (folio_try_hugetlb_mte_tagging(folio)) {
@@ -1795,12 +1789,10 @@ err_free_pages:
 }
 
 static int __pkvm_mem_abort_dmabuf(struct kvm_vcpu *vcpu, struct kvm_memory_slot *memslot,
-				   gfn_t gfn, long *__nr_pages, struct list_head *ppages)
+				   gfn_t gfn, u64 nr_pages, struct list_head *ppages)
 {
 	unsigned long hva = gfn_to_hva_memslot_prot(memslot, gfn, NULL);
-	long nr_ppages = 0, nr_pages = *__nr_pages;
 	struct kvm_pinned_page *ppage;
-	struct kvm *kvm = vcpu->kvm;
 	struct file *file;
 	struct page *page;
 	bool writable;
@@ -1809,21 +1801,13 @@ static int __pkvm_mem_abort_dmabuf(struct kvm_vcpu *vcpu, struct kvm_memory_slot
 	if (kvm_is_error_hva(hva))
 		return -EFAULT;
 
-	while (nr_pages) {
-		read_lock(&kvm->mmu_lock);
-		while (nr_pages && find_ppage(kvm, gfn << PAGE_SHIFT)) {
-			gfn++;
-			nr_pages--;
-		}
-		read_unlock(&kvm->mmu_lock);
-		if (!nr_pages)
-			break;
-
+	while (nr_pages--) {
+		file = NULL;
 		pfn = ___kvm_faultin_pfn(memslot, gfn, FOLL_WRITE, &writable, &page, &file);
-		if (is_error_pfn(pfn))
+		if (is_error_pfn(pfn) || !pfn_is_map_memory(pfn))
 			return -EFAULT;
 
-		if (!pfn_is_map_memory(pfn) || !writable || !file || !is_dma_buf_file(file)) {
+		if (!writable || !file || !is_dma_buf_file(file)) {
 			if (file)
 				fput(file);
 			kvm_release_page_clean(page);
@@ -1845,12 +1829,9 @@ static int __pkvm_mem_abort_dmabuf(struct kvm_vcpu *vcpu, struct kvm_memory_slot
 		ppage->slot = memslot;
 		list_add_tail(&ppage->list_node, ppages);
 
-		nr_ppages++;
 		gfn++;
-		nr_pages--;
+		hva += PAGE_SIZE;
 	}
-
-	*__nr_pages = nr_ppages;
 
 	return 0;
 }
@@ -2190,10 +2171,10 @@ static int pkvm_mem_abort(struct kvm_vcpu *vcpu, phys_addr_t fault_ipa, size_t s
 		if (!ret)
 			return ret;
 
-		ret = __pkvm_mem_abort_dmabuf(vcpu, memslot, gfn, &nr_pages, &ppages);
+		ret = __pkvm_mem_abort_dmabuf(vcpu, memslot, gfn, nr_pages, &ppages);
 		if (ret)
-			goto free_ppages;
-		goto donation;
+			goto free_pages;
+		goto topup;
 	} else if (ret) {
 		mmap_read_unlock(mm);
 		return ret;
@@ -2205,14 +2186,12 @@ static int pkvm_mem_abort(struct kvm_vcpu *vcpu, phys_addr_t fault_ipa, size_t s
 	if (ret) {
 		unpin_user_pages(pages, nr_pages);
 		goto free_pages;
-	}
-
-donation:
-	if (list_empty(&ppages)) {
+	} else if (list_empty(&ppages)) {
 		ret = 0;
 		goto free_pages;
 	}
 
+topup:
 	ret = __pkvm_topup_stage2_memcache(vcpu, &ppages);
 	if (ret)
 		goto free_ppages;
@@ -2442,12 +2421,9 @@ static int user_mem_abort(struct kvm_vcpu *vcpu, phys_addr_t fault_ipa,
 	 * Permission faults just need to update the existing leaf entry,
 	 * and so normally don't require allocations from the memcache. The
 	 * only exception to this is when dirty logging is enabled at runtime
-	 * and a fault needs to collapse a block entry into a table.
-	 * Under pKVM a permission fault can also collapse pages into a block,
-	 * which needs a fresh mapping object, and the hypervisor requires the
-	 * min-pages memcache even when the install allocates nothing.
+	 * and a write fault needs to collapse a block entry into a table.
 	 */
-	topup_memcache = !fault_is_perm || logging_active || is_protected_kvm_enabled();
+	topup_memcache = !fault_is_perm || (logging_active && write_fault);
 	ret = prepare_mmu_memcache(vcpu, topup_memcache, &memcache);
 	if (ret)
 		return ret;
@@ -3185,6 +3161,10 @@ void kvm_arch_flush_shadow_memslot(struct kvm *kvm,
 {
 	gpa_t gpa = slot->base_gfn << PAGE_SHIFT;
 	phys_addr_t size = slot->npages << PAGE_SHIFT;
+
+	/* Stage-2 is managed by hyp in protected mode. */
+	if (is_protected_kvm_enabled())
+		return;
 
 	write_lock(&kvm->mmu_lock);
 	kvm_stage2_unmap_range(&kvm->arch.mmu, gpa, size, true);

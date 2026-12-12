@@ -345,6 +345,7 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 {
 	unsigned int tlen = hlen + dlen;
 	unsigned long flags;
+	long remaining = 10 * HZ;
 	int ret = 0;
 
 	/* Reject packets that are too big */
@@ -377,13 +378,25 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 		/* Wait without holding the tx_lock */
 		spin_unlock_irqrestore(&glink->tx_lock, flags);
 
-		wait_event_timeout(glink->tx_avail_notify,
-				   qcom_glink_tx_avail(glink) >= tlen, 10 * HZ);
+		remaining = wait_event_timeout(glink->tx_avail_notify,
+					       READ_ONCE(glink->abort_tx) ||
+					       qcom_glink_tx_avail(glink) >= tlen,
+					       remaining);
 
 		spin_lock_irqsave(&glink->tx_lock, flags);
 
-		if (qcom_glink_tx_avail(glink) >= tlen)
+		if (glink->abort_tx) {
+			ret = -EIO;
+			goto out;
+		}
+
+		if (qcom_glink_tx_avail(glink) >= tlen) {
 			glink->sent_read_notify = false;
+		} else if (!remaining) {
+			glink->sent_read_notify = false;
+			ret = -ETIMEDOUT;
+			goto out;
+		}
 	}
 
 	qcom_glink_tx_write(glink, hdr, hlen, data, dlen);
@@ -1964,9 +1977,7 @@ void qcom_glink_native_remove(struct qcom_glink *glink)
 	int cid;
 	int ret;
 
-	qcom_glink_cancel_rx_work(glink);
-
-	/* Fail all attempts at sending messages */
+	/* Abort TX before joining RX work, which can itself be sending. */
 	spin_lock_irqsave(&glink->tx_lock, flags);
 	glink->abort_tx = true;
 	wake_up_all(&glink->tx_avail_notify);
@@ -1977,6 +1988,8 @@ void qcom_glink_native_remove(struct qcom_glink *glink)
 	idr_for_each_entry(&glink->lcids, channel, cid)
 		qcom_glink_intent_req_abort(channel);
 	spin_unlock_irqrestore(&glink->idr_lock, flags);
+
+	qcom_glink_cancel_rx_work(glink);
 
 	ret = device_for_each_child(glink->dev, NULL, qcom_glink_remove_device);
 	if (ret)

@@ -16,10 +16,55 @@
 
 /* Local Definitions and Declarations */
 
-static const struct nla_policy rmnet_policy[IFLA_RMNET_MAX + 1] = {
-	[IFLA_RMNET_MUX_ID]	= { .type = NLA_U16 },
-	[IFLA_RMNET_FLAGS]	= { .len = sizeof(struct ifla_rmnet_flags) },
+/* Stock Qualcomm rmnet_core.ko vendor RTNL attributes (attrs 3..5) */
+#define IFLA_RMNET_VENDOR_QMI_FLOW	3
+#define IFLA_RMNET_VENDOR_UL_AGG	4
+#define IFLA_RMNET_VENDOR_LL_MODE	5
+#define IFLA_RMNET_VENDOR_MAX		5
+
+struct rmnet_vendor_ul_agg {
+	u16 size;
+	u8 count;
+	u8 features;
+	u32 time_ns;
+} __packed;
+
+static const struct nla_policy rmnet_policy[IFLA_RMNET_VENDOR_MAX + 1] = {
+	[IFLA_RMNET_MUX_ID]		= { .type = NLA_U16 },
+	[IFLA_RMNET_FLAGS]		= { .len = sizeof(struct ifla_rmnet_flags) },
+	[IFLA_RMNET_VENDOR_QMI_FLOW]	= { .type = NLA_UNSPEC },
+	[IFLA_RMNET_VENDOR_UL_AGG]	= { .len = sizeof(struct rmnet_vendor_ul_agg) },
+	[IFLA_RMNET_VENDOR_LL_MODE]	= { .type = NLA_U8 },
 };
+
+/* Translate QTI downstream IFLA_RMNET_FLAGS bit layout to mainline flags.
+ * Downstream QTI rmnet_core.ko/netmgrd uses bit 5 for ingress coalescing,
+ * bit 6 for EGRESS_MAP_CKSUMV5 (mainline uses bit 5), bit 7 for ingress v5
+ * / ULSO, and bits 26..31 for DL marker & UL aggregation, and librmnetctl
+ * sends mask == flags to replace port->data_format.
+ */
+static u32 rmnet_apply_flags(u32 cur_format, const struct ifla_rmnet_flags *f)
+{
+	u32 raw = f->flags & f->mask;
+	u32 out;
+
+	if (raw & (BIT(6) | BIT(7) | 0xFC000000U)) {
+		out = raw & (RMNET_FLAGS_INGRESS_DEAGGREGATION |
+			     RMNET_FLAGS_INGRESS_MAP_COMMANDS |
+			     RMNET_FLAGS_INGRESS_MAP_CKSUMV4 |
+			     RMNET_FLAGS_EGRESS_MAP_CKSUMV4);
+		if (raw & (BIT(4) | BIT(5) | BIT(7)))
+			out |= RMNET_FLAGS_INGRESS_MAP_CKSUMV5;
+		if (raw & BIT(6))
+			out |= RMNET_FLAGS_EGRESS_MAP_CKSUMV5;
+		return out;
+	}
+
+	out = cur_format;
+	out &= ~f->mask;
+	out |= raw;
+	return out;
+}
 
 static int rmnet_is_real_dev_registered(const struct net_device *real_dev)
 {
@@ -143,6 +188,11 @@ static int rmnet_newlink(struct net_device *dev,
 		return -ENODEV;
 	}
 
+	if (!data || !data[IFLA_RMNET_MUX_ID]) {
+		NL_SET_ERR_MSG_MOD(extack, "MUX ID not specified");
+		return -EINVAL;
+	}
+
 	ep = kzalloc(sizeof(*ep), GFP_KERNEL);
 	if (!ep)
 		return -ENOMEM;
@@ -171,12 +221,15 @@ static int rmnet_newlink(struct net_device *dev,
 		struct ifla_rmnet_flags *flags;
 
 		flags = nla_data(data[IFLA_RMNET_FLAGS]);
-		data_format &= ~flags->mask;
-		data_format |= flags->flags & flags->mask;
+		data_format = rmnet_apply_flags(data_format, flags);
+	} else if (port->nr_rmnet_devs > 1) {
+		data_format = port->data_format;
 	}
 
 	netdev_dbg(dev, "data format [0x%08X]\n", data_format);
 	port->data_format = data_format;
+	pr_emerg("K70MODEM: rmnet_newlink dev=%s real=%s mux=%u fmt=0x%x\n",
+		 dev->name, real_dev->name, mux_id, port->data_format);
 
 	return 0;
 
@@ -188,6 +241,69 @@ err1:
 err0:
 	kfree(ep);
 	return err;
+}
+
+/* Create a rmnet virtual device on top of @real_dev from kernel context.
+ * Used to emulate the stock QTI behaviour where the IPA net device manager
+ * creates rmnet_dataN links in response to RMNET_IOCTL_EXT_ADD_MUX_CHANNEL.
+ * Caller must hold RTNL.
+ */
+struct net_device *rmnet_create_vnd_link(struct net_device *real_dev,
+					 u16 mux_id, const char *name,
+					 u32 data_format)
+{
+	struct net_device *dev;
+	struct rmnet_endpoint *ep;
+	struct rmnet_port *port;
+	int err;
+
+	if (!name || mux_id >= RMNET_MAX_LOGICAL_EP)
+		return ERR_PTR(-EINVAL);
+
+	dev = alloc_netdev(sizeof(struct rmnet_priv), name, NET_NAME_UNKNOWN,
+			   rmnet_vnd_setup);
+	if (!dev)
+		return ERR_PTR(-ENOMEM);
+
+	ep = kzalloc(sizeof(*ep), GFP_KERNEL);
+	if (!ep) {
+		free_netdev(dev);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	err = rmnet_register_real_device(real_dev, NULL);
+	if (err)
+		goto err_free_ep;
+
+	port = rmnet_get_port_rtnl(real_dev);
+
+	err = rmnet_vnd_newlink(mux_id, dev, port, real_dev, ep, NULL);
+	if (err) {
+		free_netdev(dev);
+		goto err_unreg_real;
+	}
+
+	err = netdev_upper_dev_link(real_dev, dev, NULL);
+	if (err < 0) {
+		unregister_netdevice(dev);
+		rmnet_vnd_dellink(mux_id, port, ep);
+		goto err_unreg_real;
+	}
+
+	port->rmnet_mode = RMNET_EPMODE_VND;
+	port->rmnet_dev = dev;
+	hlist_add_head_rcu(&ep->hlnode, &port->muxed_ep[mux_id]);
+	port->data_format = data_format;
+
+	pr_emerg("K70MODEM: rmnet_create_vnd %s real=%s mux=%u fmt=0x%x\n",
+		 dev->name, real_dev->name, mux_id, data_format);
+	return dev;
+
+err_unreg_real:
+	rmnet_unregister_real_device(real_dev);
+err_free_ep:
+	kfree(ep);
+	return ERR_PTR(err);
 }
 
 static void rmnet_dellink(struct net_device *dev, struct list_head *head)
@@ -213,8 +329,8 @@ static void rmnet_dellink(struct net_device *dev, struct list_head *head)
 	ep = rmnet_get_endpoint(real_port, mux_id);
 	if (ep) {
 		hlist_del_init_rcu(&ep->hlnode);
-		real_port->nr_rmnet_devs--;
-		kfree_rcu(ep, rcu);
+		rmnet_vnd_dellink(mux_id, real_port, ep);
+		kfree(ep);
 	}
 
 	netdev_upper_dev_unlink(real_dev, dev);
@@ -238,9 +354,9 @@ static void rmnet_force_unassociate_device(struct net_device *real_dev)
 		hash_for_each_safe(port->muxed_ep, bkt_ep, tmp_ep, ep, hlnode) {
 			unregister_netdevice_queue(ep->egress_dev, &list);
 			netdev_upper_dev_unlink(real_dev, ep->egress_dev);
+			rmnet_vnd_dellink(ep->mux_id, port, ep);
 			hlist_del_init_rcu(&ep->hlnode);
-			port->nr_rmnet_devs--;
-			kfree_rcu(ep, rcu);
+			kfree(ep);
 		}
 		rmnet_unregister_real_device(real_dev);
 		unregister_netdevice_many(&list);
@@ -282,15 +398,17 @@ static int rmnet_rtnl_validate(struct nlattr *tb[], struct nlattr *data[],
 {
 	u16 mux_id;
 
-	if (!data || !data[IFLA_RMNET_MUX_ID]) {
-		NL_SET_ERR_MSG_MOD(extack, "MUX ID not specified");
+	if (!data) {
+		NL_SET_ERR_MSG_MOD(extack, "RMNET data not specified");
 		return -EINVAL;
 	}
 
-	mux_id = nla_get_u16(data[IFLA_RMNET_MUX_ID]);
-	if (mux_id > (RMNET_MAX_LOGICAL_EP - 1)) {
-		NL_SET_ERR_MSG_MOD(extack, "invalid MUX ID");
-		return -ERANGE;
+	if (data[IFLA_RMNET_MUX_ID]) {
+		mux_id = nla_get_u16(data[IFLA_RMNET_MUX_ID]);
+		if (mux_id > (RMNET_MAX_LOGICAL_EP - 1)) {
+			NL_SET_ERR_MSG_MOD(extack, "invalid MUX ID");
+			return -ERANGE;
+		}
 	}
 
 	return 0;
@@ -304,6 +422,7 @@ static int rmnet_changelink(struct net_device *dev, struct nlattr *tb[],
 	struct net_device *real_dev;
 	struct rmnet_port *port;
 	u16 mux_id;
+	static atomic_t chg_log_n = ATOMIC_INIT(0);
 
 	if (!dev)
 		return -ENODEV;
@@ -345,8 +464,12 @@ static int rmnet_changelink(struct net_device *dev, struct nlattr *tb[],
 
 		old_data_format = port->data_format;
 		flags = nla_data(data[IFLA_RMNET_FLAGS]);
-		port->data_format &= ~flags->mask;
-		port->data_format |= flags->flags & flags->mask;
+		port->data_format = rmnet_apply_flags(old_data_format, flags);
+
+		if (atomic_inc_return(&chg_log_n) <= 25)
+			pr_emerg("K70MODEM: rmnet_changelink dev=%s raw=0x%x/0x%x -> fmt=0x%x\n",
+				 dev->name, flags->flags, flags->mask,
+				 port->data_format);
 
 		if (rmnet_vnd_update_dev_mtu(port, real_dev)) {
 			port->data_format = old_data_format;
@@ -354,6 +477,22 @@ static int rmnet_changelink(struct net_device *dev, struct nlattr *tb[],
 			return -EINVAL;
 		}
 	}
+
+	if (data[IFLA_RMNET_VENDOR_UL_AGG]) {
+		struct rmnet_vendor_ul_agg *agg = nla_data(data[IFLA_RMNET_VENDOR_UL_AGG]);
+
+		/* Keep UL agg count at 1 because IPA AP_MODEM_TX does not
+		 * enable hardware UL deaggregation on this driver.
+		 */
+		if (atomic_inc_return(&chg_log_n) <= 30)
+			pr_emerg("K70MODEM: rmnet_changelink dev=%s ul_agg size=%u cnt=%u feat=0x%x time=%u (kept cnt=1)\n",
+				 dev->name, agg->size, agg->count,
+				 agg->features, agg->time_ns);
+	}
+
+	if (data[IFLA_RMNET_VENDOR_QMI_FLOW] && atomic_inc_return(&chg_log_n) <= 35)
+		pr_emerg("K70MODEM: rmnet_changelink dev=%s qmi_flow len=%d\n",
+			 dev->name, nla_len(data[IFLA_RMNET_VENDOR_QMI_FLOW]));
 
 	return 0;
 }
@@ -399,7 +538,7 @@ nla_put_failure:
 
 struct rtnl_link_ops rmnet_link_ops __read_mostly = {
 	.kind		= "rmnet",
-	.maxtype	= IFLA_RMNET_MAX,
+	.maxtype	= IFLA_RMNET_VENDOR_MAX,
 	.priv_size	= sizeof(struct rmnet_priv),
 	.setup		= rmnet_vnd_setup,
 	.validate	= rmnet_rtnl_validate,

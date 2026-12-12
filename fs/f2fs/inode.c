@@ -9,7 +9,6 @@
 #include <linux/f2fs_fs.h>
 #include <linux/writeback.h>
 #include <linux/sched/mm.h>
-#include <linux/swap.h>
 #include <linux/lz4.h>
 #include <linux/zstd.h>
 
@@ -24,18 +23,6 @@
 #ifdef CONFIG_F2FS_FS_COMPRESSION
 extern const struct address_space_operations f2fs_compress_aops;
 #endif
-
-#define NUM_PREALLOC_EVICT_INODE_WORK 8
-
-static struct kmem_cache *evict_inode_work_cache;
-static mempool_t *evict_inode_work_pool;
-
-struct evict_inode_work {
-	struct work_struct work;
-	struct f2fs_sb_info *sbi;
-	nid_t ino;
-	unsigned int add_ino_entry_bits;
-};
 
 void f2fs_mark_inode_dirty_sync(struct inode *inode, bool sync)
 {
@@ -82,9 +69,9 @@ void f2fs_set_inode_flags(struct inode *inode)
 			S_ENCRYPTED|S_VERITY|S_CASEFOLD);
 }
 
-static void __get_inode_rdev(struct inode *inode, struct f2fs_cached_block *ientry)
+static void __get_inode_rdev(struct inode *inode, struct folio *node_folio)
 {
-	__le32 *addr = get_dnode_addr(inode, ientry);
+	__le32 *addr = get_dnode_addr(inode, node_folio);
 
 	if (S_ISCHR(inode->i_mode) || S_ISBLK(inode->i_mode) ||
 			S_ISFIFO(inode->i_mode) || S_ISSOCK(inode->i_mode)) {
@@ -95,9 +82,9 @@ static void __get_inode_rdev(struct inode *inode, struct f2fs_cached_block *ient
 	}
 }
 
-static void __set_inode_rdev(struct inode *inode, struct f2fs_cached_block *ientry)
+static void __set_inode_rdev(struct inode *inode, struct folio *node_folio)
 {
-	__le32 *addr = get_dnode_addr(inode, ientry);
+	__le32 *addr = get_dnode_addr(inode, node_folio);
 
 	if (S_ISCHR(inode->i_mode) || S_ISBLK(inode->i_mode)) {
 		if (old_valid_dev(inode->i_rdev)) {
@@ -111,33 +98,34 @@ static void __set_inode_rdev(struct inode *inode, struct f2fs_cached_block *ient
 	}
 }
 
-static void __recover_inline_status(struct inode *inode, struct f2fs_cached_block *ientry)
+static void __recover_inline_status(struct inode *inode, struct folio *ifolio)
 {
-	void *inline_data = inline_data_addr(inode, ientry);
+	void *inline_data = inline_data_addr(inode, ifolio);
 	__le32 *start = inline_data;
 	__le32 *end = start + MAX_INLINE_DATA(inode) / sizeof(__le32);
 
 	while (start < end) {
 		if (*start++) {
-			f2fs_cache_wait_writeback(ientry);
+			f2fs_folio_wait_writeback(ifolio, NODE, true, true);
 
 			set_inode_flag(inode, FI_DATA_EXIST);
-			set_raw_inline(inode, F2FS_INODE(ientry));
-			f2fs_mark_cache_dirty(ientry);
+			set_raw_inline(inode, F2FS_INODE(ifolio));
+			folio_mark_dirty(ifolio);
 			return;
 		}
 	}
 	return;
 }
 
-static bool f2fs_enable_inode_chksum(struct f2fs_sb_info *sbi, struct f2fs_cached_block *entry)
+static
+bool f2fs_enable_inode_chksum(struct f2fs_sb_info *sbi, struct folio *folio)
 {
-	struct f2fs_inode *ri = F2FS_INODE(entry);
+	struct f2fs_inode *ri = &F2FS_NODE(folio)->i;
 
 	if (!f2fs_sb_has_inode_chksum(sbi))
 		return false;
 
-	if (!IS_INODE(sbi, entry) || !(ri->i_inline & F2FS_EXTRA_ATTR))
+	if (!IS_INODE(folio) || !(ri->i_inline & F2FS_EXTRA_ATTR))
 		return false;
 
 	if (!F2FS_FITS_IN_INODE(ri, le16_to_cpu(ri->i_extra_isize),
@@ -147,10 +135,11 @@ static bool f2fs_enable_inode_chksum(struct f2fs_sb_info *sbi, struct f2fs_cache
 	return true;
 }
 
-static __u32 f2fs_inode_chksum(struct f2fs_sb_info *sbi, struct f2fs_cached_block *entry)
+static __u32 f2fs_inode_chksum(struct f2fs_sb_info *sbi, struct folio *folio)
 {
-	struct f2fs_inode *ri = F2FS_INODE(entry);
-	__le32 ino = F2FS_NODE_FOOTER(sbi, entry)->ino;
+	struct f2fs_node *node = F2FS_NODE(folio);
+	struct f2fs_inode *ri = &node->i;
+	__le32 ino = node->footer.ino;
 	__le32 gen = ri->i_generation;
 	__u32 chksum, chksum_seed;
 	__u32 dummy_cs = 0;
@@ -164,11 +153,11 @@ static __u32 f2fs_inode_chksum(struct f2fs_sb_info *sbi, struct f2fs_cached_bloc
 	chksum = f2fs_chksum(chksum, (__u8 *)&dummy_cs, cs_size);
 	offset += cs_size;
 	chksum = f2fs_chksum(chksum, (__u8 *)ri + offset,
-			     F2FS_BLKSIZE(sbi) - offset);
+			     F2FS_BLKSIZE - offset);
 	return chksum;
 }
 
-bool f2fs_inode_chksum_verify(struct f2fs_sb_info *sbi, struct f2fs_cached_block *entry)
+bool f2fs_inode_chksum_verify(struct f2fs_sb_info *sbi, struct folio *folio)
 {
 	struct f2fs_inode *ri;
 	__u32 provided, calculated;
@@ -176,33 +165,35 @@ bool f2fs_inode_chksum_verify(struct f2fs_sb_info *sbi, struct f2fs_cached_block
 	if (unlikely(is_sbi_flag_set(sbi, SBI_IS_SHUTDOWN)))
 		return true;
 
-	if (!f2fs_enable_inode_chksum(sbi, entry))
-		return true;
-#ifndef CONFIG_F2FS_CHECK_FS
-	if (f2fs_cache_test_dirty(entry) || f2fs_cache_test_writeback(entry))
-		return true;
+#ifdef CONFIG_F2FS_CHECK_FS
+	if (!f2fs_enable_inode_chksum(sbi, folio))
+#else
+	if (!f2fs_enable_inode_chksum(sbi, folio) ||
+			folio_test_dirty(folio) ||
+			folio_test_writeback(folio))
 #endif
+		return true;
 
-	ri = F2FS_INODE(entry);
+	ri = &F2FS_NODE(folio)->i;
 	provided = le32_to_cpu(ri->i_inode_checksum);
-	calculated = f2fs_inode_chksum(sbi, entry);
+	calculated = f2fs_inode_chksum(sbi, folio);
 
 	if (provided != calculated)
-		f2fs_warn(sbi, "checksum invalid, nid = %lu, ino_of_node = %u, %x vs. %x",
-			  entry->index, ino_of_node(sbi, entry),
+		f2fs_warn(sbi, "checksum invalid, nid = %lu, ino_of_node = %x, %x vs. %x",
+			  folio->index, ino_of_node(folio),
 			  provided, calculated);
 
 	return provided == calculated;
 }
 
-void f2fs_inode_chksum_set(struct f2fs_sb_info *sbi, struct f2fs_cached_block *entry)
+void f2fs_inode_chksum_set(struct f2fs_sb_info *sbi, struct folio *folio)
 {
-	struct f2fs_inode *ri = F2FS_INODE(entry);
+	struct f2fs_inode *ri = &F2FS_NODE(folio)->i;
 
-	if (!f2fs_enable_inode_chksum(sbi, entry))
+	if (!f2fs_enable_inode_chksum(sbi, folio))
 		return;
 
-	ri->i_inode_checksum = cpu_to_le32(f2fs_inode_chksum(sbi, entry));
+	ri->i_inode_checksum = cpu_to_le32(f2fs_inode_chksum(sbi, folio));
 }
 
 static bool sanity_check_compress_inode(struct inode *inode,
@@ -218,11 +209,11 @@ static bool sanity_check_compress_inode(struct inode *inode,
 		return false;
 	}
 	if (le64_to_cpu(ri->i_compr_blocks) >
-			SECTOR_TO_BLOCK(sbi, inode->i_blocks)) {
+			SECTOR_TO_BLOCK(inode->i_blocks)) {
 		f2fs_warn(sbi,
 			"%s: inode (ino=%lx) has inconsistent i_compr_blocks:%llu, i_blocks:%llu, run fsck to fix",
 			__func__, inode->i_ino, le64_to_cpu(ri->i_compr_blocks),
-			SECTOR_TO_BLOCK(sbi, inode->i_blocks));
+			SECTOR_TO_BLOCK(inode->i_blocks));
 		return false;
 	}
 	if (ri->i_log_cluster_size < MIN_COMPRESS_LOG_SIZE ||
@@ -277,29 +268,28 @@ err_level:
 	return false;
 }
 
-static bool sanity_check_inode(struct inode *inode,
-			struct f2fs_cached_block *node_entry)
+static bool sanity_check_inode(struct inode *inode, struct folio *node_folio)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct f2fs_inode_info *fi = F2FS_I(inode);
-	struct f2fs_inode *ri = F2FS_INODE(node_entry);
+	struct f2fs_inode *ri = F2FS_INODE(node_folio);
 	unsigned long long iblocks;
 
-	iblocks = le64_to_cpu(ri->i_blocks);
+	iblocks = le64_to_cpu(F2FS_INODE(node_folio)->i_blocks);
 	if (!iblocks) {
 		f2fs_warn(sbi, "%s: corrupted inode i_blocks i_ino=%lx iblocks=%llu, run fsck to fix.",
 			  __func__, inode->i_ino, iblocks);
 		return false;
 	}
 
-	if (ino_of_node(sbi, node_entry) != nid_of_node(sbi, node_entry)) {
+	if (ino_of_node(node_folio) != nid_of_node(node_folio)) {
 		f2fs_warn(sbi, "%s: corrupted inode footer i_ino=%lx, ino,nid: [%u, %u] run fsck to fix.",
 			  __func__, inode->i_ino,
-			  ino_of_node(sbi, node_entry), nid_of_node(sbi, node_entry));
+			  ino_of_node(node_folio), nid_of_node(node_folio));
 		return false;
 	}
 
-	if (ino_of_node(sbi, node_entry) == fi->i_xattr_nid) {
+	if (ino_of_node(node_folio) == fi->i_xattr_nid) {
 		f2fs_warn(sbi, "%s: corrupted inode i_ino=%lx, xnid=%x, run fsck to fix.",
 			  __func__, inode->i_ino, fi->i_xattr_nid);
 		return false;
@@ -335,13 +325,12 @@ static bool sanity_check_inode(struct inode *inode,
 	}
 
 	if (f2fs_sb_has_flexible_inline_xattr(sbi) &&
-		(fi->i_inline_xattr_size > MAX_INLINE_XATTR_SIZE(i_blocksize(inode)) ||
+		(fi->i_inline_xattr_size > MAX_INLINE_XATTR_SIZE ||
 		(f2fs_has_inline_xattr(inode) &&
 		fi->i_inline_xattr_size < MIN_INLINE_XATTR_SIZE))) {
-		f2fs_warn(sbi, "%s: inode (ino=%lx) has corrupted i_inline_xattr_size: %d, min: %zu, max: %zu",
+		f2fs_warn(sbi, "%s: inode (ino=%lx) has corrupted i_inline_xattr_size: %d, min: %zu, max: %lu",
 			  __func__, inode->i_ino, fi->i_inline_xattr_size,
-			  MIN_INLINE_XATTR_SIZE,
-			  (size_t)MAX_INLINE_XATTR_SIZE(i_blocksize(inode)));
+			  MIN_INLINE_XATTR_SIZE, MAX_INLINE_XATTR_SIZE);
 		return false;
 	}
 
@@ -373,7 +362,7 @@ static bool sanity_check_inode(struct inode *inode,
 		}
 	}
 
-	if (f2fs_sanity_check_inline_data(inode, node_entry)) {
+	if (f2fs_sanity_check_inline_data(inode, node_folio)) {
 		f2fs_warn(sbi, "%s: inode (ino=%lx, mode=%u) should not have inline_data, run fsck to fix",
 			  __func__, inode->i_ino, inode->i_mode);
 		return false;
@@ -426,7 +415,7 @@ static int do_read_inode(struct inode *inode)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct f2fs_inode_info *fi = F2FS_I(inode);
-	struct f2fs_cached_block *node_entry;
+	struct folio *node_folio;
 	struct f2fs_inode *ri;
 	projid_t i_projid;
 
@@ -434,19 +423,18 @@ static int do_read_inode(struct inode *inode)
 	if (f2fs_check_nid_range(sbi, inode->i_ino))
 		return -EINVAL;
 
-	node_entry = f2fs_get_inode_cache(sbi, inode->i_ino);
-	if (IS_ERR(node_entry))
-		return PTR_ERR(node_entry);
+	node_folio = f2fs_get_inode_folio(sbi, inode->i_ino);
+	if (IS_ERR(node_folio))
+		return PTR_ERR(node_folio);
 
-	ri = F2FS_INODE(node_entry);
+	ri = F2FS_INODE(node_folio);
 
 	inode->i_mode = le16_to_cpu(ri->i_mode);
 	i_uid_write(inode, le32_to_cpu(ri->i_uid));
 	i_gid_write(inode, le32_to_cpu(ri->i_gid));
 	set_nlink(inode, le32_to_cpu(ri->i_links));
 	inode->i_size = le64_to_cpu(ri->i_size);
-	inode->i_blocks = SECTOR_FROM_BLOCK(sbi,
-			le64_to_cpu(ri->i_blocks) - 1);
+	inode->i_blocks = SECTOR_FROM_BLOCK(le64_to_cpu(ri->i_blocks) - 1);
 
 	inode_set_atime(inode, le64_to_cpu(ri->i_atime),
 			le32_to_cpu(ri->i_atime_nsec));
@@ -489,8 +477,8 @@ static int do_read_inode(struct inode *inode)
 		fi->i_inline_xattr_size = 0;
 	}
 
-	if (!sanity_check_inode(inode, node_entry)) {
-		f2fs_put_cache(node_entry, true);
+	if (!sanity_check_inode(inode, node_folio)) {
+		f2fs_folio_put(node_folio, true);
 		set_sbi_flag(sbi, SBI_NEED_FSCK);
 		f2fs_handle_error(sbi, ERROR_CORRUPTED_INODE);
 		return -EFSCORRUPTED;
@@ -498,17 +486,17 @@ static int do_read_inode(struct inode *inode)
 
 	/* check data exist */
 	if (f2fs_has_inline_data(inode) && !f2fs_exist_data(inode))
-		__recover_inline_status(inode, node_entry);
+		__recover_inline_status(inode, node_folio);
 
 	/* try to recover cold bit for non-dir inode */
-	if (!S_ISDIR(inode->i_mode) && !is_cold_node(sbi, node_entry)) {
-		f2fs_cache_wait_writeback(node_entry);
-		set_cold_node(sbi, node_entry, false);
-		f2fs_mark_cache_dirty(node_entry);
+	if (!S_ISDIR(inode->i_mode) && !is_cold_node(node_folio)) {
+		f2fs_folio_wait_writeback(node_folio, NODE, true, true);
+		set_cold_node(node_folio, false);
+		folio_mark_dirty(node_folio);
 	}
 
 	/* get rdev by using inline_info */
-	__get_inode_rdev(inode, node_entry);
+	__get_inode_rdev(inode, node_folio);
 
 	if (!f2fs_need_inode_block_update(sbi, inode->i_ino))
 		fi->last_disk_size = inode->i_size;
@@ -551,17 +539,17 @@ static int do_read_inode(struct inode *inode)
 
 	init_idisk_time(inode);
 
-	if (!sanity_check_extent_cache(inode, node_entry)) {
-		f2fs_put_cache(node_entry, true);
+	if (!sanity_check_extent_cache(inode, node_folio)) {
+		f2fs_folio_put(node_folio, true);
 		f2fs_handle_error(sbi, ERROR_CORRUPTED_INODE);
 		return -EFSCORRUPTED;
 	}
 
 	/* Need all the flag bits */
-	f2fs_init_read_extent_tree(inode, node_entry);
+	f2fs_init_read_extent_tree(inode, node_folio);
 	f2fs_init_age_extent_tree(inode);
 
-	f2fs_put_cache(node_entry, true);
+	f2fs_folio_put(node_folio, true);
 
 	stat_inc_inline_xattr(inode);
 	stat_inc_inline_inode(inode);
@@ -570,6 +558,17 @@ static int do_read_inode(struct inode *inode)
 	stat_add_compr_blocks(inode, atomic_read(&fi->i_compr_blocks));
 
 	return 0;
+}
+
+static bool is_meta_ino(struct f2fs_sb_info *sbi, unsigned int ino)
+{
+	if (ino == F2FS_NODE_INO(sbi) || ino == F2FS_META_INO(sbi))
+		return true;
+#ifdef CONFIG_F2FS_FS_COMPRESSION
+	if (test_opt(sbi, COMPRESS_CACHE) && ino == F2FS_COMPRESS_INO(sbi))
+		return true;
+#endif
+	return false;
 }
 
 struct inode *f2fs_iget(struct super_block *sb, unsigned long ino)
@@ -583,17 +582,47 @@ struct inode *f2fs_iget(struct super_block *sb, unsigned long ino)
 		return ERR_PTR(-ENOMEM);
 
 	if (!(inode->i_state & I_NEW)) {
+		if (is_meta_ino(sbi, ino)) {
+			f2fs_err(sbi, "inaccessible inode: %lu, run fsck to repair", ino);
+			set_sbi_flag(sbi, SBI_NEED_FSCK);
+			ret = -EFSCORRUPTED;
+			trace_f2fs_iget_exit(inode, ret);
+			iput(inode);
+			f2fs_handle_error(sbi, ERROR_CORRUPTED_INODE);
+			return ERR_PTR(ret);
+		}
+
 		trace_f2fs_iget(inode);
 		return inode;
 	}
 
+	if (is_meta_ino(sbi, ino))
+		goto make_now;
+
 	ret = do_read_inode(inode);
 	if (ret)
 		goto bad_inode;
-
+make_now:
 	f2fs_set_inode_flags(inode);
 
-	if (S_ISREG(inode->i_mode)) {
+	if (ino == F2FS_NODE_INO(sbi)) {
+		inode->i_mapping->a_ops = &f2fs_node_aops;
+		mapping_set_gfp_mask(inode->i_mapping, GFP_NOFS);
+	} else if (ino == F2FS_META_INO(sbi)) {
+		inode->i_mapping->a_ops = &f2fs_meta_aops;
+		mapping_set_gfp_mask(inode->i_mapping, GFP_NOFS);
+	} else if (ino == F2FS_COMPRESS_INO(sbi)) {
+#ifdef CONFIG_F2FS_FS_COMPRESSION
+		inode->i_mapping->a_ops = &f2fs_compress_aops;
+		/*
+		 * generic_error_remove_folio only truncates pages of regular
+		 * inode
+		 */
+		inode->i_mode |= S_IFREG;
+#endif
+		mapping_set_gfp_mask(inode->i_mapping,
+			GFP_NOFS | __GFP_HIGHMEM | __GFP_MOVABLE);
+	} else if (S_ISREG(inode->i_mode)) {
 		inode->i_op = &f2fs_file_inode_operations;
 		inode->i_fop = &f2fs_file_operations;
 		inode->i_mapping->a_ops = &f2fs_dblock_aops;
@@ -605,9 +634,6 @@ struct inode *f2fs_iget(struct super_block *sb, unsigned long ino)
 		inode->i_fop = &f2fs_dir_operations;
 		inode->i_mapping->a_ops = &f2fs_dblock_aops;
 		mapping_set_gfp_mask(inode->i_mapping, GFP_NOFS);
-
-		/* Let's prepare APPEND/UPDATE_INO before future access. */
-		flush_workqueue(sbi->evict_wq);
 	} else if (S_ISLNK(inode->i_mode)) {
 		if (file_is_encrypt(inode))
 			inode->i_op = &f2fs_encrypted_symlink_inode_operations;
@@ -649,28 +675,25 @@ retry:
 	return inode;
 }
 
-void f2fs_update_inode(struct inode *inode,
-		struct f2fs_cached_block *node_entry)
+void f2fs_update_inode(struct inode *inode, struct folio *node_folio)
 {
-	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct f2fs_inode_info *fi = F2FS_I(inode);
 	struct f2fs_inode *ri;
 	struct extent_tree *et = fi->extent_tree[EX_READ];
 
-	f2fs_cache_wait_writeback(node_entry);
-	f2fs_mark_cache_dirty(node_entry);
+	f2fs_folio_wait_writeback(node_folio, NODE, true, true);
+	folio_mark_dirty(node_folio);
 
 	f2fs_inode_synced(inode);
 
-	ri = F2FS_INODE(node_entry);
+	ri = F2FS_INODE(node_folio);
 
 	ri->i_mode = cpu_to_le16(inode->i_mode);
 	ri->i_advise = fi->i_advise;
 	ri->i_uid = cpu_to_le32(i_uid_read(inode));
 	ri->i_gid = cpu_to_le32(i_gid_read(inode));
 	ri->i_links = cpu_to_le32(inode->i_nlink);
-	ri->i_blocks = cpu_to_le64(SECTOR_TO_BLOCK(sbi,
-					   READ_ONCE(inode->i_blocks)) + 1);
+	ri->i_blocks = cpu_to_le64(SECTOR_TO_BLOCK(READ_ONCE(inode->i_blocks)) + 1);
 
 	if (!f2fs_is_atomic_file(inode) ||
 			is_inode_flag_set(inode, FI_ATOMIC_COMMITTED))
@@ -738,27 +761,27 @@ void f2fs_update_inode(struct inode *inode,
 		}
 	}
 
-	__set_inode_rdev(inode, node_entry);
+	__set_inode_rdev(inode, node_folio);
 
 	/* deleted inode */
 	if (inode->i_nlink == 0)
-		f2fs_cache_clear_inline(node_entry);
+		folio_clear_f2fs_inline(node_folio);
 
 	init_idisk_time(inode);
 #ifdef CONFIG_F2FS_CHECK_FS
-	f2fs_inode_chksum_set(F2FS_I_SB(inode), node_entry);
+	f2fs_inode_chksum_set(F2FS_I_SB(inode), node_folio);
 #endif
 }
 
-void f2fs_update_inode_cache(struct inode *inode)
+void f2fs_update_inode_page(struct inode *inode)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
-	struct f2fs_cached_block *node_entry;
+	struct folio *node_folio;
 	int count = 0;
 retry:
-	node_entry = f2fs_get_inode_cache(sbi, inode->i_ino);
-	if (IS_ERR(node_entry)) {
-		int err = PTR_ERR(node_entry);
+	node_folio = f2fs_get_inode_folio(sbi, inode->i_ino);
+	if (IS_ERR(node_folio)) {
+		int err = PTR_ERR(node_folio);
 
 		/* The node block was truncated. */
 		if (err == -ENOENT)
@@ -773,13 +796,17 @@ stop_checkpoint:
 		f2fs_stop_checkpoint(sbi, false, STOP_CP_REASON_UPDATE_INODE);
 		return;
 	}
-	f2fs_update_inode(inode, node_entry);
-	f2fs_put_cache(node_entry, true);
+	f2fs_update_inode(inode, node_folio);
+	f2fs_folio_put(node_folio, true);
 }
 
 int f2fs_write_inode(struct inode *inode, struct writeback_control *wbc)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
+
+	if (inode->i_ino == F2FS_NODE_INO(sbi) ||
+			inode->i_ino == F2FS_META_INO(sbi))
+		return 0;
 
 	/*
 	 * atime could be updated without dirtying f2fs inode in lazytime mode
@@ -804,7 +831,7 @@ int f2fs_write_inode(struct inode *inode, struct writeback_control *wbc)
 	 * We need to balance fs here to prevent from producing dirty node pages
 	 * during the urgent cleaning time when running out of free sections.
 	 */
-	f2fs_update_inode_cache(inode);
+	f2fs_update_inode_page(inode);
 	if (wbc && wbc->nr_to_write)
 		f2fs_balance_fs(sbi, true);
 	return 0;
@@ -823,32 +850,16 @@ void f2fs_remove_donate_inode(struct inode *inode)
 	spin_unlock(&sbi->inode_lock[DONATE_INODE]);
 }
 
-static void f2fs_record_inode_state(struct f2fs_sb_info *sbi, nid_t ino,
-				    unsigned int bits)
-{
-	if (bits & BIT(APPEND_INO))
-		f2fs_add_ino_entry(sbi, ino, APPEND_INO);
-	if (bits & BIT(UPDATE_INO))
-		f2fs_add_ino_entry(sbi, ino, UPDATE_INO);
-}
-
-static void f2fs_evict_inode_work(struct work_struct *work)
-{
-	struct evict_inode_work *ew =
-		container_of(work, struct evict_inode_work, work);
-
-	f2fs_record_inode_state(ew->sbi, ew->ino, ew->add_ino_entry_bits);
-
-	mempool_free(ew, evict_inode_work_pool);
-}
-
 /*
- * Return true, if we shouldn't go through post_evict_inode.
+ * Called at the last iput() if i_nlink is zero
  */
-static void f2fs_pre_evict_inode(struct inode *inode)
+void f2fs_evict_inode(struct inode *inode)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct f2fs_inode_info *fi = F2FS_I(inode);
+	nid_t xnid = fi->i_xattr_nid;
+	int err = 0;
+	bool freeze_protected = false;
 
 	f2fs_abort_atomic_write(inode, true);
 
@@ -868,8 +879,13 @@ static void f2fs_pre_evict_inode(struct inode *inode)
 	truncate_inode_pages_final(&inode->i_data);
 
 	if ((inode->i_nlink || is_bad_inode(inode)) &&
-	    test_opt(sbi, COMPRESS_CACHE) && f2fs_compressed_file(inode))
+		test_opt(sbi, COMPRESS_CACHE) && f2fs_compressed_file(inode))
 		f2fs_invalidate_compress_pages(sbi, inode->i_ino);
+
+	if (inode->i_ino == F2FS_NODE_INO(sbi) ||
+			inode->i_ino == F2FS_META_INO(sbi) ||
+			inode->i_ino == F2FS_COMPRESS_INO(sbi))
+		goto out_clear;
 
 	f2fs_bug_on(sbi, get_dirty_pages(inode));
 	f2fs_remove_dirty_inode(inode);
@@ -877,17 +893,15 @@ static void f2fs_pre_evict_inode(struct inode *inode)
 
 	if (!IS_DEVICE_ALIASING(inode))
 		f2fs_destroy_extent_tree(inode);
-}
 
-static void f2fs_delete_inode(struct inode *inode)
-{
-	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
-	bool freeze_protected = false;
-	struct f2fs_lock_context lc;
-	int err = 0;
+	if (inode->i_nlink || is_bad_inode(inode))
+		goto no_delete;
 
-	if (f2fs_dquot_initialize(inode))
+	err = f2fs_dquot_initialize(inode);
+	if (err) {
+		err = 0;
 		set_sbi_flag(sbi, SBI_QUOTA_NEED_REPAIR);
+	}
 
 	f2fs_remove_ino_entry(sbi, inode->i_ino, APPEND_INO);
 	f2fs_remove_ino_entry(sbi, inode->i_ino, UPDATE_INO);
@@ -906,30 +920,30 @@ retry:
 	if (time_to_inject(sbi, FAULT_EVICT_INODE))
 		err = -EIO;
 
-	if (err)
-		goto error_check;
+	if (!err) {
+		struct f2fs_lock_context lc;
 
-	f2fs_lock_op(sbi, &lc);
-	err = f2fs_remove_inode_cache(inode);
-	f2fs_unlock_op(sbi, &lc);
+		f2fs_lock_op(sbi, &lc);
+		err = f2fs_remove_inode_page(inode);
+		f2fs_unlock_op(sbi, &lc);
+		if (err == -ENOENT) {
+			err = 0;
 
-	if (err == -ENOENT) {
-		err = 0;
-
-		/*
-		 * in fuzzed image, another node may has the same
-		 * block address as inode's, if it was truncated
-		 * previously, truncation of inode node will fail.
-		 */
-		if (is_inode_flag_set(inode, FI_DIRTY_INODE)) {
-			f2fs_warn(F2FS_I_SB(inode),
-				"f2fs_evict_inode: inconsistent node id, ino:%lu",
-				inode->i_ino);
-			f2fs_inode_synced(inode);
-			set_sbi_flag(sbi, SBI_NEED_FSCK);
+			/*
+			 * in fuzzed image, another node may has the same
+			 * block address as inode's, if it was truncated
+			 * previously, truncation of inode node will fail.
+			 */
+			if (is_inode_flag_set(inode, FI_DIRTY_INODE)) {
+				f2fs_warn(F2FS_I_SB(inode),
+					"f2fs_evict_inode: inconsistent node id, ino:%lu",
+					inode->i_ino);
+				f2fs_inode_synced(inode);
+				set_sbi_flag(sbi, SBI_NEED_FSCK);
+			}
 		}
 	}
-error_check:
+
 	/* give more chances, if ENOMEM case */
 	if (err == -ENOMEM) {
 		err = 0;
@@ -939,38 +953,27 @@ error_check:
 	if (IS_DEVICE_ALIASING(inode))
 		f2fs_destroy_extent_tree(inode);
 
-	if (!err)
-		goto unfreeze_out;
+	if (err) {
+		f2fs_update_inode_page(inode);
+		if (dquot_initialize_needed(inode))
+			set_sbi_flag(sbi, SBI_QUOTA_NEED_REPAIR);
 
-	f2fs_update_inode_cache(inode);
-
-	if (dquot_initialize_needed(inode))
-		set_sbi_flag(sbi, SBI_QUOTA_NEED_REPAIR);
-
-	/*
-	 * If both f2fs_truncate() and f2fs_update_inode_cache() failed
-	 * due to fuzzed corrupted inode, call f2fs_inode_synced() to
-	 * avoid triggering later f2fs_bug_on().
-	 */
-	if (is_inode_flag_set(inode, FI_DIRTY_INODE)) {
-		f2fs_warn(sbi,
-			"f2fs_evict_inode: inode is dirty, ino:%lu",
-			inode->i_ino);
-		f2fs_inode_synced(inode);
-		set_sbi_flag(sbi, SBI_NEED_FSCK);
+		/*
+		 * If both f2fs_truncate() and f2fs_update_inode_page() failed
+		 * due to fuzzed corrupted inode, call f2fs_inode_synced() to
+		 * avoid triggering later f2fs_bug_on().
+		 */
+		if (is_inode_flag_set(inode, FI_DIRTY_INODE)) {
+			f2fs_warn(sbi,
+				"f2fs_evict_inode: inode is dirty, ino:%lu",
+				inode->i_ino);
+			f2fs_inode_synced(inode);
+			set_sbi_flag(sbi, SBI_NEED_FSCK);
+		}
 	}
-unfreeze_out:
 	if (freeze_protected)
 		sb_end_intwrite(inode->i_sb);
-}
-
-static void f2fs_post_evict_inode(struct inode *inode)
-{
-	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
-	struct f2fs_inode_info *fi = F2FS_I(inode);
-	nid_t xnid = fi->i_xattr_nid;
-	unsigned int record_bits = 0;
-
+no_delete:
 	dquot_drop(inode);
 
 	stat_dec_inline_xattr(inode);
@@ -992,35 +995,16 @@ static void f2fs_post_evict_inode(struct inode *inode)
 
 	/* for the case f2fs_new_inode() was failed, .i_ino is zero, skip it */
 	if (inode->i_ino)
-		f2fs_invalidate_node_cache(sbi, inode->i_ino);
+		invalidate_mapping_pages(NODE_MAPPING(sbi), inode->i_ino,
+							inode->i_ino);
 	if (xnid)
-		f2fs_invalidate_node_cache(sbi, xnid);
-
-	if (!inode->i_nlink)
-		goto skip_record;
-
-	if (is_inode_flag_set(inode, FI_APPEND_WRITE))
-		record_bits |= BIT(APPEND_INO);
-	if (is_inode_flag_set(inode, FI_UPDATE_WRITE))
-		record_bits |= BIT(UPDATE_INO);
-
-	if (!record_bits)
-		goto skip_record;
-
-	/* Let's do this in workqueue out of the direct reclaim path. */
-	if (current_is_kswapd()) {
-		f2fs_record_inode_state(sbi, inode->i_ino, record_bits);
-	} else {
-		struct evict_inode_work *ew =
-			mempool_alloc(evict_inode_work_pool, GFP_NOFS);
-
-		ew->sbi = sbi;
-		ew->ino = inode->i_ino;
-		ew->add_ino_entry_bits = record_bits;
-		INIT_WORK(&ew->work, f2fs_evict_inode_work);
-		queue_work(sbi->evict_wq, &ew->work);
+		invalidate_mapping_pages(NODE_MAPPING(sbi), xnid, xnid);
+	if (inode->i_nlink) {
+		if (is_inode_flag_set(inode, FI_APPEND_WRITE))
+			f2fs_add_ino_entry(sbi, inode->i_ino, APPEND_INO);
+		if (is_inode_flag_set(inode, FI_UPDATE_WRITE))
+			f2fs_add_ino_entry(sbi, inode->i_ino, UPDATE_INO);
 	}
-skip_record:
 	if (is_inode_flag_set(inode, FI_FREE_NID)) {
 		f2fs_alloc_nid_failed(sbi, inode->i_ino);
 		clear_inode_flag(inode, FI_FREE_NID);
@@ -1031,27 +1015,13 @@ skip_record:
 		 * In that case, f2fs_check_nid_range() is enough to give a clue.
 		 */
 	}
-}
-
-/*
- * Called at the last iput() if i_nlink is zero
- */
-void f2fs_evict_inode(struct inode *inode)
-{
-	f2fs_pre_evict_inode(inode);
-
-	if (!inode->i_nlink && !is_bad_inode(inode))
-		f2fs_delete_inode(inode);
-
-	f2fs_post_evict_inode(inode);
-
+out_clear:
 	fscrypt_put_encryption_info(inode);
 	clear_inode(inode);
 }
 
 /* caller should call f2fs_lock_op() */
-void f2fs_handle_failed_inode(struct inode *inode,
-		struct f2fs_lock_context *lc, bool orphan_free)
+void f2fs_handle_failed_inode(struct inode *inode, struct f2fs_lock_context *lc)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct node_info ni;
@@ -1067,14 +1037,11 @@ void f2fs_handle_failed_inode(struct inode *inode,
 	 * we must call this to avoid inode being remained as dirty, resulting
 	 * in a panic when flushing dirty inodes in gdirty_list.
 	 */
-	f2fs_update_inode_cache(inode);
+	f2fs_update_inode_page(inode);
 	f2fs_inode_synced(inode);
 
 	/* don't make bad inode, since it becomes a regular file. */
 	unlock_new_inode(inode);
-
-	if (!orphan_free)
-		goto out;
 
 	/*
 	 * Note: we should add inode to orphan list before f2fs_unlock_op()
@@ -1107,30 +1074,4 @@ out:
 
 	/* iput will drop the inode object */
 	iput(inode);
-}
-
-int __init f2fs_init_evict_inode_work(void)
-{
-	evict_inode_work_cache =
-		kmem_cache_create("f2fs_evict_inode_work",
-				  sizeof(struct evict_inode_work), 0, 0, NULL);
-	if (!evict_inode_work_cache)
-		goto fail;
-	evict_inode_work_pool =
-		mempool_create_slab_pool(NUM_PREALLOC_EVICT_INODE_WORK,
-					 evict_inode_work_cache);
-	if (!evict_inode_work_pool)
-		goto fail_free_cache;
-	return 0;
-
-fail_free_cache:
-	kmem_cache_destroy(evict_inode_work_cache);
-fail:
-	return -ENOMEM;
-}
-
-void f2fs_destroy_evict_inode_work(void)
-{
-	mempool_destroy(evict_inode_work_pool);
-	kmem_cache_destroy(evict_inode_work_cache);
 }

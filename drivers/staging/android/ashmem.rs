@@ -12,27 +12,24 @@
 
 use core::{
     pin::Pin,
-    ptr::{null, null_mut},
+    ptr::null_mut,
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering},
 };
 use kernel::{
     bindings::{self, ASHMEM_GET_PIN_STATUS, ASHMEM_PIN, ASHMEM_UNPIN},
     c_str,
     error::Result,
     ffi::c_int,
-    fs::file::Offset,
     fs::{File, Kiocb, LocalFile},
     ioctl::_IOC_SIZE,
     iov::IovIterDest,
-    miscdevice::{MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
+    miscdevice::{loff_t, MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
     mm::virt::{flags as vma_flags, VmaNew},
     page::{page_align, PAGE_MASK, PAGE_SIZE},
     page_size_compat::__page_align,
     prelude::*,
     seq_file::{seq_print, SeqFile},
-    sync::{
-        atomic::{Atomic, AtomicFlag, Relaxed},
-        new_mutex, Mutex, UniqueArc,
-    },
+    sync::{new_mutex, Mutex, UniqueArc},
     task::Task,
     types::ForeignOwnable,
     uaccess::{UserSlice, UserSliceReader, UserSliceWriter},
@@ -53,7 +50,7 @@ const PROT_MASK: usize = PROT_EXEC | PROT_READ | PROT_WRITE;
 mod ashmem_shrinker;
 
 mod ashmem_range;
-use ashmem_range::{Area, AshmemGuard, NewRange, ASHMEM_MUTEX};
+use ashmem_range::{Area, AshmemGuard, NewRange, ASHMEM_MUTEX, LRU_COUNT};
 
 mod shmem;
 use shmem::ShmemFile;
@@ -74,13 +71,13 @@ fn has_cap_sys_admin() -> bool {
     unsafe { bindings::capable(CAP_SYS_ADMIN as c_int) }
 }
 
-static NUM_PIN_IOCTLS_WAITING: Atomic<usize> = Atomic::new(0);
-static IGNORE_UNSET_PROT_READ: AtomicFlag = AtomicFlag::new(false);
-static IGNORE_UNSET_PROT_EXEC: AtomicFlag = AtomicFlag::new(false);
-static ASHMEM_FOPS_PTR: Atomic<*const bindings::file_operations> = Atomic::new(null());
+static NUM_PIN_IOCTLS_WAITING: AtomicUsize = AtomicUsize::new(0);
+static IGNORE_UNSET_PROT_READ: AtomicBool = AtomicBool::new(false);
+static IGNORE_UNSET_PROT_EXEC: AtomicBool = AtomicBool::new(false);
+static ASHMEM_FOPS_PTR: AtomicPtr<bindings::file_operations> = AtomicPtr::new(null_mut());
 
 fn shrinker_should_stop() -> bool {
-    NUM_PIN_IOCTLS_WAITING.load(Relaxed) > 0
+    NUM_PIN_IOCTLS_WAITING.load(Ordering::Relaxed) > 0
 }
 
 #[cfg(CONFIG_COMPAT)]
@@ -99,7 +96,7 @@ module! {
 }
 
 struct AshmemModule {
-    _misc: Pin<KBox<MiscDeviceRegistration<AshmemMisc>>>,
+    _misc: Pin<KBox<MiscDeviceRegistration<Ashmem>>>,
     _toggle_unpin: Pin<KBox<MiscDeviceRegistration<AshmemToggleMisc<AshmemToggleShrinker>>>>,
     _toggle_read: Pin<KBox<MiscDeviceRegistration<AshmemToggleMisc<AshmemToggleRead>>>>,
     _toggle_exec: Pin<KBox<MiscDeviceRegistration<AshmemToggleMisc<AshmemToggleExec>>>>,
@@ -119,19 +116,16 @@ impl kernel::Module for AshmemModule {
         ashmem_range::set_shrinker_enabled(true)?;
 
         let ashmem_miscdevice_registration = KBox::pin_init(
-            MiscDeviceRegistration::register(
-                MiscDeviceOptions {
-                    name: c_str!("ashmem"),
-                },
-                Ok(AshmemMisc),
-            ),
+            MiscDeviceRegistration::register(MiscDeviceOptions {
+                name: c_str!("ashmem"),
+            }),
             GFP_KERNEL,
         )?;
         let ashmem_miscdevice_ptr = ashmem_miscdevice_registration.as_raw();
         // SAFETY: ashmem_miscdevice_registration is pinned and is never destroyed, so reading
         // and storing the fops pointer this way should be fine.
         let fops_ptr = unsafe { (*ashmem_miscdevice_ptr).fops };
-        ASHMEM_FOPS_PTR.store(fops_ptr, Relaxed);
+        ASHMEM_FOPS_PTR.store(fops_ptr.cast_mut(), Ordering::Relaxed);
 
         Ok(Self {
             _misc: ashmem_miscdevice_registration,
@@ -158,13 +152,11 @@ struct AshmemInner {
     area: Area,
 }
 
-struct AshmemMisc;
-
 #[vtable]
-impl MiscDevice for AshmemMisc {
-    type File = Pin<KBox<Ashmem>>;
+impl MiscDevice for Ashmem {
+    type Ptr = Pin<KBox<Self>>;
 
-    fn open(_: &File, _: &MiscDeviceRegistration<Self>) -> Result<Self::File> {
+    fn open(_: &File, _: &MiscDeviceRegistration<Ashmem>) -> Result<Pin<KBox<Self>>> {
         KBox::try_pin_init(
             try_pin_init! {
                 Ashmem {
@@ -226,7 +218,7 @@ impl MiscDevice for AshmemMisc {
         Ok(())
     }
 
-    fn llseek(me: Pin<&Ashmem>, file: &LocalFile, offset: Offset, whence: c_int) -> Result<Offset> {
+    fn llseek(me: Pin<&Ashmem>, file: &LocalFile, offset: loff_t, whence: c_int) -> Result<loff_t> {
         let asma_file = {
             let asma = me.inner.lock();
             if asma.size == 0 {
@@ -247,7 +239,7 @@ impl MiscDevice for AshmemMisc {
         Ok(ret)
     }
 
-    fn read_iter(mut kiocb: Kiocb<'_, Self::File>, iov: &mut IovIterDest<'_>) -> Result<usize> {
+    fn read_iter(mut kiocb: Kiocb<'_, Self::Ptr>, iov: &mut IovIterDest<'_>) -> Result<usize> {
         let me = kiocb.file();
         let asma_file = {
             let asma = me.inner.lock();
@@ -287,8 +279,6 @@ impl MiscDevice for AshmemMisc {
                 me.get_file_id(UserSlice::new(UserPtr::from_addr(arg), size).writer())
             }
             ASHMEM_PIN | ASHMEM_UNPIN | ASHMEM_GET_PIN_STATUS => {
-                // ASHMEM_GET_PIN_STATUS is _IO(), so _IOC_SIZE(cmd) is 0.
-                let size = core::mem::size_of::<bindings::ashmem_pin>();
                 me.pin_unpin(cmd, UserSlice::new(UserPtr::from_addr(arg), size).reader())
             }
             bindings::ASHMEM_PURGE_ALL_CACHES => me.purge_all_caches(),
@@ -378,12 +368,12 @@ impl Ashmem {
             prot |= PROT_EXEC;
         }
 
-        if IGNORE_UNSET_PROT_READ.load(Relaxed) {
+        if IGNORE_UNSET_PROT_READ.load(Ordering::Relaxed) {
             // Add back PROT_READ if asma.prot_mask has it.
             prot |= asma.prot_mask & PROT_READ;
         }
 
-        if IGNORE_UNSET_PROT_EXEC.load(Relaxed) {
+        if IGNORE_UNSET_PROT_EXEC.load(Ordering::Relaxed) {
             // Add back PROT_EXEC if asma.prot_mask has it.
             prot |= asma.prot_mask & PROT_EXEC;
         }
@@ -441,9 +431,9 @@ impl Ashmem {
             Some(UniqueArc::new_uninit(GFP_KERNEL)?)
         };
 
-        NUM_PIN_IOCTLS_WAITING.add(1, Relaxed);
+        NUM_PIN_IOCTLS_WAITING.fetch_add(1, Ordering::Relaxed);
         let mut guard = AshmemGuard(ASHMEM_MUTEX.lock());
-        NUM_PIN_IOCTLS_WAITING.fetch_sub(1, Relaxed);
+        NUM_PIN_IOCTLS_WAITING.fetch_sub(1, Ordering::Relaxed);
 
         // C ashmem waits for in-flight shrinkers here using a separate mechanism, but we don't
         // release the lock when calling `punch_hole` in the shrinker, so we don't need to do that.
@@ -510,11 +500,10 @@ impl Ashmem {
             return Err(EPERM);
         }
         let mut guard = AshmemGuard(ASHMEM_MUTEX.lock());
-        let total_num_pages = guard.lru_count();
-        let _num_freed = guard.free_lru(None);
+        let total_num_pages = LRU_COUNT.load(Ordering::Relaxed);
+        let _num_freed = guard.free_lru(usize::MAX);
         // ASHMEM_PURGE_ALL_CACHES returns the total number of pages even if we stopped early.
-        // Cap at `c_int::MAX` since `vfs_ioctl` truncates the return value to `c_int`.
-        Ok(u128::min(total_num_pages, c_int::MAX as u128) as isize)
+        Ok(isize::try_from(total_num_pages).unwrap_or(isize::MAX))
     }
 }
 
@@ -691,7 +680,7 @@ fn ashmem_memfd_ioctl_inner(file: &File, cmd: u32, arg: usize) -> Result<isize> 
 /// The caller must ensure that `file` is valid for the duration of this function.
 #[no_mangle]
 unsafe extern "C" fn is_ashmem_file(file: *mut bindings::file) -> bool {
-    let ashmem_fops_ptr = ASHMEM_FOPS_PTR.load(Relaxed);
+    let ashmem_fops_ptr = ASHMEM_FOPS_PTR.load(Ordering::Relaxed);
     if file.is_null() || ashmem_fops_ptr.is_null() {
         return false;
     }
@@ -715,7 +704,7 @@ unsafe fn get_ashmem_area<'a>(file: *mut bindings::file) -> Result<&'a Ashmem, E
     let private = unsafe { (*file).private_data };
     // SAFETY: Since this is an ashmem file, we know the type of the struct and can reference it
     // safely.
-    let ashmem = unsafe { <<AshmemMisc as MiscDevice>::File as ForeignOwnable>::borrow(private) };
+    let ashmem = unsafe { <<Ashmem as MiscDevice>::Ptr as ForeignOwnable>::borrow(private) };
     Ok(ashmem.get_ref())
 }
 

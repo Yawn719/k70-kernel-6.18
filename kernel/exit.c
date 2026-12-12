@@ -25,6 +25,8 @@
 #include <linux/acct.h>
 #include <linux/tsacct_kern.h>
 #include <linux/file.h>
+#include <linux/dcache.h>
+#include <linux/ratelimit.h>
 #include <linux/freezer.h>
 #include <linux/binfmts.h>
 #include <linux/nsproxy.h>
@@ -36,6 +38,7 @@
 #include <linux/kthread.h>
 #include <linux/mempolicy.h>
 #include <linux/taskstats_kern.h>
+#include <linux/vermeer_diag.h>
 #include <linux/delayacct.h>
 #include <linux/cgroup.h>
 #include <linux/syscalls.h>
@@ -903,6 +906,35 @@ static void synchronize_group_exit(struct task_struct *tsk, long code)
 		coredump_task_exit(tsk, core_state);
 }
 
+static void vermeer_qsee_exit_log(struct task_struct *tsk, int code)
+{
+	struct name_snapshot name;
+	const char *service = NULL;
+	struct file *exe;
+
+	if (!code)
+		return;
+
+	/* Task comm is too short for the Android HAL executable names. */
+	exe = get_task_exe_file(tsk);
+	if (!exe)
+		return;
+	take_dentry_name_snapshot(&name, exe->f_path.dentry);
+	if (!strcmp(name.name.name, "qseecomd"))
+		service = "qseecomd";
+	else if (!strcmp(name.name.name, "qseecom-service") ||
+		 !strcmp(name.name.name, "vendor.qti.hardware.qseecom@1.0-service"))
+		service = "qseecom-service";
+	else if (!strcmp(name.name.name, "android.hardware.security.keymint-service-qti"))
+		service = "vendor.keymint-qti";
+	release_dentry_name_snapshot(&name);
+	fput(exe);
+	if (service)
+		pr_notice_ratelimited("K70RT: exit %s status=%d sig=%d pid=%d\n",
+				      service, (code >> 8) & 0xff, code & 0x7f,
+				      task_tgid_nr(tsk));
+}
+
 void __noreturn do_exit(long code)
 {
 	struct task_struct *tsk = current;
@@ -934,13 +966,31 @@ void __noreturn do_exit(long code)
 	acct_update_integrals(tsk);
 	group_dead = atomic_dec_and_test(&tsk->signal->live);
 	if (group_dead) {
+		const char *gfx = vermeer_gfx_service();
+
+		if (gfx)
+			pr_info("K70GFX: %s exit pid=%d code=%#x\n", gfx,
+				task_tgid_nr(tsk), tsk->signal->group_exit_code ?: (int)code);
+		if (!strcmp(tsk->comm, "system_server") || !strcmp(tsk->comm, "main") ||
+		    !strcmp(tsk->comm, "zygote64") || !strcmp(tsk->comm, "zygote") ||
+		    !strcmp(tsk->comm, "netd") || !strcmp(tsk->comm, "bootanimation")) {
+			static atomic_t k70_exit_n = ATOMIC_INIT(0);
+			if (atomic_inc_return(&k70_exit_n) <= 40)
+				pr_emerg("K70SYS: exit comm=%s pid=%d code=%#x\n",
+					 tsk->comm, task_tgid_nr(tsk),
+					 tsk->signal->group_exit_code ?: (int)code);
+		}
 		/*
 		 * If the last thread of global init has exited, panic
 		 * immediately to get a useable coredump.
 		 */
-		if (unlikely(is_global_init(tsk)))
+		if (unlikely(is_global_init(tsk))) {
+			pr_emerg("VERMEER INIT: PID 1 exiting code=0x%08x group=0x%08x; flushing log\n",
+				 (int)code, tsk->signal->group_exit_code);
+			vermeer_logfs_flush_now();
 			panic("Attempted to kill init! exitcode=0x%08x\n",
 				tsk->signal->group_exit_code ?: (int)code);
+		}
 
 #ifdef CONFIG_POSIX_TIMERS
 		hrtimer_cancel(&tsk->signal->real_timer);
@@ -948,12 +998,16 @@ void __noreturn do_exit(long code)
 #endif
 		if (tsk->mm)
 			setmax_mm_hiwater_rss(&tsk->signal->maxrss, tsk->mm);
+		vermeer_qsee_exit_log(tsk, tsk->signal->group_exit_code ?: (int)code);
 	}
 	acct_collect(code, group_dead);
 	if (group_dead)
 		tty_audit_exit();
 	audit_free(tsk);
 
+	if (group_dead && !strcmp(tsk->comm, "boringssl_self_t"))
+		pr_emerg("VERMEER INIT: self-test exit pid=%d status=%ld signal=%ld\n",
+			 task_pid_nr(tsk), (code >> 8) & 0xff, code & 0x7f);
 	tsk->exit_code = code;
 	taskstats_exit(tsk, group_dead);
 	unwind_deferred_task_exit(tsk);

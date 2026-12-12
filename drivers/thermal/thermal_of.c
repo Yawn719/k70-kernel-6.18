@@ -15,11 +15,8 @@
 #include <linux/thermal.h>
 #include <linux/types.h>
 #include <linux/string.h>
-#include <trace/hooks/thermal.h>
 
 #include "thermal_core.h"
-
-ANDROID_KABI_DECLONLY(trace_eval_map);
 
 /***   functions parsing device tree nodes   ***/
 
@@ -92,7 +89,6 @@ static int thermal_of_populate_trip(struct device_node *np,
 	trip->flags = THERMAL_TRIP_FLAG_RW_TEMP;
 
 	trip->priv = np;
-	trace_android_vh_update_thermal_trip_flag(trip);
 
 	return 0;
 }
