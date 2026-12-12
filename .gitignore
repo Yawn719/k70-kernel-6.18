@@ -189,6 +189,7 @@ sphinx_*/
 !kernel/time/timeconst.bc
 !initramfs.cpio.gz
 !vermeer.dtb
+!boot-header-v4.bin
 out/
 build.log
 
