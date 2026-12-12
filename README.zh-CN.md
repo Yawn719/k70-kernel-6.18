@@ -15,7 +15,7 @@
 ./build.sh
 ```
 
-产物位于 `out/boot.img` 和 `out/init_boot.img`。`OUT_DIR` 可以指定独立输出目录，`JOBS` 可以指定并行任务数，`BUILD_MODULES=1` 可同时编译内核树内的模块。通过 Kbuild 生成的设备和签名元数据可能不同，因此新产物的整镜像哈希可能与原实测镜像不同。
+产物位于 `out/boot.img` 和 `out/init_boot.img`。默认启用通用 DDK 兼容配置（见下文）；设置 `GKI_DDK_COMPAT=0` 可回到不带 KASAN/CFI 对齐的旧配置。`OUT_DIR` 可以指定独立输出目录，`JOBS` 可以指定并行任务数，`BUILD_MODULES=1` 可同时编译内核树内的模块。通过 Kbuild 生成的设备和签名元数据可能不同，因此新产物的整镜像哈希可能与原实测镜像不同。
 
 ## Android 13+ 的分离启动镜像
 
@@ -29,14 +29,12 @@
 KSU_INIT=/path/to/ksuinit KSU_MODULE=/path/to/kernelsu.ko ./build.sh
 ```
 
-LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。脚本检查模块架构、内核系列、所需导出符号及已有的符号 CRC；检查失败时不发布新的镜像对。`build.sh` 只生成镜像，不写入设备分区。
+LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。构建不编译 KernelSU 模块，`kernelsu.ko` 按原文件直接打包，因此 DDK 或其他方式编出的模块可以直接使用；脚本只校验模块架构和内核系列，不检查导入符号，模块按原文件写入镜像。把两个文件放到仓库根的 `ksu/` 目录（已加入 `.gitignore`）后，直接 `./build.sh` 也会生成 `out/init_boot-kernelsu.img`。`build.sh` 只生成镜像，不写入设备分区。
 
-预编译模块与 Vermeer 的导出符号不兼容时，可用 [ShirkNeko/SukiSU](https://codeberg.org/ShirkNeko/SukiSU) 源码配合对应的 `ksuinit` 重新构建。
+### 通用 Android 17 DDK 模块兼容构建
 
-```sh
-KSU_SOURCE=/path/to/SukiSU KSU_INIT=/path/to/ksuinit ./build.sh
-```
+`./build.sh` 默认按此模式构建到 `out/`。该配置启用硬件标签 KASAN 和 KCFI 整数归一化，以匹配通用 `android17-6.18` 模块的符号和类型 ID。构建还会用同一套配置重新编译 EROFS 中的 15 个 IPA、相机和媒体模块，避免混用两套 KCFI 类型 ID。设置 `GKI_DDK_COMPAT=0` 可关闭该模式。
 
-该命令用同一套内核构建配置和工具链生成 `out/ksu-module/kernelsu.ko`，并将 `ksuinit` 与模块打包为 `out/init_boot-kernelsu.img`。打包会用当前构建的 `System.map` 核对 `ksuinit` 启动时解析的内核符号，同时检查模块的符号 CRC。`./build.sh` 默认仍生成普通版 `out/init_boot.img`。
+兼容模式的内核版本号为 `6.18.32-4k-g47cc22554442-vermeer-<构建号>`，默认 `6.18.32-4k-g47cc22554442-vermeer-270`，可用 `DDK_LOCALVERSION` 覆盖。带 `__versions` 段的模块（DDK 和本地 kbuild 默认都会生成）在比较 vermagic 时只比较空格后的 `SMP preempt mod_unload modversions aarch64` 部分，内核版本前缀不参与比较，因此 DDK 预编译模块的 `-dirty` 版本不会导致拒绝；不带该段的模块才需要完整版本一致。KASAN 只编译进内核，内置命令行追加 `kasan=off`，运行时保持关闭。EROFS 内 15 个模块用同一版本字符串重建，ABI 与内核一致。对通用 DDK `kernelsu.ko` 的静态核验：257 个强引用全部可解析，38 个可比较的 KCFI 类型 ID 与本地同源构建逐项一致。
 
-如需只验证打包流程，可在同一条 LKM 构建命令中设置 `KSU_SKIP_SYMBOL_CHECK=1`。该次输出为 `out/init_boot-kernelsu-unchecked.img`，符号检查结果不适用于该镜像。
+此模式需要支持 Zstandard 的 `mkfs.erofs` 和 `fsck.erofs`；缺少时 `build.sh` 会用 apt 尝试安装 `erofs-utils`，也可以用 `EROFS_TOOLS=/path/to/tools` 指定自带工具目录。生成的 `boot.img` 与同目录的 `init_boot.img` 配套；`init_boot.img` 仍按现有 `KSU_INIT` 和 `KSU_MODULE` 参数选择是否包含模块。

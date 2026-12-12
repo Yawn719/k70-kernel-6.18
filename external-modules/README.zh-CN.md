@@ -38,4 +38,6 @@ make -C "$src" O="$out" ARCH=arm64 LLVM=-22 M="$ext/mmrm" \
 
 reference/release-modules.tsv 列出实测加载顺序、vermagic、模块依赖和发布模块的 SHA-256。reference/ 内的 Module.symvers 与 modules.order 用于对照，重新构建时应使用当次构建生成的版本。发布配置启用了 CONFIG_MODVERSIONS 和 CONFIG_MODULE_SIG，未强制模块签名。
 
+`build-gki-ddk-overlay.sh` 在 `GKI_DDK_COMPAT=1` 时由 `build.sh` 调用，用当次内核的 `vmlinux.symvers` 重建 15 个发布模块并重新打包 EROFS。相机模块需要先生成 `cam_generated_h`，并用 `-DCAM_VERMEER_ONLY` 和 `compat/uapi` 包含路径构建；相机、EVA、Video 沿用原构建的 `-fstrict-flex-arrays=0` 等 ABI 参数。较新的内核把 `-Wmissing-prototypes`、`-Wstrict-prototypes` 和 `-Wformat` 视为错误，脚本为外部模块统一加 `-Wno-error`，不改变生成的代码。
+
 Android 运行时仍需相匹配的 EROFS 内容、设备树、固件和厂商 ROM。外部模块源码的编译与 Android 运行时资产的打包是两个步骤。

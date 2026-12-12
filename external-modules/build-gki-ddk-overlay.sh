@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$1
+out=$2
+jobs=$3
+ext="$root/external-modules"
+modules="$out/vendor-modules"
+variant_assets="$out/gki-ddk-assets"
+base_overlay="$root/vermeer-assets/vendor-overlay.erofs"
+kernel_symvers=
+if [[ ! -f "$out/Module.symvers" ]]; then
+    kernel_symvers="$out/vmlinux.symvers"
+fi
+[[ -f "$kernel_symvers" ]] || { echo "ERROR: missing $kernel_symvers" >&2; exit 1; }
+
+# The vendor camera module is built with the Xiaomi wrapper Makefile in its own
+# tree; kbuild skips that rule, so provide the generated banner header here.
+camera_header="$ext/camera/cam_generated_h"
+printf '#define CAMERA_COMPILE_TIME "%s"\n#define CAMERA_COMPILE_BY "%s"\n#define CAMERA_COMPILE_HOST "%s"\n' \
+    "Fri Dec 11 17:15:46 CST 2026" "vermeer" "camx-port" > "$camera_header"
+
+stage=$(mktemp -d "$out/.vendor-overlay.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+fsck.erofs --extract="$stage/root" --xattrs "$base_overlay"
+
+warn_flags='-Wno-error -Wno-error=strict-prototypes -Wno-error=missing-prototypes -Wno-error=format'
+
+build_module() {
+    local directory=$1
+    local symbols=$2
+    shift 2
+    mkdir -p "$modules/$directory"
+    make -C "$root" O="$out" -j"$jobs" M="$ext/$directory" MO="$modules/$directory" \
+        KBUILD_EXTRA_SYMBOLS="$kernel_symvers $symbols" KCFLAGS="$warn_flags" "$@" modules
+}
+
+build_module ipa-nov28 ''
+build_module ipa-dec04 ''
+build_module synx '' CONFIG_MSM_GLOBAL_SYNX=m UBSAN_SANITIZE=n
+build_module cameralog '' UBSAN_SANITIZE=n
+build_module mmrm '' MMRM_ROOT="$ext/mmrm" UBSAN_SANITIZE=n \
+    EXTRA_CFLAGS="-I$ext/mmrm/compat -I$ext/camera/compat"
+
+mmrm="$modules/mmrm/Module.symvers"
+synx="$modules/synx/Module.symvers"
+camera_log="$modules/cameralog/Module.symvers"
+abi_flags='-fstrict-flex-arrays=0 -fno-sanitize=array-bounds,local-bounds'
+build_module camera "$mmrm $synx $camera_log" CAMERA_KERNEL_ROOT="$ext/camera" \
+    KERNEL_ROOT="$root" CONFIG_ARCH_KALAMA=y BOARD_PLATFORM=kalama UBSAN_SANITIZE=n \
+    EXTRA_CFLAGS="-DCAM_VERMEER_ONLY -I$ext/camera/compat -I$ext/camera/compat/uapi -I$ext/mmrm/compat -I$ext/synx/include $abi_flags"
+build_module eva "$mmrm $synx" EVA_ROOT="$ext/eva" SYNX_ROOT="$ext/synx" \
+    CONFIG_ARCH_KALAMA=y UBSAN_SANITIZE=n EXTRA_CFLAGS="$abi_flags"
+build_module video "$mmrm" VIDEO_ROOT="$ext/video" CONFIG_ARCH_KALAMA=y \
+    BOARD_PLATFORM=kalama UBSAN_SANITIZE=n EXTRA_CFLAGS="-I$ext/camera/compat -I$ext/mmrm/compat"
+
+while IFS=$'\t' read -r order group module _; do
+    [[ "$order" == load_order ]] && continue
+    case "$module" in
+        ipa_fmwk.ko|ipa_clientsm.ko|ipanetm.ko|rmnet_ctl.ko|rndisipam.ko) source_dir=ipa-nov28 ;;
+        gsim.ko|ipam.ko|rmnet_core.ko) source_dir=ipa-dec04 ;;
+        qcom_ipc_lite.ko|synx-driver.ko) source_dir=synx ;;
+        cameralog.ko) source_dir=cameralog ;;
+        msm-mmrm.ko) source_dir=mmrm ;;
+        camera.ko) source_dir=camera ;;
+        msm-eva.ko) source_dir=eva ;;
+        msm_video.ko) source_dir=video ;;
+        *) echo "ERROR: missing source mapping for $module" >&2; exit 1 ;;
+    esac
+    source_file=$(find "$modules/$source_dir" -type f -name "$module")
+    test -f "$stage/root/$group/$module"
+    llvm-strip --strip-debug -o "$stage/module.ko" "$source_file"
+    cat "$stage/module.ko" > "$stage/root/$group/$module"
+done < "$ext/reference/release-modules.tsv"
+
+mkfs.erofs -zzstd,level=3 -T0 "$stage/vendor-overlay.erofs" "$stage/root"
+fsck.erofs "$stage/vendor-overlay.erofs"
+mkdir -p "$variant_assets"
+ln -sfn -- "$root/vermeer-assets/vermeer.dtb" "$variant_assets/vermeer.dtb"
+if ! cmp -s "$stage/vendor-overlay.erofs" "$variant_assets/vendor-overlay.erofs"; then
+    mv -- "$stage/vendor-overlay.erofs" "$variant_assets/vendor-overlay.erofs"
+fi
