@@ -876,8 +876,15 @@ static int sugov_init(struct cpufreq_policy *policy)
 		ktype = &walt_tunables_ktype;
 		tunables->walt.up_rate_limit_us = tunables->rate_limit_us;
 		tunables->walt.down_rate_limit_us = tunables->rate_limit_us;
-		tunables->walt.hispeed_load = 90;
-		tunables->walt.target_load_thresh = SCHED_CAPACITY_SCALE;
+		tunables->walt.hispeed_load = 85;
+		/*
+		 * util lives in the capacity domain, so the threshold has to be
+		 * relative to this policy's capacity: a fixed SCHED_CAPACITY_SCALE
+		 * value is unreachable for every core below 1024 and turns the
+		 * headroom branch off. 3/4 of the capacity keeps it a real cliff.
+		 */
+		tunables->walt.target_load_thresh =
+			arch_scale_cpu_capacity(policy->cpu) * 3 / 4;
 		tunables->walt.target_load_shift = 4;
 	}
 #endif
