@@ -940,6 +940,7 @@ static void update_rq_clock_task(struct rq *rq, s64 delta)
 		update_irq_load_avg(rq, irq_delta + steal);
 #endif
 	update_rq_clock_task_mult(rq, delta);
+	walt_account_rq(rq, delta);
 }
 
 void update_rq_clock(struct rq *rq)

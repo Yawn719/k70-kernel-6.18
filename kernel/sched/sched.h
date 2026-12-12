@@ -1711,6 +1711,12 @@ static inline struct cfs_rq *group_cfs_rq(struct sched_entity *grp)
 
 extern void update_rq_clock(struct rq *rq);
 
+#ifdef CONFIG_CPU_FREQ_GOV_WALT
+void walt_account_rq(struct rq *rq, u64 task_delta);
+#else
+static inline void walt_account_rq(struct rq *rq, u64 task_delta) { }
+#endif
+
 /*
  * rq::clock_update_flags bits
  *
