@@ -100,7 +100,7 @@ static unsigned long walt_cpu_util(int cpu, u64 time, unsigned long cap)
 
 	/* A sibling can be tickless and leave the last snapshot behind. */
 	age = time - start;
-	if (age >= 2 * WALT_WINDOW_NS)
+	if (age < 0 || age >= 2 * WALT_WINDOW_NS)
 		busy = 0;
 	else if (age >= WALT_WINDOW_NS)
 		busy = curr;
@@ -122,16 +122,19 @@ static unsigned long walt_target_util(struct sugov_cpu *sg_cpu,
 	const struct walt_tunables *walt = &sg_cpu->sg_policy->tunables->walt;
 	struct cpufreq_policy *policy = sg_cpu->sg_policy->policy;
 	unsigned long cap = arch_scale_cpu_capacity(sg_cpu->cpu);
-	unsigned long current_cap = cap;
 	unsigned long thresh = READ_ONCE(walt->target_load_thresh);
 	unsigned int hispeed = READ_ONCE(walt->hispeed_freq);
 	unsigned int shift = READ_ONCE(walt->target_load_shift);
 	unsigned int fmax = policy->cpuinfo.max_freq;
 	unsigned long floor = 0;
 
-	if (arch_scale_freq_invariant())
-		current_cap = cap_scale(cap, arch_scale_freq_capacity(sg_cpu->cpu));
-	if (hispeed && util >= mult_frac(current_cap, READ_ONCE(walt->hispeed_load), 100))
+	/*
+	 * Compare against the frequency-invariant capacity: util is in the same
+	 * domain, while scaling the threshold by the current frequency would make
+	 * the hispeed floor self-latching (the lower the frequency, the easier it
+	 * triggers) and turn it into a permanent floor.
+	 */
+	if (hispeed && util >= mult_frac(cap, READ_ONCE(walt->hispeed_load), 100))
 		floor = mult_frac(cap, min(hispeed, fmax), fmax);
 
 	util = mult_frac(util, 100 + READ_ONCE(walt->boost), 100);
@@ -148,6 +151,13 @@ static unsigned int walt_adaptive_freq(const struct walt_tunables *walt,
 {
 	unsigned int high = READ_ONCE(walt->adaptive_high_freq);
 	unsigned int low = min_t(unsigned int, high, READ_ONCE(walt->adaptive_low_freq));
+
+	/*
+	 * Only honour a real band. With low == 0 (the usual half-configured
+	 * state) clamping everything below high would pin the CPU above high.
+	 */
+	if (!high || !low || low >= high)
+		return freq;
 
 	if (freq < low)
 		return low;
