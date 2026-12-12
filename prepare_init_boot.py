@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Make Vermeer's generic init_boot ramdisk without replacing Android init."""
+
+import argparse
+from dataclasses import dataclass, replace
+import gzip
+from pathlib import Path
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+PAGE_SIZE = 4096
+LZ4_LEGACY = b'\x02\x21\x4c\x18'
+LZ4_FRAME = b'\x04\x22\x4d\x18'
+FIRST_STAGE = (
+    b'first_stage_ramdisk',
+    b'first_stage_ramdisk/fstab.qcom',
+    b'first_stage_ramdisk/fstab.vermeer',
+)
+VENDOR_MODULE_LISTS = (
+    b'lib/modules/modules.dep',
+    b'lib/modules/modules.load',
+    b'lib/modules/modules.load.recovery',
+    b'lib/modules/modules.load.charger',
+)
+
+
+def align(value, boundary):
+    return (value + boundary - 1) // boundary * boundary
+
+
+def decompress(data):
+    if data.startswith(b'\x1f\x8b'):
+        return gzip.decompress(data)
+    if data[:4] in (LZ4_LEGACY, LZ4_FRAME):
+        return subprocess.run(['lz4', '-dqc'], input=data, check=True, stdout=subprocess.PIPE).stdout
+    if data[:6] in (b'070701', b'070702'):
+        return data
+    raise ValueError('Expected gzip, LZ4 or newc ramdisk')
+
+
+@dataclass(frozen=True)
+class Entry:
+    name: bytes
+    fields: tuple
+    body: bytes
+
+    @property
+    def key(self):
+        return self.name.removeprefix(b'./')
+
+    def append_to(self, output):
+        fields = (*self.fields[:11], len(self.name) + 1, 0)
+        output.extend(b'070701' + b''.join(f'{field:08x}'.encode() for field in fields))
+        output.extend(self.name + b'\0')
+        output.extend(bytes(-len(output) % 4))
+        output.extend(self.body)
+        output.extend(bytes(-len(output) % 4))
+
+
+def archive_entry(name, content, mode, inode):
+    links = 2 if stat.S_ISDIR(mode) else 1
+    fields = (inode, mode, 0, 0, links, 0, len(content), 0, 0, 0, 0, 0, 0)
+    return Entry(name, fields, content)
+
+
+def parse_cpio(data):
+    entries = {}
+    offset = 0
+    while offset + 110 <= len(data):
+        header = data[offset:offset + 110]
+        if header[:6] not in (b'070701', b'070702'):
+            break
+        fields = tuple(int(header[index:index + 8], 16) for index in range(6, 110, 8))
+        name_start = offset + 110
+        name_end = name_start + fields[11]
+        content_start = align(name_end, 4)
+        content_end = content_start + fields[6]
+        if (fields[11] < 2 or content_end > len(data) or
+                data[name_end - 1:name_end] != b'\0'):
+            raise ValueError('Invalid or truncated newc entry')
+
+        entry = Entry(data[name_start:name_end - 1], fields, data[content_start:content_end])
+        offset = align(content_end, 4)
+        if entry.name == b'TRAILER!!!':
+            if entry.body or data[offset:].strip(b'\0'):
+                raise ValueError('Expected a single newc archive in init_boot')
+            return entries, entry
+        if entry.key in entries or entry.key.startswith(b'/') or b'..' in entry.key.split(b'/'):
+            raise ValueError(f'Invalid or duplicate ramdisk path {entry.key!r}')
+        entries[entry.key] = entry
+    raise ValueError('Missing newc trailer')
+
+
+def read_init_boot(path):
+    image = path.read_bytes()
+    if len(image) < PAGE_SIZE or image[:8] != b'ANDROID!':
+        raise ValueError('Expected Android init_boot image')
+    kernel, ramdisk = struct.unpack_from('<II', image, 8)
+    version = struct.unpack_from('<I', image, 40)[0]
+    if kernel or version != 4 or not 0 < ramdisk <= len(image) - PAGE_SIZE:
+        raise ValueError('Expected an Android v4 ramdisk-only init_boot image')
+    return parse_cpio(decompress(image[PAGE_SIZE:PAGE_SIZE + ramdisk]))
+
+
+def require_init(entries, name):
+    entry = entries[name]
+    if not stat.S_ISREG(entry.fields[1]) or not (entry.fields[1] & 0o111):
+        raise ValueError(f'{name!r} must be an executable regular file')
+    if entry.body[:6] != b'\x7fELF\x02\x01' or entry.body[18:20] != b'\xb7\0':
+        raise ValueError(f'{name!r} must be an ARM64 executable')
+    return entry
+
+
+def check_kernelsu(entries, release, symvers, skip_symbols=False):
+    if b'kernelsu.ko' not in entries:
+        return
+    require_init(entries, b'init.real')
+    with tempfile.TemporaryDirectory() as directory:
+        module = Path(directory) / 'kernelsu.ko'
+        module.write_bytes(entries[b'kernelsu.ko'].body)
+        vermagic = subprocess.check_output(['modinfo', '-F', 'vermagic', module], text=True).split()
+        series = release.split('.')[:2]
+        if not vermagic or vermagic[0].split('.')[:2] != series or 'aarch64' not in vermagic:
+            raise ValueError(f'KernelSU module vermagic {" ".join(vermagic)!r} does not match {release}')
+        if skip_symbols:
+            print('init_boot: skipping the KernelSU symbol check for this image', file=sys.stderr)
+            return
+        versions = subprocess.check_output(['modprobe', '--show-modversions', module], text=True)
+        symbols = subprocess.check_output(['readelf', '-Ws', module], text=True)
+
+    exports = {symbol: int(crc, 16) for crc, symbol, *_ in
+               (line.split() for line in symvers.read_text().splitlines())}
+    imports = {fields[7] for line in symbols.splitlines()
+               if len(fields := line.split()) >= 8 and fields[4] == 'GLOBAL' and fields[6] == 'UND'}
+    missing = sorted(imports - exports.keys())
+    if missing:
+        raise ValueError(f'KernelSU requires {len(missing)} unavailable exports: {", ".join(missing[:8])}')
+    if not versions:
+        print('init_boot: no KernelSU symbol CRC records to check; device validation is still required',
+              file=sys.stderr)
+    incompatible = [symbol for crc, symbol in (line.split() for line in versions.splitlines())
+                    if exports.get(symbol) != int(crc, 16)]
+    if incompatible:
+        raise ValueError(f'KernelSU ABI differs for {len(incompatible)} symbols: {", ".join(incompatible[:8])}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--legacy', type=Path, required=True)
+    parser.add_argument('--base-init-boot', type=Path)
+    parser.add_argument('--ksu-init', type=Path)
+    parser.add_argument('--ksu-module', type=Path)
+    parser.add_argument('--skip-ksu-symbol-check', action='store_true',
+                        help='skip the KernelSU import and CRC checks for this image')
+    parser.add_argument('--kernel-release', required=True)
+    parser.add_argument('--symvers', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    if bool(args.ksu_init) != bool(args.ksu_module):
+        parser.error('--ksu-init and --ksu-module must be supplied together')
+
+    legacy, trailer = parse_cpio(decompress(args.legacy.read_bytes()))
+    legacy_init = require_init(legacy, b'init.real')
+    if args.base_init_boot:
+        entries, trailer = read_init_boot(args.base_init_boot)
+        for name in FIRST_STAGE:
+            if name == b'first_stage_ramdisk' and name in entries:
+                if not stat.S_ISDIR(entries[name].fields[1]):
+                    raise ValueError('first_stage_ramdisk must be a directory')
+                continue
+            entries[name] = legacy[name]
+    else:
+        entries = {name: entry for name, entry in legacy.items()
+                   if name not in (b'init.real', b'vermeer-raminit', b'heap-test')}
+        entries = {b'init': replace(legacy_init, name=b'init'), **entries}
+
+    inode = max(entry.fields[0] for entry in entries.values()) + 1
+    # The stock vendor_boot lists 5.15 modules. Core boot drivers are built in here.
+    for name in (b'lib', b'lib/modules'):
+        if name in entries:
+            if not stat.S_ISDIR(entries[name].fields[1]):
+                raise ValueError(f'{name!r} must be a ramdisk directory')
+        else:
+            entries[name] = archive_entry(name, b'', stat.S_IFDIR | 0o755, inode)
+            inode += 1
+    for name in VENDOR_MODULE_LISTS:
+        if name not in entries:
+            entries[name] = archive_entry(name, b'', stat.S_IFREG | 0o644, inode)
+            inode += 1
+
+    if args.ksu_init:
+        if b'init.real' in entries or b'kernelsu.ko' in entries:
+            raise ValueError('Supply a clean init_boot when adding a new KernelSU LKM')
+        entries[b'init.real'] = replace(require_init(entries, b'init'), name=b'init.real')
+        entries[b'init'] = archive_entry(b'init', args.ksu_init.read_bytes(), stat.S_IFREG | 0o755, inode)
+        entries[b'kernelsu.ko'] = archive_entry(b'kernelsu.ko', args.ksu_module.read_bytes(),
+                                               stat.S_IFREG | 0o644, inode + 1)
+
+    require_init(entries, b'init')
+    check_kernelsu(entries, args.kernel_release, args.symvers, args.skip_ksu_symbol_check)
+    cpio = bytearray()
+    for entry in entries.values():
+        entry.append_to(cpio)
+    trailer.append_to(cpio)
+    with args.output.open('wb') as output:
+        subprocess.run(['lz4', '-l', '-12', '-qc'], input=cpio, check=True, stdout=output)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f'init_boot: {error}')

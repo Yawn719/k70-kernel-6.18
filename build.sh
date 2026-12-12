@@ -6,7 +6,7 @@ set -euo pipefail
 #  - toolchain: Google AOSP clang r596125 (LLVM 22.0.2), fetched on demand
 #  - config:    arch/arm64/configs/vermeer_defconfig
 #               + arch/arm64/configs/fragments/*.config (per-subsystem drivers)
-#  - output:    out/Image, out/boot.img
+#  - output:    out/arch/arm64/boot/Image, out/boot.img, out/init_boot.img
 # ============================================================
 
 # ------------------------- knobs ----------------------------
@@ -28,6 +28,7 @@ FRAGMENTS=("$CFG_DIR"/fragments/*.config)
 JOBS=${JOBS:-$(nproc)}
 BUILD_MODULES=${BUILD_MODULES:-0}
 BUILD_LOG=${BUILD_LOG:-$root/build.log}
+export LOCALVERSION="${LOCALVERSION-}"
 
 export KBUILD_BUILD_VERSION=${KBUILD_BUILD_VERSION:-270}
 export KBUILD_BUILD_TIMESTAMP=${KBUILD_BUILD_TIMESTAMP:-'Fri Dec 11 17:15:46 CST 2026'}
@@ -109,11 +110,33 @@ make -C "$root" O="$out" ARCH=arm64 LLVM=1 -j"$JOBS" "${targets[@]}"
 KERNEL_IMG="$out/arch/arm64/boot/Image"
 [[ -f "$KERNEL_IMG" ]] || { echo "ERROR: missing $KERNEL_IMG"; exit 1; }
 
-log "packing boot.img (Android boot header v4)"
-python3 "$root/pack_boot_v4.py" \
-    "$root/reference/boot-header-v4.bin" \
-    "$KERNEL_IMG" \
-    "$out/boot.img"
+log "packing boot.img and init_boot.img (Android boot header v4)"
+pack_dir=$(mktemp -d "$out/.boot-pack.XXXXXXXX")
+trap 'rm -f -- "$pack_dir/boot.img" "$pack_dir/init_boot.img" "$pack_dir/ramdisk.lz4"; rmdir -- "$pack_dir"' EXIT
+ramdisk_args=(--legacy "$root/vermeer-assets/initramfs.cpio.gz"
+    --kernel-release "$(cat "$out/include/config/kernel.release")"
+    --symvers "$out/vmlinux.symvers" --output "$pack_dir/ramdisk.lz4")
+if [[ -n "${INIT_BOOT_BASE:-}" ]]; then
+    ramdisk_args+=(--base-init-boot "$INIT_BOOT_BASE")
+fi
+if [[ -n "${KSU_INIT:-}${KSU_MODULE:-}" ]]; then
+    ramdisk_args+=(--ksu-init "${KSU_INIT:?Set KSU_INIT with KSU_MODULE}"
+        --ksu-module "${KSU_MODULE:?Set KSU_MODULE with KSU_INIT}")
+fi
+init_boot_name=init_boot.img
+if [[ "${KSU_SKIP_SYMBOL_CHECK:-0}" == 1 ]]; then
+    : "${KSU_INIT:?Set KSU_INIT when skipping the symbol check}"
+    : "${KSU_MODULE:?Set KSU_MODULE when skipping the symbol check}"
+    ramdisk_args+=(--skip-ksu-symbol-check)
+    init_boot_name=init_boot-kernelsu-unchecked.img
+fi
+python3 "$root/prepare_init_boot.py" "${ramdisk_args[@]}"
+python3 "$root/pack_boot_v4.py" "$root/reference/boot-header-v4.bin" \
+    "$KERNEL_IMG" "$pack_dir/boot.img"
+python3 "$root/pack_boot_v4.py" "$root/reference/boot-header-v4.bin" \
+    - "$pack_dir/init_boot.img" --ramdisk "$pack_dir/ramdisk.lz4"
+mv -f -- "$pack_dir/boot.img" "$out/boot.img"
+mv -f -- "$pack_dir/init_boot.img" "$out/$init_boot_name"
 
 if [[ "$BUILD_MODULES" == 1 ]]; then
     MOD_OUT="$out/modules"
@@ -126,4 +149,5 @@ log "done"
 echo "  Image : $KERNEL_IMG ($(stat -c %s "$KERNEL_IMG") bytes)"
 echo "  boot  : $out/boot.img ($(stat -c %s "$out/boot.img") bytes)"
 [[ "$BUILD_MODULES" == 1 ]] && echo "  mods  : $out/modules"
-sha256sum "$out/boot.img"
+echo "  init_boot: $out/$init_boot_name ($(stat -c %s "$out/$init_boot_name") bytes)"
+sha256sum "$out/boot.img" "$out/$init_boot_name"

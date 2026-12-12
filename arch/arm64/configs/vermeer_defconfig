@@ -231,7 +231,7 @@ CONFIG_TIME_NS=y
 # CONFIG_SCHED_AUTOGROUP is not set
 CONFIG_RT_SOFTIRQ_AWARE_SCHED=y
 # CONFIG_RELAY is not set
-CONFIG_INITRAMFS_SOURCE="vermeer-assets/initramfs.cpio.gz"
+CONFIG_INITRAMFS_SOURCE=""
 # CONFIG_INITRAMFS_FORCE is not set
 CONFIG_INITRAMFS_ROOT_UID=0
 CONFIG_INITRAMFS_ROOT_GID=0
@@ -572,7 +572,7 @@ CONFIG_ARM64_CONTPTE=y
 #
 # Boot options
 #
-CONFIG_CMDLINE="console=ttynull bootconfig rdinit=/vermeer-raminit panic=35 cma=256M androidboot.hardware=qcom androidboot.dynamic_partitions=true androidboot.slot_suffix=_a androidboot.force_super_partition=super androidboot.fstab_suffix=vermeer allow_mismatched_32bit_el0 androidboot.bootdevice=1d84000.ufshc androidboot.boot_devices=soc/1d84000.ufshc androidboot.product.vendor.sku=kalama androidboot.baseband=msm"
+CONFIG_CMDLINE="console=ttynull bootconfig panic=35 cma=256M androidboot.hardware=qcom androidboot.dynamic_partitions=true androidboot.force_super_partition=super androidboot.fstab_suffix=vermeer allow_mismatched_32bit_el0 androidboot.bootdevice=1d84000.ufshc androidboot.boot_devices=soc/1d84000.ufshc androidboot.product.vendor.sku=kalama androidboot.baseband=msm"
 # CONFIG_CMDLINE_FROM_BOOTLOADER is not set
 CONFIG_CMDLINE_EXTEND=y
 # CONFIG_CMDLINE_FORCE is not set
