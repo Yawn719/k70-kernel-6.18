@@ -59,7 +59,7 @@ static void tzobject_delete(struct kref *refs)
 	kfree(me);
 }
 
-int getObjectFromHandle(int handle, struct Object *obj)
+static int getObjectFromHandle(int handle, struct Object *obj)
 {
 	int ret = 0;
 
@@ -78,7 +78,7 @@ int getObjectFromHandle(int handle, struct Object *obj)
 	return ret;
 }
 
-int getHandleFromObject(struct Object obj, int *handle)
+static int getHandleFromObject(struct Object obj, int *handle)
 {
 	int ret = 0;
 
@@ -227,7 +227,7 @@ static int invoke_over_smcinvoke(void *cxt,
 			struct smcinvoke_obj obj = argptr[i].o;
 
 			if (obj.fd >= 0) {
-				pr_err("Close OO[%zu].fd = %d\n", i, obj.fd);
+				pr_err("Close OO[%zu].fd = %lld\n", i, obj.fd);
 				close_fd(obj.fd);
 			}
 		}
@@ -256,7 +256,7 @@ static int nfc_client_root_obj(struct Object *rootObj)
 
 	ret = get_root_fd(&root_fd);
 	if (ret) {
-		pr_err("Failed to get root fd, ret = %d\n");
+		pr_err("Failed to get root fd, ret = %d\n", ret);
 		return ret;
 	}
 	*rootObj = tzobject_new(root_fd);

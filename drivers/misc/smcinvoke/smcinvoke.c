@@ -352,7 +352,6 @@ static struct smcinvoke_worker_thread smcinvoke[MAX_THREAD_NUMBER];
 static const char thread_name[MAX_THREAD_NUMBER][MAX_CHAR_NAME] = {
 	"smcinvoke_shmbridge_postprocess", "smcinvoke_object_postprocess", "smcinvoke_adci_thread"};
 static struct Object adci_rootEnv = Object_NULL;
-extern int get_root_obj(struct Object *rootObj);
 
 static int prepare_send_scm_msg(const uint8_t *in_buf, phys_addr_t in_paddr,
 		size_t in_buf_len,
@@ -499,7 +498,7 @@ static void smcinvoke_shmbridge_post_process(void)
 			do {
 				ret = qtee_shmbridge_deregister(handle);
 				if (unlikely(ret)) {
-					smci_err_ratelimited("SHM failed: ret:%d ptr:0x%x h:%#llx\n",
+					smci_err_ratelimited("SHM failed: ret:%d ptr:%p h:%#llx\n",
 							ret,
 							dmabuf_to_free,
 							handle);
@@ -1525,7 +1524,7 @@ static void process_tzcb_req(void *buf, size_t buf_len, struct file **arr_filp)
 	struct smcinvoke_server_info *srvr_info = NULL;
 
 	if (buf_len < sizeof(struct smcinvoke_tzcb_req)) {
-		pr_err("smaller buffer length : %u\n", buf_len);
+		pr_err("smaller buffer length : %zu\n", buf_len);
 		return;
 	}
 
@@ -2148,7 +2147,7 @@ static int marshal_out_tzcb_req(const struct smcinvoke_accept *user_req,
 			const u32 *d = (const u32 *)((uint8_t *)tzcb_req +
 					tz_args[i].b.offset);
 
-			pr_info("K70CBDATA: pid=%d off=%u size=%u w0=%#x w1=%#x w2=%#x w3=%#x w4=%#x w5=%#x w6=%#x w7=%#x w8=%#x w9=%#x w10=%#x w11=%#x w12=%#x w13=%#x w14=%#x w15=%#x\n",
+			pr_info("K70CBDATA: pid=%d off=%u size=%llu w0=%#x w1=%#x w2=%#x w3=%#x w4=%#x w5=%#x w6=%#x w7=%#x w8=%#x w9=%#x w10=%#x w11=%#x w12=%#x w13=%#x w14=%#x w15=%#x\n",
 				task_tgid_nr(current), tz_args[i].b.offset,
 				tmp_arg.b.size, d[0], d[1], d[2], d[3], d[4],
 				d[5], d[6], d[7], d[8], d[9], d[10], d[11],
@@ -2438,7 +2437,7 @@ start_waiting_for_requests:
 
 			ret = copy_to_user((void __user *)arg, &user_args,
 					sizeof(struct smcinvoke_accept));
-			pr_info_ratelimited("K70AC: deliver pid=%d txn=%u rc=%ld\n",
+			pr_info_ratelimited("K70AC: deliver pid=%d txn=%u rc=%d\n",
 					    task_tgid_nr(current), user_args.txn_id, ret);
 		}
 	} while (!cb_txn);
@@ -2932,7 +2931,7 @@ static int release_cb_server(uint16_t server_id)
 	return 0;
 }
 
-int smcinvoke_release_filp(struct file *filp)
+static int smcinvoke_release_filp(struct file *filp)
 {
 	int ret = 0;
 	struct smcinvoke_file_data *file_data = filp->private_data;
@@ -2986,7 +2985,7 @@ int smcinvoke_release_filp(struct file *filp)
 		mutex_lock(&object_postprocess_lock);
 		list_add_tail(&entry->list, &g_object_postprocess);
 		mutex_unlock(&object_postprocess_lock);
-		pr_debug("Object release list: added a handle:0x%lx\n", tzhandle);
+		pr_debug("Object release list: added a handle:0x%x\n", tzhandle);
 		__wakeup_postprocess_kthread(&smcinvoke[OBJECT_WORKER_THREAD]);
 	}
 
