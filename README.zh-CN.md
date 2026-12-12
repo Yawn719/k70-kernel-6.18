@@ -35,7 +35,7 @@ LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。
 
 `./build.sh` 默认按此模式构建到 `out/`。该配置启用硬件标签 KASAN 和 KCFI 整数归一化，以匹配通用 `android17-6.18` 模块的符号和类型 ID。构建还会用同一套配置重新编译 EROFS 中的 15 个 IPA、相机和媒体模块，避免混用两套 KCFI 类型 ID。设置 `GKI_DDK_COMPAT=0` 可关闭该模式。
 
-兼容模式的内核版本号为 `6.18.32-4k-g47cc22554442-vermeer-<构建号>`，默认 `6.18.32-4k-g47cc22554442-vermeer-270`，可用 `DDK_LOCALVERSION` 覆盖。带 `__versions` 段的模块（DDK 和本地 kbuild 默认都会生成）在比较 vermagic 时只比较空格后的 `SMP preempt mod_unload modversions aarch64` 部分，内核版本前缀不参与比较，因此 DDK 预编译模块的 `-dirty` 版本不会导致拒绝；不带该段的模块才需要完整版本一致。KASAN 只编译进内核，内置命令行追加 `kasan=off`，运行时保持关闭。EROFS 内 15 个模块用同一版本字符串重建，ABI 与内核一致。对通用 DDK `kernelsu.ko` 的静态核验：257 个强引用全部可解析，38 个可比较的 KCFI 类型 ID 与本地同源构建逐项一致。
+兼容模式的内核版本号为 `6.18.67-android17-<KMI>-4k-vermeer-<构建号>`，默认 `6.18.67-android17-6-4k-vermeer-270`，可用 `DDK_LOCALVERSION` 覆盖。带 `__versions` 段的模块（DDK 和本地 kbuild 默认都会生成）在比较 vermagic 时只比较空格后的 `SMP preempt mod_unload modversions aarch64` 部分，内核版本前缀不参与比较，因此 DDK 预编译模块的 `-dirty` 版本不会导致拒绝；不带该段的模块才需要完整版本一致。KASAN 只编译进内核，内置命令行追加 `kasan=off`，运行时保持关闭。EROFS 内 15 个模块用同一版本字符串重建，ABI 与内核一致。对通用 DDK `kernelsu.ko` 的静态核验：257 个强引用全部可解析，38 个可比较的 KCFI 类型 ID 与本地同源构建逐项一致。
 
 此模式需要支持 Zstandard 的 `mkfs.erofs` 和 `fsck.erofs`；缺少时 `build.sh` 会用 apt 尝试安装 `erofs-utils`，也可以用 `EROFS_TOOLS=/path/to/tools` 指定自带工具目录。生成的 `boot.img` 与同目录的 `init_boot.img` 配套；`init_boot.img` 仍按现有 `KSU_INIT` 和 `KSU_MODULE` 参数选择是否包含模块。
 
