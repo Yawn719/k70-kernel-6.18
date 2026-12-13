@@ -1202,7 +1202,7 @@ error_exit:
 EXPORT_SYMBOL_GPL(mhi_async_power_up);
 
 static void __mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful,
-			     bool destroy_device)
+			     bool destroy_device, bool notify)
 {
 	enum mhi_pm_state cur_state, transition_state;
 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
@@ -1238,7 +1238,8 @@ static void __mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful,
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 	mutex_unlock(&mhi_cntrl->pm_mutex);
 
-	mhi_uevent_notify(mhi_cntrl, mhi_cntrl->ee);
+	if (notify || cur_state != transition_state)
+		mhi_uevent_notify(mhi_cntrl, mhi_cntrl->ee);
 
 	if (destroy_device)
 		mhi_queue_state_transition(mhi_cntrl,
@@ -1255,16 +1256,22 @@ static void __mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful,
 
 void mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful)
 {
-	__mhi_power_down(mhi_cntrl, graceful, true);
+	__mhi_power_down(mhi_cntrl, graceful, true, true);
 }
 EXPORT_SYMBOL_GPL(mhi_power_down);
 
 void mhi_power_down_keep_dev(struct mhi_controller *mhi_cntrl,
 			       bool graceful)
 {
-	__mhi_power_down(mhi_cntrl, graceful, false);
+	__mhi_power_down(mhi_cntrl, graceful, false, true);
 }
 EXPORT_SYMBOL_GPL(mhi_power_down_keep_dev);
+
+void mhi_power_down_suspend(struct mhi_controller *mhi_cntrl)
+{
+	__mhi_power_down(mhi_cntrl, true, false, false);
+}
+EXPORT_SYMBOL_GPL(mhi_power_down_suspend);
 
 int mhi_sync_power_up(struct mhi_controller *mhi_cntrl)
 {

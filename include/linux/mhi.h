@@ -657,6 +657,14 @@ void mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful);
 void mhi_power_down_keep_dev(struct mhi_controller *mhi_cntrl, bool graceful);
 
 /**
+ * mhi_power_down_suspend - Gracefully power down for system suspend, retaining
+ *                          the channel devices and skipping the transient
+ *                          power-down uevent that could wake the system.
+ * @mhi_cntrl: MHI controller with an accessible link
+ */
+void mhi_power_down_suspend(struct mhi_controller *mhi_cntrl);
+
+/**
  * mhi_unprepare_after_power_down - Free any allocated memory after power down
  * @mhi_cntrl: MHI controller
  */
