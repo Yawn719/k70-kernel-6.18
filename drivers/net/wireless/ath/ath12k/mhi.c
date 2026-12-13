@@ -5,6 +5,7 @@
  */
 
 #include <linux/msi.h>
+#include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/firmware.h>
 
@@ -590,7 +591,12 @@ static int ath12k_mhi_set_state(struct ath12k_pci *ab_pci,
 		ret = 0;
 		break;
 	case ATH12K_MHI_POWER_OFF_KEEP_DEV:
-		mhi_power_down_keep_dev(ab_pci->mhi_ctrl, true);
+		/* Vermeer's uevent listener aborts suspend on the MHI event. */
+		if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+		    of_machine_is_compatible("xiaomi,vermeer"))
+			mhi_power_down_suspend(ab_pci->mhi_ctrl);
+		else
+			mhi_power_down_keep_dev(ab_pci->mhi_ctrl, true);
 		ret = 0;
 		break;
 	case ATH12K_MHI_FORCE_POWER_OFF:
@@ -645,9 +651,8 @@ int ath12k_mhi_start(struct ath12k_pci *ab_pci)
 
 void ath12k_mhi_stop(struct ath12k_pci *ab_pci, bool is_suspend)
 {
-	/* During suspend we need to use mhi_power_down_keep_dev()
-	 * workaround, otherwise ath12k_core_resume() will timeout
-	 * during resume.
+	/* Retain the MHI channel devices across suspend so that
+	 * ath12k_core_resume() can complete on resume.
 	 */
 	if (is_suspend)
 		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_OFF_KEEP_DEV);
