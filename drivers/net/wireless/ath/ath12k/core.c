@@ -118,6 +118,8 @@ int ath12k_core_suspend(struct ath12k_base *ab)
 	struct ath12k *ar;
 	int ret, i;
 
+	ab->resume_early_error = 0;
+
 	ret = ath12k_core_continue_suspend_resume(ab);
 	if (ret <= 0)
 		return ret;
@@ -185,8 +187,10 @@ int ath12k_core_resume_early(struct ath12k_base *ab)
 
 	reinit_completion(&ab->restart_completed);
 	ret = ath12k_hif_power_up(ab);
-	if (ret)
+	if (ret) {
+		ab->resume_early_error = ret;
 		ath12k_warn(ab, "failed to power up hif during resume: %d\n", ret);
+	}
 
 	return ret;
 }
@@ -196,6 +200,12 @@ int ath12k_core_resume(struct ath12k_base *ab)
 {
 	long time_left;
 	int ret;
+
+	/* The PM core still calls us if early resume failed. No firmware
+	 * restart is expected when HIF power-up failed.
+	 */
+	if (ab->resume_early_error)
+		return ab->resume_early_error;
 
 	ret = ath12k_core_continue_suspend_resume(ab);
 	if (ret <= 0)
@@ -1714,6 +1724,34 @@ enum ath12k_qmi_mem_mode ath12k_core_get_memory_mode(struct ath12k_base *ab)
 	return ATH12K_QMI_MEMORY_MODE_DEFAULT;
 }
 
+static void ath12k_core_release_resume_firmware(void *data)
+{
+	release_firmware(data);
+}
+
+static void ath12k_core_hold_resume_firmware(struct ath12k_base *ab,
+					     const char *file)
+{
+	const struct firmware *fw;
+	int ret;
+
+	fw = ath12k_core_firmware_request(ab, file);
+	if (IS_ERR(fw)) {
+		ret = PTR_ERR(fw);
+		if (ret != -ENOENT)
+			ath12k_warn(ab, "failed to cache %s for resume: %d\n",
+				    file, ret);
+		return;
+	}
+
+	ret = devm_add_action_or_reset(ab->dev,
+				       ath12k_core_release_resume_firmware,
+				       (void *)fw);
+	if (ret)
+		ath12k_warn(ab, "failed to retain %s for resume: %d\n",
+			    file, ret);
+}
+
 int ath12k_core_pre_init(struct ath12k_base *ab)
 {
 	const struct ath12k_mem_profile_based_param *param;
@@ -1728,6 +1766,18 @@ int ath12k_core_pre_init(struct ath12k_base *ab)
 	param = &ath12k_mem_profile_based_param[ab->target_mem_mode];
 	ab->profile_param = param;
 	ath12k_fw_map(ab);
+
+	if (ab->hw_params->supports_suspend) {
+		/* QMI can reload board data before userspace is thawed.
+		 * Keep the normal candidates in the firmware loader cache.
+		 */
+		ath12k_core_hold_resume_firmware(ab, ATH12K_BOARD_API2_FILE);
+		ath12k_core_hold_resume_firmware(ab, ATH12K_DEFAULT_BOARD_FILE);
+		ath12k_core_hold_resume_firmware(ab, ATH12K_REGDB_FILE_NAME);
+		if (ab->hw_params->fw.m3_loader == ath12k_m3_fw_loader_driver &&
+		    (!ab->fw.m3_data || !ab->fw.m3_len))
+			ath12k_core_hold_resume_firmware(ab, ATH12K_M3_FILE);
+	}
 
 	return 0;
 }
