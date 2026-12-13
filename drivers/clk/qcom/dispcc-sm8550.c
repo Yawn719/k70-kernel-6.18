@@ -9,7 +9,9 @@
 #include <linux/kernel.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/regmap.h>
 #include <linux/vermeer_diag.h>
 #include <linux/pm_runtime.h>
@@ -1764,6 +1766,13 @@ static const struct of_device_id disp_cc_sm8550_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, disp_cc_sm8550_match_table);
 
+static void disp_cc_vermeer_sync_state(struct device *dev)
+{
+	/* Drop boot clock references while the display domains are still on. */
+	clk_sync_state(dev);
+	of_genpd_sync_state(dev->of_node);
+}
+
 static int disp_cc_sm8550_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -1804,6 +1813,13 @@ static int disp_cc_sm8550_probe(struct platform_device *pdev)
 
 	/* Keep some clocks always-on */
 	qcom_branch_set_clk_en(regmap, 0xe054); /* DISP_CC_XO_CLK */
+
+	/* GDSC registration otherwise installs a domain-only callback. */
+	if (of_machine_is_compatible("xiaomi,vermeer")) {
+		ret = dev_set_drv_sync_state(&pdev->dev, disp_cc_vermeer_sync_state);
+		if (ret)
+			goto err_put_rpm;
+	}
 
 	ret = qcom_cc_really_probe(&pdev->dev, &disp_cc_sm8550_desc, regmap);
 	if (ret)
