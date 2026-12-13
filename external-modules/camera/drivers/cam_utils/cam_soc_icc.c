@@ -5,7 +5,7 @@
  */
 
 #include <linux/interconnect.h>
-#include <linux/of_platform.h>
+#include <linux/platform_device.h>
 #include <dt-bindings/interconnect/qcom,icc.h>
 #include "cam_soc_bus.h"
 
@@ -16,41 +16,7 @@
  */
 struct cam_soc_bus_client_data {
 	struct icc_path *icc_data[CAM_SOC_BUS_PATH_DATA_MAX];
-	struct device *consumer;
 };
-
-static void cam_soc_destroy_bus_consumer(void *data)
-{
-	of_platform_device_destroy(data, NULL);
-}
-
-static struct device *cam_soc_get_bus_consumer(struct platform_device *pdev,
-	struct device_node *node)
-{
-	struct platform_device *child;
-	int rc;
-
-	if (!node)
-		return ERR_PTR(-EINVAL);
-	if (node == pdev->dev.of_node)
-		return get_device(&pdev->dev);
-
-	/* The AXI endpoints are described on CPAS child nodes. */
-	child = of_find_device_by_node(node);
-	if (child)
-		return &child->dev;
-
-	child = of_platform_device_create(node, NULL, &pdev->dev);
-	if (!child)
-		return ERR_PTR(-ENODEV);
-
-	rc = devm_add_action_or_reset(&pdev->dev, cam_soc_destroy_bus_consumer,
-				      &child->dev);
-	if (rc)
-		return ERR_PTR(rc);
-
-	return get_device(&child->dev);
-}
 
 const char *cam_soc_bus_path_data_to_str(enum cam_soc_bus_path_data bus_path_data)
 {
@@ -152,15 +118,11 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 
 	bus_client->client_data = bus_client_data;
 	bus_client->common_data = common_data;
-	bus_client_data->consumer = cam_soc_get_bus_consumer(pdev, dev_node);
-	if (IS_ERR(bus_client_data->consumer)) {
-		rc = PTR_ERR(bus_client_data->consumer);
-		bus_client_data->consumer = NULL;
-		goto error;
-	}
+
+	/* CPAS owns the requests. Its AXI subnodes only describe paths. */
 	if (bus_client->common_data->is_drv_port) {
-		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_HIGH] = of_icc_get(bus_client_data->consumer,
-			bus_client->common_data->name);
+		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_HIGH] =
+			of_icc_get_from_node(&pdev->dev, dev_node, common_data->name);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_HIGH])) {
 			CAM_ERR(CAM_UTIL,
 				"Failed to register DRV bus client Bus Client=[%s] : src=%d, dst=%d bus_path:%d",
@@ -172,8 +134,8 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 			goto error;
 		}
 
-		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_LOW] = of_icc_get(bus_client_data->consumer,
-			bus_client->common_data->name);
+		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_LOW] =
+			of_icc_get_from_node(&pdev->dev, dev_node, common_data->name);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_LOW])) {
 			CAM_ERR(CAM_UTIL,
 				"Failed to register DRV bus client Bus Client=[%s] : src=%d, dst=%d bus_path:%d",
@@ -206,8 +168,8 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 			goto fail_unregister_client;
 		}
 	} else {
-		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS] = of_icc_get(bus_client_data->consumer,
-			bus_client->common_data->name);
+		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS] =
+			of_icc_get_from_node(&pdev->dev, dev_node, common_data->name);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS])) {
 			CAM_ERR(CAM_UTIL, "failed to register HLOS bus client");
 			rc = PTR_ERR_OR_ZERO(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS]);
@@ -240,7 +202,6 @@ fail_unregister_client:
 	}
 
 error:
-	put_device(bus_client_data->consumer);
 	kfree(bus_client_data);
 	bus_client->client_data = NULL;
 	kfree(bus_client);
@@ -264,7 +225,6 @@ void cam_soc_bus_client_unregister(void **client)
 		icc_put(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS]);
 	}
 
-	put_device(bus_client_data->consumer);
 	kfree(bus_client_data);
 	bus_client->client_data = NULL;
 	kfree(bus_client);
