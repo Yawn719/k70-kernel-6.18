@@ -1195,6 +1195,8 @@ struct ath12k_base {
 	const struct hal_rx_ops *hal_rx_ops;
 
 	struct completion restart_completed;
+	/* HIF power-up result for the current system sleep transition. */
+	int resume_early_error;
 
 #ifdef CONFIG_ACPI
 

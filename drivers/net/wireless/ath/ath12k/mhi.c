@@ -391,11 +391,30 @@ int ath12k_mhi_register(struct ath12k_pci *ab_pci)
 	ret = mhi_register_controller(mhi_ctrl, ab->hw_params->mhi_config);
 	if (ret) {
 		ath12k_err(ab, "failed to register to mhi bus, err = %d\n", ret);
-		goto free_controller;
+		goto free_mhi_irq;
+	}
+
+	/* Resume can restart MHI while the firmware userspace helper is
+	 * unavailable. Keep the standalone AMSS image for that path, just
+	 * as we already do when it is part of firmware-N.bin.
+	 */
+	if (ab->hw_params->supports_suspend && mhi_ctrl->fw_image) {
+		ret = request_firmware(&ab_pci->amss_fw, mhi_ctrl->fw_image,
+				       &mhi_ctrl->mhi_dev->dev);
+		if (ret)
+			goto unregister_controller;
+
+		mhi_ctrl->fw_data = ab_pci->amss_fw->data;
+		mhi_ctrl->fw_sz = ab_pci->amss_fw->size;
+		mhi_ctrl->fw_image = NULL;
 	}
 
 	return 0;
 
+unregister_controller:
+	mhi_unregister_controller(mhi_ctrl);
+free_mhi_irq:
+	kfree(mhi_ctrl->irq);
 free_controller:
 	mhi_free_controller(mhi_ctrl);
 	ab_pci->mhi_ctrl = NULL;
@@ -407,6 +426,8 @@ void ath12k_mhi_unregister(struct ath12k_pci *ab_pci)
 	struct mhi_controller *mhi_ctrl = ab_pci->mhi_ctrl;
 
 	mhi_unregister_controller(mhi_ctrl);
+	release_firmware(ab_pci->amss_fw);
+	ab_pci->amss_fw = NULL;
 	kfree(mhi_ctrl->irq);
 	mhi_free_controller(mhi_ctrl);
 	ab_pci->mhi_ctrl = NULL;
@@ -613,15 +634,12 @@ int ath12k_mhi_start(struct ath12k_pci *ab_pci)
 
 	ret = ath12k_mhi_set_state(ab_pci, ATH12K_MHI_INIT);
 	if (ret)
-		goto out;
+		return ret;
 
 	ret = ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_ON);
 	if (ret)
-		goto out;
+		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
 
-	return 0;
-
-out:
 	return ret;
 }
 
