@@ -14,6 +14,7 @@
 #include <linux/irq.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/panic.h>
 #include <linux/pm_opp.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -445,6 +446,10 @@ static int qcom_geni_serial_poll_init(struct uart_port *uport)
 #endif
 
 #ifdef CONFIG_SERIAL_QCOM_GENI_CONSOLE
+static bool console_enabled = true;
+module_param_named(con_enabled, console_enabled, bool, 0444);
+MODULE_PARM_DESC(con_enabled, "Enable normal printk output on the GENI console");
+
 static void qcom_geni_serial_drain_fifo(struct uart_port *uport)
 {
 	struct qcom_geni_serial_port *port = to_dev_port(uport);
@@ -529,6 +534,10 @@ static void qcom_geni_serial_console_write(struct console *co, const char *s,
 	u32 m_irq_en, s_irq_en;
 	bool locked = true;
 	unsigned long flags;
+
+	/* Mute ordinary printk output without changing UART registration or PM. */
+	if (!console_enabled && !oops_in_progress && !panic_in_progress())
+		return;
 
 	WARN_ON(co->index < 0 || co->index >= GENI_UART_CONS_PORTS);
 

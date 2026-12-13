@@ -298,12 +298,12 @@ struct vermeer_n11 {
 	struct regulator *vci;
 	struct mutex dsi_lock;
 	bool prepared;
+	bool dsi_active;
 	bool bl_logged;
 	bool lhbm_on;
 	u32 lhbm_mode;
 	u16 last_bl;
 	struct delayed_work bl_work;
-	int bl_work_step;
 	spinlock_t boled_lock;
 	u32 boled_power;
 	u32 boled_bl_dbv;
@@ -389,8 +389,8 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode)
 	unsigned long saved_flags;
 	int ret = 0;
 
-	if (!ctx->prepared) {
-		pr_emerg("K70DISP: lhbm mode=%u ignored (not prepared)\n", mode);
+	if (!ctx->dsi_active) {
+		dev_dbg(&dsi->dev, "ignoring LHBM mode %u while panel is off\n", mode);
 		return 0;
 	}
 
@@ -584,31 +584,6 @@ static int vermeer_n11_send_on_table(struct vermeer_n11 *ctx)
 	return 0;
 }
 
-static void vermeer_n11_diag_read(struct vermeer_n11 *ctx, const char *tag)
-{
-	struct mipi_dsi_device *dsi = ctx->dsi;
-	unsigned long saved_flags = dsi->mode_flags;
-	u8 rdid = 0, pwr = 0, sig = 0, errcnt = 0, ctrl = 0, fps = 0, dbv[2] = { 0, 0 };
-	ssize_t r_id, r_pw, r_sg, r_er, r_ct, r_fp, r_db;
-
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-	r_id = mipi_dsi_dcs_read(dsi, 0xda, &rdid, 1);
-	r_pw = mipi_dsi_dcs_read(dsi, 0x0a, &pwr, 1);
-	r_sg = mipi_dsi_dcs_read(dsi, 0x0e, &sig, 1);
-	r_er = mipi_dsi_dcs_read(dsi, 0x05, &errcnt, 1);
-	r_ct = mipi_dsi_dcs_read(dsi, 0x54, &ctrl, 1);
-	r_fp = mipi_dsi_dcs_read(dsi, 0x2f, &fps, 1);
-	r_db = mipi_dsi_dcs_read(dsi, 0x52, dbv, 2);
-	dsi->mode_flags = saved_flags;
-
-	pr_err("K70DISP: n11_%s id=%02x(%zd) pwr=%02x(%zd) sig=%02x(%zd) "
-	       "err=%02x(%zd) ctrl=%02x(%zd) fps=%02x(%zd) dbv=%02x%02x(%zd)\n",
-	       tag, rdid, r_id, pwr, r_pw, sig, r_sg, errcnt, r_er,
-	       ctrl, r_ct, fps, r_fp, dbv[0], dbv[1], r_db);
-	vermeer_ice_note("n11_%s(id=%02x,pw=%02x,sg=%02x,fp=%02x,er=%02x,bl=%02x%02x); ",
-			 tag, rdid, pwr, sig, fps, errcnt, dbv[0], dbv[1]);
-}
-
 static int vermeer_n11_send_bl(struct vermeer_n11 *ctx, u16 brightness)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
@@ -620,15 +595,22 @@ static int vermeer_n11_send_bl(struct vermeer_n11 *ctx, u16 brightness)
 		brightness = 0x19;
 
 	mutex_lock(&ctx->dsi_lock);
-	ctx->last_bl = brightness;
-	if (!ctx->lhbm_on && ctx->prepared) {
+	if (!ctx->dsi_active) {
+		mutex_unlock(&ctx->dsi_lock);
+		return 0;
+	}
+
+	WRITE_ONCE(ctx->last_bl, brightness);
+	if (!ctx->lhbm_on) {
 		saved_flags = dsi->mode_flags;
 		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 		ret1 = mipi_dsi_dcs_write_buffer(dsi, dim_off, sizeof(dim_off));
 		ret2 = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
 		dsi->mode_flags = saved_flags;
-		pr_err("K70DISP: n11_send_bl v=%u dim_rc=%d bl_rc=%d\n",
-		       brightness, ret1, ret2);
+		if (ret1 < 0 || ret2 < 0)
+			dev_err_ratelimited(&dsi->dev,
+				"brightness %u: dimming rc=%d, brightness rc=%d\n",
+				brightness, ret1, ret2);
 	}
 	mutex_unlock(&ctx->dsi_lock);
 
@@ -644,26 +626,10 @@ static void vermeer_n11_bl_work_fn(struct work_struct *work)
 {
 	struct vermeer_n11 *ctx = container_of(to_delayed_work(work),
 					       struct vermeer_n11, bl_work);
-	u16 target = 2048;
 
-	if (!ctx->prepared)
-		return;
-
-	if (ctx->panel.backlight) {
-		u16 cur = backlight_get_brightness(ctx->panel.backlight);
-		if (cur == 0)
-			return;
-		target = cur;
-	}
-
-	ctx->bl_work_step++;
-	vermeer_n11_send_bl(ctx, target);
-	if (ctx->bl_work_step == 1) {
-		vermeer_n11_diag_read(ctx, "post1");
-		schedule_delayed_work(&ctx->bl_work, msecs_to_jiffies(2500));
-	} else if (ctx->bl_work_step == 2) {
-		vermeer_n11_diag_read(ctx, "post2");
-	}
+	/* Retry the backlight update without issuing diagnostic DSI reads. */
+	if (ctx->panel.backlight)
+		backlight_update_status(ctx->panel.backlight);
 }
 
 static int vermeer_n11_prepare(struct drm_panel *panel)
@@ -674,11 +640,12 @@ static int vermeer_n11_prepare(struct drm_panel *panel)
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
 	int ret;
 
+	mutex_lock(&ctx->dsi_lock);
 	ret = vermeer_n11_power_on(ctx);
 	if (ret < 0) {
 		vermeer_ice_note("n11_pwr(rc=%d); ", ret);
 		pr_err("K70DISP: n11_power_on rc=%d\n", ret);
-		return ret;
+		goto unlock;
 	}
 
 	vermeer_n11_reset(ctx);
@@ -702,11 +669,6 @@ static int vermeer_n11_prepare(struct drm_panel *panel)
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
-	{
-		const u8 *pb = (const u8 *)&pps;
-		pr_err("K70DISP: pps[0..15]=%*ph pps[16..35]=%*ph pps[58..87]=%*ph\n",
-		       16, pb, 20, pb + 16, 30, pb + 58);
-	}
 	ret = mipi_dsi_picture_parameter_set(dsi, &pps);
 	if (ret < 0) {
 		pr_err("K70DISP: n11 PPS failed: %d\n", ret);
@@ -715,10 +677,10 @@ static int vermeer_n11_prepare(struct drm_panel *panel)
 
 	/* Stock N11 enables DSC via 0x90 0x03 + 0x91 + 0x0a PPS and NEVER sends 0x07. */
 	msleep(28);
-	ctx->prepared = true;
-	vermeer_n11_diag_read(ctx, "prep");
+	WRITE_ONCE(ctx->prepared, true);
 	vermeer_ice_note("n11_prep(rc=0); ");
-	return 0;
+	ret = 0;
+	goto unlock;
 
 err:
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
@@ -726,6 +688,8 @@ err:
 	pr_err("K70DISP: n11_prep failed rc=%d\n", ret);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	vermeer_n11_power_off(ctx);
+unlock:
+	mutex_unlock(&ctx->dsi_lock);
 	return ret;
 }
 
@@ -733,7 +697,9 @@ static int vermeer_n11_enable(struct drm_panel *panel)
 {
 	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
 
-	ctx->bl_work_step = 0;
+	mutex_lock(&ctx->dsi_lock);
+	ctx->dsi_active = ctx->prepared;
+	mutex_unlock(&ctx->dsi_lock);
 	schedule_delayed_work(&ctx->bl_work, msecs_to_jiffies(300));
 	vermeer_ice_note("n11_en(rc=0); ");
 	return 0;
@@ -743,26 +709,38 @@ static int vermeer_n11_disable(struct drm_panel *panel)
 {
 	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
 	struct mipi_dsi_device *dsi = ctx->dsi;
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+	int off_ret, sleep_ret;
 
+	cancel_delayed_work_sync(&ctx->bl_work);
+	mutex_lock(&ctx->dsi_lock);
+	ctx->dsi_active = false;
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 20);
-	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 100);
-	return dsi_ctx.accum_err;
+	off_ret = mipi_dsi_dcs_set_display_off(dsi);
+	msleep(20);
+	sleep_ret = mipi_dsi_dcs_enter_sleep_mode(dsi);
+	msleep(100);
+	mutex_unlock(&ctx->dsi_lock);
+
+	if (off_ret < 0 || sleep_ret < 0)
+		dev_warn(&dsi->dev, "power down: display off rc=%d, sleep rc=%d\n",
+			 off_ret, sleep_ret);
+
+	/* Unprepare resets and powers off the panel even on a DSI error. */
+	return 0;
 }
 
 static int vermeer_n11_unprepare(struct drm_panel *panel)
 {
 	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
 
-	ctx->prepared = false;
-	ctx->lhbm_on = false;
 	cancel_delayed_work_sync(&ctx->bl_work);
+	mutex_lock(&ctx->dsi_lock);
+	ctx->dsi_active = false;
+	WRITE_ONCE(ctx->prepared, false);
+	ctx->lhbm_on = false;
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	vermeer_n11_power_off(ctx);
-	pr_err("K70DISP: n11_unprepare\n");
+	mutex_unlock(&ctx->dsi_lock);
 	return 0;
 }
 
@@ -802,7 +780,7 @@ static int vermeer_n11_bl_update_status(struct backlight_device *bl)
 	u16 brightness = backlight_get_brightness(bl);
 	int ret;
 
-	if (!ctx->prepared)
+	if (!READ_ONCE(ctx->prepared))
 		return 0;
 
 	ret = vermeer_n11_send_bl(ctx, brightness);
@@ -825,7 +803,8 @@ static ssize_t boled_state_show(struct device *dev,
 	struct vermeer_n11 *ctx = bl_get_data(bl);
 	unsigned long flags;
 	u32 pwr, dbv, r, g, b;
-	u32 hw_bl = ctx->prepared ? backlight_get_brightness(bl) : 0;
+	bool prepared = READ_ONCE(ctx->prepared);
+	u32 hw_bl = prepared ? backlight_get_brightness(bl) : 0;
 
 	spin_lock_irqsave(&ctx->boled_lock, flags);
 	pwr = ctx->boled_power;
@@ -836,7 +815,7 @@ static ssize_t boled_state_show(struct device *dev,
 	spin_unlock_irqrestore(&ctx->boled_lock, flags);
 
 	return sysfs_emit(buf, "%u %u %u %u %u %u %u\n",
-			  ctx->prepared ? 1U : 0U, hw_bl, pwr, dbv, r, g, b);
+			  prepared ? 1U : 0U, hw_bl, pwr, dbv, r, g, b);
 }
 
 static ssize_t boled_state_store(struct device *dev,
@@ -908,6 +887,10 @@ static ssize_t wp_info_show(struct device *dev,
 		unsigned long saved_flags;
 
 		mutex_lock(&ctx->dsi_lock);
+		if (!ctx->dsi_active) {
+			mutex_unlock(&ctx->dsi_lock);
+			return sysfs_emit(buf, "0000000000000000\n");
+		}
 		saved_flags = ctx->dsi->mode_flags;
 		ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 		ret = mipi_dsi_dcs_read(ctx->dsi, 0xA3, raw, sizeof(raw));
