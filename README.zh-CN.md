@@ -47,6 +47,14 @@ LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。
 
 使用 `./build.sh` 构建配套启动镜像。DDK 模式从 `build.config.constants` 读取 KMI 代数，并重编 EROFS 内的 IPA、相机和媒体模块。历史 #270 r4 实机记录和原始校验值适用于该版本的参考镜像。
 
+## 休眠与唤醒
+
+Vermeer 暂时默认使用 `s2idle`，以避开实机出现卡死重启的 PSCI `deep` 路径。`cat /sys/power/mem_sleep` 可检查当前模式（方括号表示选中项）；`deep` 仍保留，避免把临时稳定性措施当成深睡根因修复。`s2idle` 的长时待机耗电需另行实测。
+
+电脑通过 USB 建立数据会话后，DWC3 会主动拒绝系统休眠，以免中途断开会话。待机测试应拔掉数据线；休眠时无线 ADB 离线不等于手机卡死，应以唤醒后的启动 ID、休眠计数及日志为准。
+
+保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y`：Vermeer 的 `a9c000.serial` 是 GENI 调试 UART，关闭此选项会导致它无法绑定驱动，使电源域、时钟和互连驱动的 `sync_state()` 无法完成。Vermeer 的 bootloader 已传入 `qcom_geni_serial.con_enabled=0`；驱动据此跳过常规 printk 串口发送，保留 UART 注册、设备电源管理、内核环形日志和 ramoops。Oops/panic 时仍尝试串口输出；未传该参数的设备维持原行为。
+
 ## SM8550 的 WALT 调频
 
 Vermeer 的默认 CPUFreq governor 由 `CONFIG_CPU_FREQ_DEFAULT_GOV_WALT=y` 选为 `walt`。`qcom-cpufreq-hw` 使用每个 CPU 的 20 ms 执行时间窗口和频率容量换算负载，然后为同一个频率域选取目标频率。该移植覆盖 CPUFreq 里的负载计量和调频策略，任务放置由 Linux 6.18 调度器负责。
