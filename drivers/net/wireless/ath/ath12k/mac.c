@@ -13012,6 +13012,15 @@ static void ath12k_mac_put_chain_rssi(struct station_info *sinfo,
 	}
 }
 
+/* mac80211 collects final statistics after removing the station from
+ * its lookup table. Firmware RSSI replies can no longer find it then.
+ */
+static bool ath12k_mac_sta_can_query_stats(struct ath12k_sta *ahsta)
+{
+	return ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
+	       ahsta->state >= IEEE80211_STA_ASSOC;
+}
+
 static void ath12k_mac_op_sta_statistics(struct ieee80211_hw *hw,
 					 struct ieee80211_vif *vif,
 					 struct ieee80211_sta *sta,
@@ -13065,13 +13074,13 @@ static void ath12k_mac_op_sta_statistics(struct ieee80211_hw *hw,
 	params.stats_id = WMI_REQUEST_VDEV_STAT;
 
 	if (!signal &&
-	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
+	    ath12k_mac_sta_can_query_stats(ahsta) &&
 	    !(ath12k_mac_get_fw_stats(ar, &params)))
 		signal = arsta->rssi_beacon;
 
 	params.stats_id = WMI_REQUEST_RSSI_PER_CHAIN_STAT;
 	if (!(sinfo->filled & BIT_ULL(NL80211_STA_INFO_CHAIN_SIGNAL)) &&
-	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
+	    ath12k_mac_sta_can_query_stats(ahsta) &&
 	    !(ath12k_mac_get_fw_stats(ar, &params)))
 		ath12k_mac_put_chain_rssi(sinfo, arsta);
 
@@ -13156,7 +13165,7 @@ static void ath12k_mac_op_link_sta_statistics(struct ieee80211_hw *hw,
 	params.stats_id = WMI_REQUEST_VDEV_STAT;
 
 	if (!signal &&
-	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
+	    ath12k_mac_sta_can_query_stats(ahsta) &&
 	    !(ath12k_mac_get_fw_stats(ar, &params)))
 		signal = arsta->rssi_beacon;
 
