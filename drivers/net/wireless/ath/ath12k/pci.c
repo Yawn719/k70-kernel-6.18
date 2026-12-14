@@ -1189,7 +1189,10 @@ int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
 
-	ath12k_mhi_suspend(ar_pci);
+	/* Keep the existing WoWLAN recovery contract on MHI errors. */
+	clear_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
+	if (!ath12k_mhi_suspend(ar_pci))
+		set_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
 
 	return 0;
 }
@@ -1198,6 +1201,7 @@ int ath12k_pci_hif_resume(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
 
+	clear_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
 	ath12k_mhi_resume(ar_pci);
 
 	return 0;
@@ -1987,6 +1991,45 @@ static __maybe_unused int ath12k_pci_pm_resume(struct device *dev)
 	return ret;
 }
 
+static bool wow_mc_once;
+module_param(wow_mc_once, bool, 0600);
+MODULE_PARM_DESC(wow_mc_once, "Test Vermeer MC0 release on one WoWLAN late suspend");
+
+/* Consume the request even if this late suspend cannot safely drop MC0. */
+static void ath12k_pci_try_wow_mc(struct ath12k_base *ab)
+{
+	struct ath12k_pci *ap = ath12k_pci_priv(ab);
+	struct mhi_controller *ctrl = ap->mhi_ctrl;
+	struct ath12k *ar = ab->pdevs[0].ar;
+	unsigned long flags;
+	bool ready;
+
+	if (!READ_ONCE(wow_mc_once) ||
+	    pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
+	    ab->hw_rev != ATH12K_HW_WCN7850_HW20 ||
+	    !of_machine_is_compatible("xiaomi,vermeer") ||
+	    !xchg(&wow_mc_once, false))
+		return;
+
+	if (!ctrl || !ar || !ar->ah || ar->ah->state != ATH12K_HW_STATE_ON ||
+	    !test_bit(ATH12K_PCI_FLAG_WOW_M3, &ap->flags) ||
+	    !test_bit(ATH12K_MHI_SUSPEND, &ap->mhi_state) ||
+	    test_bit(ATH12K_PCI_FLAG_IDLE_M3_FAILED, &ap->flags) ||
+	    !test_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &ab->dev_flags) ||
+	    test_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags) ||
+	    test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags) ||
+	    test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags) ||
+	    READ_ONCE(ab->is_reset))
+		return;
+
+	read_lock_irqsave(&ctrl->pm_lock, flags);
+	ready = ctrl->dev_state == MHI_STATE_M3 &&
+		!atomic_read(&ctrl->dev_wake) && !atomic_read(&ctrl->pending_pkts);
+	read_unlock_irqrestore(&ctrl->pm_lock, flags);
+	if (ready)
+		vermeer_mc_idle_m3(true);
+}
+
 static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 {
 	struct ath12k_base *ab = dev_get_drvdata(dev);
@@ -1996,6 +2039,8 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 		return 0;
 
 	ret = ath12k_core_suspend_late(ab);
+	if (!ret)
+		ath12k_pci_try_wow_mc(ab);
 	if (ret)
 		ath12k_warn(ab, "failed to late suspend core: %d\n", ret);
 
@@ -2009,6 +2054,11 @@ static __maybe_unused int ath12k_pci_pm_resume_early(struct device *dev)
 
 	if (test_bit(ATH12K_PCI_FLAG_IDLE_M3, &ath12k_pci_priv(ab)->flags))
 		return 0;
+
+	/* Also paired with successful late suspend on a noirq abort. */
+	if (test_bit(ATH12K_PCI_FLAG_WOW_M3, &ath12k_pci_priv(ab)->flags) &&
+	    of_machine_is_compatible("xiaomi,vermeer"))
+		vermeer_mc_idle_m3(false);
 
 	ret = ath12k_core_resume_early(ab);
 	if (ret)
