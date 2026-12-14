@@ -48,6 +48,7 @@ MODULE_PARM_DESC(vermeer_allow_sn0_idle,
  * @commit_list: list containing bcms to be committed to hardware
  * @ws_list: list containing bcms that have different wake/sleep votes
  * @voter_node: list of bcm voters
+ * @mc_floor: MC0 sleep vote was supplied by the board floor
  * @vermeer: apply Vermeer sleep vote floors
  * @tcs_wait: mask for which buckets require TCS completion
  */
@@ -59,6 +60,7 @@ struct bcm_voter {
 	struct list_head ws_list;
 	struct list_head voter_node;
 	bool vermeer;
+	bool mc_floor;
 	u32 tcs_wait;
 };
 
@@ -311,6 +313,10 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 	list_for_each_entry(bcm, &voter->commit_list, list) {
 		if (!bcm->enable_mask) {
 			bcm_aggregate(bcm);
+			if (voter->vermeer && !strcmp(bcm->name, "MC0"))
+				voter->mc_floor = bcm->keepalive && !vermeer_allow_mc0_idle &&
+					!bcm->vote_x[QCOM_ICC_BUCKET_SLEEP] &&
+					!bcm->vote_y[QCOM_ICC_BUCKET_SLEEP];
 			/*
 			 * USB is the last sleep request on this path when
 			 * storage is idle. Keep a minimum peak through the
@@ -398,7 +404,12 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 
 	tcs_list_gen(voter, QCOM_ICC_BUCKET_SLEEP, cmds, commit_idx);
 
-	ret = rpmh_write_batch(voter->dev, RPMH_SLEEP_STATE, cmds, commit_idx);
+#if IS_BUILTIN(CONFIG_QCOM_RPMH) && IS_BUILTIN(CONFIG_INTERCONNECT_QCOM_BCM_VOTER)
+	if (voter->mc_floor)
+		ret = vermeer_cache_mc_floor(voter->dev, cmds, commit_idx);
+	else
+#endif
+		ret = rpmh_write_batch(voter->dev, RPMH_SLEEP_STATE, cmds, commit_idx);
 	if (ret) {
 		pr_err("Error sending SLEEP RPMH requests (%d)\n", ret);
 		goto out;
