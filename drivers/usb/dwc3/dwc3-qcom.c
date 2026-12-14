@@ -89,6 +89,8 @@ struct dwc3_qcom {
 	struct icc_path		*icc_path_apps;
 
 	enum usb_role		current_role;
+	struct wakeup_source	*session_ws;
+	struct delayed_work	session_check;
 };
 
 #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
@@ -635,6 +637,8 @@ struct dwc3_glue_ops dwc3_qcom_glue_ops = {
 	.pre_run_stop	= dwc3_qcom_run_stop_notifier,
 };
 
+static void dwc3_qcom_check_session(struct work_struct *work);
+
 static int dwc3_qcom_probe(struct platform_device *pdev)
 {
 	struct dwc3_probe_data	probe_data = {};
@@ -747,6 +751,13 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	wakeup_source = of_property_read_bool(dev->of_node, "wakeup-source");
 	device_init_wakeup(&pdev->dev, wakeup_source);
 
+	if (of_machine_is_compatible("xiaomi,vermeer")) {
+		INIT_DELAYED_WORK(&qcom->session_check, dwc3_qcom_check_session);
+		qcom->session_ws = wakeup_source_register(dev, "vermeer-usb-session");
+		if (!qcom->session_ws)
+			dev_warn(dev, "USB session wakeup source unavailable\n");
+	}
+
 	qcom->is_suspended = false;
 
 	return 0;
@@ -763,6 +774,11 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 {
 	struct dwc3 *dwc = platform_get_drvdata(pdev);
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+
+	if (qcom->session_ws) {
+		disable_delayed_work_sync(&qcom->session_check);
+		wakeup_source_unregister(qcom->session_ws);
+	}
 
 	if (pm_runtime_resume_and_get(qcom->dev) < 0)
 		return;
@@ -853,6 +869,30 @@ static bool dwc3_qcom_vermeer_usb_session(struct dwc3 *dwc)
 	return !ret && online.intval;
 }
 
+/*
+ * After the first veto, block wakeup_count reads instead of repeatedly
+ * failing suspend and extending Android's retry delay beyond unplug.
+ * Recheck VBUS as gadget disconnect events can be lost on this board.
+ * A stalled worker must not leave a permanent wakeup source behind.
+ */
+static void dwc3_qcom_hold_session(struct dwc3_qcom *qcom)
+{
+	__pm_wakeup_event(qcom->session_ws, 5000);
+	mod_delayed_work(system_freezable_wq, &qcom->session_check,
+			 msecs_to_jiffies(2000));
+}
+
+static void dwc3_qcom_check_session(struct work_struct *work)
+{
+	struct dwc3_qcom *qcom = container_of(to_delayed_work(work),
+					      struct dwc3_qcom, session_check);
+
+	if (dwc3_qcom_vermeer_usb_session(&qcom->dwc))
+		dwc3_qcom_hold_session(qcom);
+	else
+		__pm_relax(qcom->session_ws);
+}
+
 static int dwc3_qcom_prepare(struct device *dev)
 {
 	struct dwc3 *dwc = dev_get_drvdata(dev);
@@ -863,6 +903,10 @@ static int dwc3_qcom_prepare(struct device *dev)
 	 * configured USB data session is physically connected.
 	 */
 	if (dwc3_qcom_vermeer_usb_session(dwc)) {
+		struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+
+		if (qcom->session_ws)
+			dwc3_qcom_hold_session(qcom);
 		dev_dbg(dev, "keeping configured Vermeer USB session active\n");
 		return -EBUSY;
 	}
