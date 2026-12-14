@@ -6,6 +6,7 @@
 #include <linux/clk-provider.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 
@@ -386,21 +387,23 @@ static struct clk_branch gpu_cc_hlos1_vote_gpu_smmu_clk = {
 	},
 };
 
+static struct clk_init_data gpu_cc_hub_aon_init = {
+	.name = "gpu_cc_hub_aon_clk",
+	.parent_hws = (const struct clk_hw *[]) {
+		&gpu_cc_hub_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_aon_ops,
+};
+
 static struct clk_branch gpu_cc_hub_aon_clk = {
 	.halt_reg = 0x93e8,
 	.halt_check = BRANCH_HALT,
 	.clkr = {
 		.enable_reg = 0x93e8,
 		.enable_mask = BIT(0),
-		.hw.init = &(const struct clk_init_data) {
-			.name = "gpu_cc_hub_aon_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gpu_cc_hub_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_aon_ops,
-		},
+		.hw.init = &gpu_cc_hub_aon_init,
 	},
 };
 
@@ -575,6 +578,10 @@ static int gpu_cc_sm8550_probe(struct platform_device *pdev)
 
 	clk_lucid_ole_pll_configure(&gpu_cc_pll0, regmap, &gpu_cc_pll0_config);
 	clk_lucid_ole_pll_configure(&gpu_cc_pll1, regmap, &gpu_cc_pll1_config);
+
+	/* The AON branch has no disable op. Avoid pinning its parent for firmware. */
+	if (of_machine_is_compatible("xiaomi,vermeer"))
+		gpu_cc_hub_aon_init.flags |= CLK_DONT_HOLD_STATE;
 
 	/* Keep some clocks always-on */
 	qcom_branch_set_clk_en(regmap, 0x9004); /* GPU_CC_CXO_AON_CLK */
