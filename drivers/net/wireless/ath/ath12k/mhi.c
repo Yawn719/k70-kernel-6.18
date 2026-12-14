@@ -273,9 +273,11 @@ static void ath12k_mhi_op_status_cb(struct mhi_controller *mhi_cntrl,
 
 	switch (cb) {
 	case MHI_CB_SYS_ERROR:
+		set_bit(ATH12K_PCI_FLAG_WOW_MC_FAILED, &ab_pci->flags);
 		ath12k_warn(ab, "firmware crashed: MHI_CB_SYS_ERROR\n");
 		break;
 	case MHI_CB_EE_RDDM:
+		set_bit(ATH12K_PCI_FLAG_WOW_MC_FAILED, &ab_pci->flags);
 		if (ab_pci->mhi_pre_cb == MHI_CB_EE_RDDM) {
 			ath12k_dbg(ab, ATH12K_DBG_BOOT,
 				   "do not queue again for consecutive RDDM event\n");
@@ -685,9 +687,9 @@ int ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 	return ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
 }
 
-void ath12k_mhi_resume(struct ath12k_pci *ab_pci)
+int ath12k_mhi_resume(struct ath12k_pci *ab_pci)
 {
-	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_RESUME);
+	return ath12k_mhi_set_state(ab_pci, ATH12K_MHI_RESUME);
 }
 
 void ath12k_mhi_coredump(struct mhi_controller *mhi_ctrl, bool in_panic)
