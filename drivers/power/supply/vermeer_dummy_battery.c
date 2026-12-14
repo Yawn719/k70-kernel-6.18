@@ -863,8 +863,10 @@ static void vermeer_refresh_cache(struct vermeer_batt_dev *bc, bool allow_before
 		c.volt_max = (int)raw;
 	if (!vermeer_read_prop_u32_probe(bc, BC_BATTERY_STATUS_GET, BATT_CURR_NOW, &raw, allow_before_ready))
 		c.curr_now = (s32)raw;
-	if (!vermeer_read_prop_u32_probe(bc, BC_XM_STATUS_GET, XM_PROP_FG1_AI, &raw, allow_before_ready) && raw)
-		c.curr_avg = (s32)raw * 1000;
+	/* Vermeer FG1_AI already reports signed microamps, including zero. */
+	if (!vermeer_read_prop_u32_probe(bc, BC_XM_STATUS_GET, XM_PROP_FG1_AI,
+					 &raw, allow_before_ready))
+		c.curr_avg = (s32)raw;
 	else
 		c.curr_avg = c.curr_now;
 	if (!vermeer_read_prop_u32_probe(bc, BC_BATTERY_STATUS_GET, BATT_CONSTANT_CHG_CURR_MAX, &raw, allow_before_ready))
