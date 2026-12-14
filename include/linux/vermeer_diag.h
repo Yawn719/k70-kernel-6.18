@@ -4,6 +4,19 @@
 
 #include <linux/types.h>
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+struct clk;
+struct phy;
+struct device;
+
+bool vermeer_mc_in_m3(void);
+int vermeer_pcie_phy_clks(struct phy *phy, struct clk **aux,
+			  struct clk **rchng, struct clk **pipe);
+int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
+			 struct phy *phy, struct clk *aux);
+int vermeer_pcie_resume(struct device *dev, void __iomem *parf);
+#endif
+
 enum vermeer_open_kind {
 	VERMEER_OPEN_SMCI = 0,
 	VERMEER_OPEN_HEAP,
