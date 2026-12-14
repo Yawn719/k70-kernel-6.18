@@ -1263,6 +1263,16 @@ static struct clk_branch gcc_aggre_ufs_phy_axi_hw_ctl_clk = {
 	},
 };
 
+static struct clk_init_data gcc_aggre_usb3_prim_axi_clk_init = {
+	.name = "gcc_aggre_usb3_prim_axi_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_usb30_prim_master_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_aggre_usb3_prim_axi_clk = {
 	.halt_reg = 0x3908c,
 	.halt_check = BRANCH_HALT_VOTED,
@@ -1271,15 +1281,7 @@ static struct clk_branch gcc_aggre_usb3_prim_axi_clk = {
 	.clkr = {
 		.enable_reg = 0x3908c,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_aggre_usb3_prim_axi_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_usb30_prim_master_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_aggre_usb3_prim_axi_clk_init,
 	},
 };
 
@@ -1359,6 +1361,16 @@ static struct clk_branch gcc_cfg_noc_pcie_anoc_ahb_clk = {
 	},
 };
 
+static struct clk_init_data gcc_cfg_noc_usb3_prim_axi_clk_init = {
+	.name = "gcc_cfg_noc_usb3_prim_axi_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_usb30_prim_master_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_cfg_noc_usb3_prim_axi_clk = {
 	.halt_reg = 0x39088,
 	.halt_check = BRANCH_HALT_VOTED,
@@ -1367,15 +1379,7 @@ static struct clk_branch gcc_cfg_noc_usb3_prim_axi_clk = {
 	.clkr = {
 		.enable_reg = 0x39088,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_cfg_noc_usb3_prim_axi_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_usb30_prim_master_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_cfg_noc_usb3_prim_axi_clk_init,
 	},
 };
 
@@ -2881,22 +2885,34 @@ static struct clk_branch gcc_ufs_phy_unipro_core_hw_ctl_clk = {
 	},
 };
 
+static struct clk_init_data gcc_usb30_prim_master_clk_init = {
+	.name = "gcc_usb30_prim_master_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_usb30_prim_master_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_usb30_prim_master_clk = {
 	.halt_reg = 0x39018,
 	.halt_check = BRANCH_HALT,
 	.clkr = {
 		.enable_reg = 0x39018,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_usb30_prim_master_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_usb30_prim_master_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_usb30_prim_master_clk_init,
 	},
+};
+
+static struct clk_init_data gcc_usb30_prim_mock_utmi_clk_init = {
+	.name = "gcc_usb30_prim_mock_utmi_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_usb30_prim_mock_utmi_postdiv_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
 };
 
 static struct clk_branch gcc_usb30_prim_mock_utmi_clk = {
@@ -2905,15 +2921,7 @@ static struct clk_branch gcc_usb30_prim_mock_utmi_clk = {
 	.clkr = {
 		.enable_reg = 0x39028,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_usb30_prim_mock_utmi_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_usb30_prim_mock_utmi_postdiv_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_usb30_prim_mock_utmi_clk_init,
 	},
 };
 
@@ -3385,6 +3393,59 @@ static void gcc_vermeer_usb_phy_handoff(void)
 	gcc_usb3_prim_phy_com_aux_clk_init.flags = flags;
 }
 
+static void gcc_vermeer_dwc3_handoff(struct device_node *gcc)
+{
+	static const struct {
+		const char *name;
+		unsigned int id;
+		struct clk_init_data *init;
+	} clocks[] = {
+		{ "cfg_noc", GCC_CFG_NOC_USB3_PRIM_AXI_CLK, &gcc_cfg_noc_usb3_prim_axi_clk_init },
+		{ "core", GCC_USB30_PRIM_MASTER_CLK, &gcc_usb30_prim_master_clk_init },
+		{ "iface", GCC_AGGRE_USB3_PRIM_AXI_CLK, &gcc_aggre_usb3_prim_axi_clk_init },
+		{ "mock_utmi", GCC_USB30_PRIM_MOCK_UTMI_CLK, &gcc_usb30_prim_mock_utmi_clk_init },
+	};
+	struct of_phandle_args clk;
+	struct device_node *usb;
+	unsigned int i;
+	int index;
+
+	if (!IS_BUILTIN(CONFIG_USB_DWC3_QCOM) ||
+	    !of_machine_is_compatible("xiaomi,vermeer"))
+		return;
+
+	usb = of_find_node_by_path("/soc/usb@a600000");
+	if (!usb)
+		return;
+
+	if (!of_device_is_available(usb) ||
+	    !of_device_is_compatible(usb, "qcom,sm8550-dwc3") ||
+	    of_property_match_string(usb, "dr_mode", "peripheral") != 0 ||
+	    of_property_match_string(usb, "maximum-speed", "high-speed") != 0)
+		goto out;
+
+	/* Verify the entire DWC3 bulk clock set before dropping any boot hold. */
+	for (i = 0; i < ARRAY_SIZE(clocks); i++) {
+		bool match;
+
+		index = of_property_match_string(usb, "clock-names", clocks[i].name);
+		if (index < 0 || of_parse_phandle_with_args(usb, "clocks", "#clock-cells",
+							    index, &clk))
+			goto out;
+
+		match = clk.np == gcc && clk.args_count == 1 && clk.args[0] == clocks[i].id;
+		of_node_put(clk.np);
+		if (!match)
+			goto out;
+	}
+
+	/* DWC3 manages these branches across suspend. Keep the sleep clock. */
+	for (i = 0; i < ARRAY_SIZE(clocks); i++)
+		clocks[i].init->flags |= CLK_DONT_HOLD_STATE;
+out:
+	of_node_put(usb);
+}
+
 static void gcc_vermeer_uart_handoff(struct device_node *gcc)
 {
 	struct of_phandle_args clk;
@@ -3445,6 +3506,7 @@ static int gcc_sm8550_probe(struct platform_device *pdev)
 	regmap_write(regmap, 0x52024, 0x0);
 
 	gcc_vermeer_usb_phy_handoff();
+	gcc_vermeer_dwc3_handoff(pdev->dev.of_node);
 	gcc_vermeer_uart_handoff(pdev->dev.of_node);
 
 	return qcom_cc_really_probe(&pdev->dev, &gcc_sm8550_desc, regmap);
