@@ -37,6 +37,11 @@ void vermeer_diag_log(enum vermeer_diag_target target, const char *source,
 		      const char *msg, unsigned int priority);
 extern int vermeer_vold_tgid;
 void vermeer_logfs_flush_now(void);
+#ifdef CONFIG_COMMON_CLK
+void vermeer_xo_s2idle(bool entering);
+#else
+static inline void vermeer_xo_s2idle(bool entering) { }
+#endif
 void vermeer_gfx_exec(const char *path);
 const char *vermeer_gfx_service(void);
 void vermeer_ice_note(const char *fmt, ...);
