@@ -107,6 +107,13 @@ void vermeer_mc_idle_m3(bool active)
 }
 #endif
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+bool vermeer_mc_in_m3(void)
+{
+	return READ_ONCE(mc_idle_m3);
+}
+#endif
+
 void vermeer_mc_window(bool entering)
 {
 	struct rpmh_ctrlr *ctrlr = k70_apps_ctrlr;
