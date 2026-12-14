@@ -19,6 +19,27 @@
 static LIST_HEAD(bcm_voters);
 static DEFINE_MUTEX(bcm_voter_lock);
 
+/* Boot-only: never change a cached BCM vote mid-transition. */
+static bool vermeer_allow_mc0_idle;
+module_param_named(vermeer_allow_mc0_idle, vermeer_allow_mc0_idle, bool, 0444);
+MODULE_PARM_DESC(vermeer_allow_mc0_idle,
+		 "Allow an idle Vermeer MC0 sleep vote to reach zero");
+
+static bool vermeer_allow_sh0_idle;
+module_param_named(vermeer_allow_sh0_idle, vermeer_allow_sh0_idle, bool, 0444);
+MODULE_PARM_DESC(vermeer_allow_sh0_idle,
+		 "Allow an idle Vermeer SH0 sleep vote to reach zero");
+
+static bool vermeer_allow_cn0_idle;
+module_param_named(vermeer_allow_cn0_idle, vermeer_allow_cn0_idle, bool, 0444);
+MODULE_PARM_DESC(vermeer_allow_cn0_idle,
+		 "Allow an idle Vermeer CN0 sleep vote to reach zero");
+
+static bool vermeer_allow_sn0_idle;
+module_param_named(vermeer_allow_sn0_idle, vermeer_allow_sn0_idle, bool, 0444);
+MODULE_PARM_DESC(vermeer_allow_sn0_idle,
+		 "Allow an idle Vermeer SN0 sleep vote only with MC0 floor");
+
 /**
  * struct bcm_voter - Bus Clock Manager voter
  * @dev: reference to the device that communicates with the BCM
@@ -298,9 +319,10 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 			if (voter->vermeer && bcm->keepalive &&
 			    !bcm->vote_x[QCOM_ICC_BUCKET_SLEEP] &&
 			    !bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] &&
-			    (!strcmp(bcm->name, "SN0") ||
-			     !strcmp(bcm->name, "SH0") ||
-			     !strcmp(bcm->name, "MC0")))
+			    (((!vermeer_allow_sn0_idle || vermeer_allow_mc0_idle) &&
+			      !strcmp(bcm->name, "SN0")) ||
+			     (!vermeer_allow_sh0_idle && !strcmp(bcm->name, "SH0")) ||
+			     (!vermeer_allow_mc0_idle && !strcmp(bcm->name, "MC0"))))
 				bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] = 1;
 			continue;
 		}
@@ -311,7 +333,8 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 		 * boot votes. Preserve only CN0's previous one-hot sleep
 		 * request (X=0, Y=mask), without pinning DDR bandwidth.
 		 */
-		if (voter->vermeer && !strcmp(bcm->name, "CN0"))
+		if (voter->vermeer && !vermeer_allow_cn0_idle &&
+		    !strcmp(bcm->name, "CN0"))
 			bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] = bcm->enable_mask;
 	}
 

@@ -573,7 +573,7 @@ CONFIG_ARM64_CONTPTE=y
 # Boot options
 #
 # Prefer s2idle while Vermeer PSCI deep-resume stability is unresolved.
-CONFIG_CMDLINE="console=ttynull mem_sleep_default=s2idle bootconfig panic=35 cma=256M androidboot.hardware=qcom androidboot.dynamic_partitions=true androidboot.force_super_partition=super androidboot.fstab_suffix=vermeer allow_mismatched_32bit_el0 androidboot.bootdevice=1d84000.ufshc androidboot.boot_devices=soc/1d84000.ufshc androidboot.product.vendor.sku=kalama androidboot.baseband=msm"
+CONFIG_CMDLINE="console=ttynull mem_sleep_default=s2idle bootconfig panic=35 cma=256M androidboot.hardware=qcom androidboot.dynamic_partitions=true androidboot.force_super_partition=super androidboot.fstab_suffix=vermeer allow_mismatched_32bit_el0 androidboot.bootdevice=1d84000.ufshc androidboot.boot_devices=soc/1d84000.ufshc androidboot.product.vendor.sku=kalama androidboot.baseband=msm icc_bcm_voter.vermeer_allow_sn0_idle=1 icc_bcm_voter.vermeer_allow_sh0_idle=1 icc_bcm_voter.vermeer_allow_cn0_idle=1"
 # CONFIG_CMDLINE_FROM_BOOTLOADER is not set
 CONFIG_CMDLINE_EXTEND=y
 # CONFIG_CMDLINE_FORCE is not set
