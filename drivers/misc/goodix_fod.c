@@ -83,6 +83,7 @@ struct gf_dev {
 	u32 nl_pid;
 	bool irq_enabled;
 	bool irq_requested;
+	bool wake_enabled;
 	bool device_available;
 	u32 irq_count;
 };
@@ -145,20 +146,35 @@ static void gf_nl_data_ready(struct sk_buff *skb)
 	pr_emerg("K70FP: netlink registered pid=%u\n", nlh->nlmsg_pid);
 }
 
-static void gf_enable_irq_locked(struct gf_dev *gf)
+/* MSM GPIO can unmask disabled wake IRQs during system suspend. */
+static int gf_set_irq_locked(struct gf_dev *gf, bool enable)
 {
-	if (gf->irq > 0 && gf->irq_requested && !gf->irq_enabled) {
-		enable_irq(gf->irq);
-		gf->irq_enabled = true;
-	}
-}
+	int ret;
 
-static void gf_disable_irq_locked(struct gf_dev *gf)
-{
-	if (gf->irq > 0 && gf->irq_requested && gf->irq_enabled) {
+	if (!gf->irq_requested)
+		return 0;
+
+	if (!enable && gf->irq_enabled) {
 		disable_irq_nosync(gf->irq);
 		gf->irq_enabled = false;
 	}
+
+	if (gf->wake_enabled != enable) {
+		ret = irq_set_irq_wake(gf->irq, enable);
+		if (ret) {
+			dev_err_ratelimited(gf->dev, "IRQ wake=%d failed: %d\n",
+					    enable, ret);
+			return ret;
+		}
+		gf->wake_enabled = enable;
+	}
+
+	if (enable && !gf->irq_enabled) {
+		enable_irq(gf->irq);
+		gf->irq_enabled = true;
+	}
+
+	return 0;
 }
 
 static void gf_hw_reset(struct gf_dev *gf, unsigned int delay_ms)
@@ -199,7 +215,8 @@ static int gf_open(struct inode *inode, struct file *filp)
 
 	if (!gf->irq_requested && gf->irq > 0) {
 		ret = request_threaded_irq(gf->irq, NULL, gf_irq_thread,
-					   IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+					   IRQF_TRIGGER_RISING | IRQF_ONESHOT |
+					   IRQF_NO_AUTOEN,
 					   "gf", gf);
 		if (ret) {
 			pr_emerg("K70FP: request_threaded_irq(%d) failed rc=%d\n",
@@ -207,11 +224,8 @@ static int gf_open(struct inode *inode, struct file *filp)
 			mutex_unlock(&gf->lock);
 			return ret;
 		}
-		enable_irq_wake(gf->irq);
+		/* The HAL arms both delivery and wake via GF_IOC_ENABLE_IRQ. */
 		gf->irq_requested = true;
-		gf->irq_enabled = true;
-		/* Match stock gf_open: IRQ starts disabled until GF_IOC_ENABLE_IRQ */
-		gf_disable_irq_locked(gf);
 	}
 
 	pr_emerg("K70FP: open ok irq=%d\n", gf->irq);
@@ -227,9 +241,8 @@ static int gf_release(struct inode *inode, struct file *filp)
 		return 0;
 
 	mutex_lock(&gf->lock);
-	gf_disable_irq_locked(gf);
+	gf_set_irq_locked(gf, false);
 	if (gf->irq_requested && gf->irq > 0) {
-		disable_irq_wake(gf->irq);
 		free_irq(gf->irq, gf);
 		gf->irq_requested = false;
 	}
@@ -261,18 +274,18 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 	}
 	case GF_IOC_EXIT:
-		gf_disable_irq_locked(gf);
+		ret = gf_set_irq_locked(gf, false);
 		break;
 	case GF_IOC_RESET:
 		gf_hw_reset(gf, 3);
 		pr_emerg("K70FP: ioctl RESET\n");
 		break;
 	case GF_IOC_ENABLE_IRQ:
-		gf_enable_irq_locked(gf);
+		ret = gf_set_irq_locked(gf, true);
 		pr_emerg("K70FP: ioctl ENABLE_IRQ\n");
 		break;
 	case GF_IOC_DISABLE_IRQ:
-		gf_disable_irq_locked(gf);
+		ret = gf_set_irq_locked(gf, false);
 		pr_emerg("K70FP: ioctl DISABLE_IRQ\n");
 		break;
 	case GF_IOC_ENABLE_SPI_CLK:
