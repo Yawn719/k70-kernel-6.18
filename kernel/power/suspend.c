@@ -32,6 +32,7 @@
 #include <linux/moduleparam.h>
 #include <linux/fs.h>
 #include <linux/wakeup_reason.h>
+#include <linux/vermeer_diag.h>
 #include <trace/hooks/suspend.h>
 
 #include "power.h"
@@ -452,7 +453,9 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 		goto Platform_wake;
 
 	if (state == PM_SUSPEND_TO_IDLE) {
+		vermeer_xo_s2idle(true);
 		s2idle_loop();
+		vermeer_xo_s2idle(false);
 		pm_print_wakeup_irq();
 		goto Platform_wake;
 	}

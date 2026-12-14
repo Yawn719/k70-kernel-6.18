@@ -24,6 +24,7 @@
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/stringhash.h>
+#include <linux/vermeer_diag.h>
 
 #include "clk.h"
 
@@ -85,6 +86,7 @@ struct clk_core {
 	bool			rpm_enabled;
 	bool			need_sync;
 	bool			boot_enabled;
+	bool			boot_ref_released;
 	unsigned int		enable_count;
 	unsigned int		prepare_count;
 	unsigned int		protect_count;
@@ -460,6 +462,81 @@ void k70_clk_snap_bi_tcxo(char *buf, size_t sz)
 		k70_clk_walk_leaves(xo, buf, sz, &pos, 0);
 	else
 		pos += scnprintf(buf + pos, sz - pos, "OFF");
+}
+
+/* Keep the snapshot off the suspend stack and print only after idle. */
+#define VERMEER_XO_ENTRIES 64
+static struct {
+	char name[64];
+	unsigned int prepared;
+	bool held;
+} vermeer_xo[VERMEER_XO_ENTRIES];
+static unsigned int vermeer_xo_count;
+static bool vermeer_xo_truncated;
+
+static void vermeer_xo_collect(struct clk_core *core, unsigned int depth)
+{
+	struct clk_core *child;
+	unsigned int children = 0;
+	unsigned int i;
+
+	if (!core->prepare_count)
+		return;
+	if (depth > 16 || vermeer_xo_count == ARRAY_SIZE(vermeer_xo)) {
+		vermeer_xo_truncated = true;
+		return;
+	}
+
+	hlist_for_each_entry(child, &core->children, child_node) {
+		if (child->prepare_count) {
+			children++;
+			vermeer_xo_collect(child, depth + 1);
+		}
+	}
+
+	/* A prepared child takes one reference on its parent. */
+	if (core->prepare_count <= children)
+		return;
+	if (vermeer_xo_count == ARRAY_SIZE(vermeer_xo)) {
+		vermeer_xo_truncated = true;
+		return;
+	}
+
+	i = vermeer_xo_count++;
+	strscpy(vermeer_xo[i].name, core->name, sizeof(vermeer_xo[i].name));
+	vermeer_xo[i].prepared = core->prepare_count - children;
+	vermeer_xo[i].held = core->need_sync && !core->boot_ref_released;
+}
+
+void vermeer_xo_s2idle(bool entering)
+{
+	struct clk_core *xo;
+	unsigned int i;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return;
+
+	if (!entering) {
+		pr_info("K70XO: refs=%u incomplete=%d\n",
+			vermeer_xo_count, vermeer_xo_truncated);
+		for (i = 0; i < vermeer_xo_count; i++)
+			pr_info("K70XO: %s direct=%u boot_hold=%d\n",
+				vermeer_xo[i].name, vermeer_xo[i].prepared,
+				vermeer_xo[i].held);
+		return;
+	}
+
+	/* Noirq suspend must not wait for a frozen clock consumer. */
+	vermeer_xo_count = 0;
+	vermeer_xo_truncated = true;
+	if (!mutex_trylock(&prepare_lock))
+		return;
+	xo = k70_clk_find_by_name(&clk_root_list, "bi_tcxo", 0);
+	if (xo) {
+		vermeer_xo_truncated = false;
+		vermeer_xo_collect(xo, 0);
+	}
+	mutex_unlock(&prepare_lock);
 }
 
 static struct clk_core *clk_core_lookup(const char *name)
@@ -1638,6 +1715,7 @@ static void clk_unprepare_disable_dev_subtree(struct clk_core *core,
 	if (core->dev != dev || !core->need_sync)
 		return;
 
+	core->boot_ref_released = true;
 	clk_core_disable_unprepare(core);
 }
 
