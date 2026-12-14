@@ -1737,21 +1737,23 @@ static struct clk_branch gcc_pcie_1_phy_aux_clk = {
 	},
 };
 
+static struct clk_init_data gcc_pcie_1_rchng_init = {
+	.name = "gcc_pcie_1_phy_rchng_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_pcie_1_phy_rchng_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_pcie_1_phy_rchng_clk = {
 	.halt_reg = 0x8d05c,
 	.halt_check = BRANCH_HALT_VOTED,
 	.clkr = {
 		.enable_reg = 0x52000,
 		.enable_mask = BIT(23),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_pcie_1_phy_rchng_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_pcie_1_phy_rchng_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_pcie_1_rchng_init,
 	},
 };
 
@@ -3368,6 +3370,25 @@ static const struct of_device_id gcc_sm8550_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, gcc_sm8550_match_table);
 
+static bool gcc_vermeer_pcie1_disabled(void)
+{
+	struct device_node *pcie, *phy;
+	bool disabled;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return false;
+
+	pcie = of_find_node_by_path("/soc/pcie@1c08000");
+	phy = of_find_node_by_path("/soc/phy@1c0e000");
+	disabled = pcie && phy &&
+		   of_property_match_string(pcie, "status", "disabled") == 0 &&
+		   of_property_match_string(phy, "status", "disabled") == 0;
+	of_node_put(phy);
+	of_node_put(pcie);
+
+	return disabled;
+}
+
 static void gcc_vermeer_usb_phy_handoff(void)
 {
 	struct device_node *usb, *phy;
@@ -3504,6 +3525,12 @@ static int gcc_sm8550_probe(struct platform_device *pdev)
 
 	/* Clear GDSC_SLEEP_ENA_VOTE to stop votes being auto-removed in sleep. */
 	regmap_write(regmap, 0x52024, 0x0);
+
+	/* No PCIe1 PHY consumer will take over this boot vote on Vermeer. */
+	if (gcc_vermeer_pcie1_disabled())
+		gcc_pcie_1_rchng_init.flags |= CLK_DONT_HOLD_STATE;
+	else
+		gcc_pcie_1_rchng_init.flags &= ~CLK_DONT_HOLD_STATE;
 
 	gcc_vermeer_usb_phy_handoff();
 	gcc_vermeer_dwc3_handoff(pdev->dev.of_node);
