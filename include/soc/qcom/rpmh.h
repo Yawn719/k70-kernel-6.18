@@ -20,6 +20,10 @@ int rpmh_write_async(const struct device *dev, enum rpmh_state state,
 int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
 		     const struct tcs_cmd *cmd, u32 *n);
 
+#if IS_BUILTIN(CONFIG_QCOM_RPMH) && IS_BUILTIN(CONFIG_INTERCONNECT_QCOM_BCM_VOTER)
+int vermeer_cache_mc_floor(const struct device *dev, const struct tcs_cmd *cmd, u32 *n);
+#endif
+
 void rpmh_invalidate(const struct device *dev);
 
 #else

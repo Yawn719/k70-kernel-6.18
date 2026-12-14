@@ -93,6 +93,7 @@ static void s2idle_begin(void)
 
 static void s2idle_enter(void)
 {
+	vermeer_mc_window(true);
 	trace_suspend_resume(TPS("machine_suspend"), PM_SUSPEND_TO_IDLE, true);
 
 	/*
@@ -130,6 +131,7 @@ static void s2idle_enter(void)
 	s2idle_state = S2IDLE_STATE_NONE;
 	raw_spin_unlock_irq(&s2idle_lock);
 
+	vermeer_mc_window(false);
 	trace_suspend_resume(TPS("machine_suspend"), PM_SUSPEND_TO_IDLE, false);
 }
 

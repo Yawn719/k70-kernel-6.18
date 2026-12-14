@@ -37,6 +37,17 @@ void vermeer_diag_log(enum vermeer_diag_target target, const char *source,
 		      const char *msg, unsigned int priority);
 extern int vermeer_vold_tgid;
 void vermeer_logfs_flush_now(void);
+#if defined(CONFIG_QCOM_RPMH) && defined(CONFIG_ATH12K)
+void vermeer_mc_idle_m3(bool active);
+#else
+static inline void vermeer_mc_idle_m3(bool active) { }
+#endif
+
+#ifdef CONFIG_QCOM_RPMH
+void vermeer_mc_window(bool entering);
+#else
+static inline void vermeer_mc_window(bool entering) { }
+#endif
 #ifdef CONFIG_COMMON_CLK
 void vermeer_xo_s2idle(bool entering);
 #else

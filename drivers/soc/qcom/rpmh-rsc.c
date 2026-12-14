@@ -25,6 +25,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/suspend.h>
 #include <linux/wait.h>
 
 #include <clocksource/arm_arch_timer.h>
@@ -752,6 +753,15 @@ int rpmh_rsc_write_ctrl_data(struct rsc_drv *drv, const struct tcs_request *msg)
 		__tcs_buffer_write(drv, tcs_id, cmd_id, msg);
 
 	return ret;
+}
+
+bool vermeer_s2idle_entering(void)
+{
+#if IS_BUILTIN(CONFIG_QCOM_RPMH)
+	return idle_should_enter_s2idle();
+#else
+	return false;
+#endif
 }
 
 /**

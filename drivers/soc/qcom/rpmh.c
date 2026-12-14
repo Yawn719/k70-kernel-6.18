@@ -16,6 +16,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
+#include <linux/vermeer_diag.h>
 #include <linux/wait.h>
 
 #include <soc/qcom/cmd-db.h>
@@ -60,6 +61,7 @@ struct cache_req {
  * struct batch_cache_req - An entry in our batch catch
  *
  * @list: linked list obj
+ * @mc_floor: MC0 was synthesized by the Vermeer voter
  * @count: number of messages
  * @rpm_msgs: the messages
  */
@@ -67,6 +69,7 @@ struct cache_req {
 struct batch_cache_req {
 	struct list_head list;
 	int count;
+	bool mc_floor;
 	struct rpmh_request rpm_msgs[];
 };
 
@@ -78,6 +81,10 @@ static int is_req_valid(struct cache_req *req)
 }
 
 static u32 k70_xo_addr;
+static u32 vermeer_mc_addr;
+static bool mc_auto = true;
+module_param(mc_auto, bool, 0600);
+MODULE_PARM_DESC(mc_auto, "Release the Vermeer MC0 floor during idle M3 s2idle");
 static struct rpmh_ctrlr *k70_apps_ctrlr;
 static atomic_t k70_rpmh_flush_ok = ATOMIC_INIT(0);
 static atomic_t k70_rpmh_flush_err = ATOMIC_INIT(0);
@@ -85,11 +92,45 @@ static atomic_t k70_susp_flush_cnt = ATOMIC_INIT(0);
 static int k70_susp_flush_seen;
 static char k70_susp_rpmh_buf[448];
 
+#ifdef CONFIG_QCOM_RPMH
+/* Protected by the apps controller cache_lock, including last-CPU flushes. */
+static bool mc_window;
+static bool mc_programmed;
+static bool mc_idle_m3;
+static bool mc_fault;
+
+#ifdef CONFIG_ATH12K
+/* WCN7850 enters idle M3 before noirq and leaves after the idle loop. */
+void vermeer_mc_idle_m3(bool active)
+{
+	WRITE_ONCE(mc_idle_m3, active);
+}
+#endif
+
+void vermeer_mc_window(bool entering)
+{
+	struct rpmh_ctrlr *ctrlr = k70_apps_ctrlr;
+	unsigned long flags;
+
+	if (!ctrlr || !vermeer_mc_addr)
+		return;
+
+	spin_lock_irqsave(&ctrlr->cache_lock, flags);
+	mc_window = entering && READ_ONCE(mc_auto) && !mc_fault &&
+		    READ_ONCE(mc_idle_m3);
+	if (!entering && mc_programmed)
+		ctrlr->dirty = true;
+	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+}
+#endif
+
 void k70_rpmh_register_ctrlr(struct rpmh_ctrlr *ctrlr);
 void k70_rpmh_register_ctrlr(struct rpmh_ctrlr *ctrlr)
 {
 	if (!k70_apps_ctrlr) {
 		k70_xo_addr = cmd_db_read_addr("xo.lvl");
+		if (of_machine_is_compatible("xiaomi,vermeer"))
+			vermeer_mc_addr = cmd_db_read_addr("MC0");
 		k70_apps_ctrlr = ctrlr;
 	}
 }
@@ -373,7 +414,28 @@ static void cache_batch(struct rpmh_ctrlr *ctrlr, struct batch_cache_req *req)
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
 }
 
-static int flush_batch(struct rpmh_ctrlr *ctrlr)
+/* Use a local command copy so the normal idle votes remain cached. */
+static int vermeer_write_idle(struct rsc_drv *drv, const struct tcs_request *msg)
+{
+	struct tcs_cmd cmds[MAX_RPMH_PAYLOAD];
+	struct tcs_request idle = *msg;
+	unsigned int i;
+
+	if (msg->num_cmds > ARRAY_SIZE(cmds))
+		return -EINVAL;
+
+	memcpy(cmds, msg->cmds, msg->num_cmds * sizeof(*cmds));
+	idle.cmds = cmds;
+	for (i = 0; i < msg->num_cmds; i++) {
+		if (cmds[i].addr == vermeer_mc_addr &&
+		    cmds[i].data == BCM_TCS_CMD(true, true, 0, 1))
+			cmds[i].data = BCM_TCS_CMD(true, false, 0, 0);
+	}
+
+	return rpmh_rsc_write_ctrl_data(drv, &idle);
+}
+
+static int flush_batch(struct rpmh_ctrlr *ctrlr, bool drop_floor)
 {
 	struct batch_cache_req *req;
 	const struct rpmh_request *rpm_msg;
@@ -384,35 +446,21 @@ static int flush_batch(struct rpmh_ctrlr *ctrlr)
 	list_for_each_entry(req, &ctrlr->batch_cache, list) {
 		for (i = 0; i < req->count; i++) {
 			rpm_msg = req->rpm_msgs + i;
-			ret = rpmh_rsc_write_ctrl_data(ctrlr_to_drv(ctrlr),
-						       &rpm_msg->msg);
+			if (drop_floor && req->mc_floor && rpm_msg->msg.state == RPMH_SLEEP_STATE)
+				ret = vermeer_write_idle(ctrlr_to_drv(ctrlr), &rpm_msg->msg);
+			else
+				ret = rpmh_rsc_write_ctrl_data(ctrlr_to_drv(ctrlr),
+							       &rpm_msg->msg);
 			if (ret)
-				break;
+				return ret;
 		}
 	}
 
 	return ret;
 }
 
-/**
- * rpmh_write_batch: Write multiple sets of RPMH commands and wait for the
- * batch to finish.
- *
- * @dev: the device making the request
- * @state: Active/sleep set
- * @cmd: The payload data
- * @n: The array of count of elements in each batch, 0 terminated.
- *
- * Write a request to the RSC controller without caching. If the request
- * state is ACTIVE, then the requests are treated as completion request
- * and sent to the controller immediately. The function waits until all the
- * commands are complete. If the request was to SLEEP or WAKE_ONLY, then the
- * request is sent as fire-n-forget and no ack is expected.
- *
- * May sleep. Do not call from atomic contexts for ACTIVE_ONLY requests.
- */
-int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
-		     const struct tcs_cmd *cmd, u32 *n)
+static int rpmh_do_batch(const struct device *dev, enum rpmh_state state,
+			 const struct tcs_cmd *cmd, u32 *n, bool mc_floor)
 {
 	struct batch_cache_req *req;
 	struct rpmh_request *rpm_msgs;
@@ -441,6 +489,7 @@ int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
 	compls = ptr + sizeof(*req) + count * sizeof(*rpm_msgs);
 
 	req->count = count;
+	req->mc_floor = mc_floor;
 	rpm_msgs = req->rpm_msgs;
 
 	for (i = 0; i < count; i++) {
@@ -486,7 +535,37 @@ exit:
 
 	return ret;
 }
+
+/**
+ * rpmh_write_batch: Write multiple sets of RPMH commands and wait for the
+ * batch to finish.
+ *
+ * @dev: the device making the request
+ * @state: Active/sleep set
+ * @cmd: The payload data
+ * @n: The array of count of elements in each batch, 0 terminated.
+ *
+ * Write a request to the RSC controller without caching. If the request
+ * state is ACTIVE, then the requests are treated as completion request
+ * and sent to the controller immediately. The function waits until all the
+ * commands are complete. If the request was to SLEEP or WAKE_ONLY, then the
+ * request is sent as fire-n-forget and no ack is expected.
+ *
+ * May sleep. Do not call from atomic contexts for ACTIVE_ONLY requests.
+ */
+int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
+		     const struct tcs_cmd *cmd, u32 *n)
+{
+	return rpmh_do_batch(dev, state, cmd, n, false);
+}
 EXPORT_SYMBOL_GPL(rpmh_write_batch);
+
+#if IS_BUILTIN(CONFIG_QCOM_RPMH) && IS_BUILTIN(CONFIG_INTERCONNECT_QCOM_BCM_VOTER)
+int vermeer_cache_mc_floor(const struct device *dev, const struct tcs_cmd *cmd, u32 *n)
+{
+	return rpmh_do_batch(dev, RPMH_SLEEP_STATE, cmd, n, true);
+}
+#endif
 
 static int send_single(struct rpmh_ctrlr *ctrlr, enum rpmh_state state,
 		       u32 addr, u32 data)
@@ -513,6 +592,7 @@ static int send_single(struct rpmh_ctrlr *ctrlr, enum rpmh_state state,
  */
 int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 {
+	bool drop_floor = false;
 	struct cache_req *p;
 	int ret = 0;
 
@@ -526,6 +606,13 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 	if (!spin_trylock(&ctrlr->cache_lock))
 		return -EBUSY;
 
+#if IS_BUILTIN(CONFIG_QCOM_RPMH) && IS_ENABLED(CONFIG_SUSPEND)
+	if (ctrlr == k70_apps_ctrlr && vermeer_mc_addr) {
+		drop_floor = mc_window && vermeer_s2idle_entering();
+		if (drop_floor != mc_programmed)
+			ctrlr->dirty = true;
+	}
+#endif
 	if (!ctrlr->dirty) {
 		pr_debug("Skipping flush, TCS has latest data.\n");
 		goto write_next_wakeup;
@@ -535,7 +622,7 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 	rpmh_rsc_invalidate(ctrlr_to_drv(ctrlr));
 
 	/* First flush the cached batch requests */
-	ret = flush_batch(ctrlr);
+	ret = flush_batch(ctrlr, drop_floor);
 	if (ret)
 		goto exit;
 
@@ -556,10 +643,22 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 	}
 
 	ctrlr->dirty = false;
+#ifdef CONFIG_QCOM_RPMH
+	if (ctrlr == k70_apps_ctrlr)
+		mc_programmed = drop_floor;
+#endif
 
 write_next_wakeup:
 	rpmh_rsc_write_next_wakeup(ctrlr_to_drv(ctrlr));
 exit:
+#ifdef CONFIG_QCOM_RPMH
+	/* After a partial write retry only with the original cached votes. */
+	if (ret && drop_floor) {
+		mc_fault = true;
+		mc_window = false;
+		ctrlr->dirty = true;
+	}
+#endif
 	if (ret)
 		atomic_inc(&k70_rpmh_flush_err);
 	else

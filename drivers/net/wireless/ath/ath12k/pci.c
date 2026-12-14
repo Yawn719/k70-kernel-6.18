@@ -1911,6 +1911,7 @@ static int ath12k_pci_try_idle_m3(struct ath12k_base *ab)
 	ret = ath12k_mhi_idle_pm(ap, true);
 	if (!ret) {
 		set_bit(ATH12K_PCI_FLAG_IDLE_M3, &ap->flags);
+		vermeer_mc_idle_m3(true);
 		return 0;
 	}
 
@@ -1974,8 +1975,10 @@ static __maybe_unused int ath12k_pci_pm_resume(struct device *dev)
 	struct ath12k_base *ab = dev_get_drvdata(dev);
 	int ret;
 
-	if (test_and_clear_bit(ATH12K_PCI_FLAG_IDLE_M3, &ath12k_pci_priv(ab)->flags))
+	if (test_and_clear_bit(ATH12K_PCI_FLAG_IDLE_M3, &ath12k_pci_priv(ab)->flags)) {
+		vermeer_mc_idle_m3(false);
 		return ath12k_pci_leave_idle_m3(ab);
+	}
 
 	ret = ath12k_core_resume(ab);
 	if (ret)
