@@ -9,6 +9,7 @@
 #include <linux/init.h>
 #include <linux/pci.h>
 #include <linux/msi.h>
+#include <linux/of.h>
 #include <linux/of_pci.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -3299,11 +3300,19 @@ EXPORT_SYMBOL_GPL(pci_create_root_bus);
 int pci_host_probe(struct pci_host_bridge *bridge)
 {
 	struct pci_bus *bus, *child;
+	bool serialize = bridge->dev.parent && of_machine_is_compatible("xiaomi,vermeer") &&
+			 of_device_is_compatible(bridge->dev.parent->of_node, "qcom,pcie-sm8550");
 	int ret;
 
 	pci_lock_rescan_remove();
 	ret = pci_scan_root_bus_bridge(bridge);
-	pci_unlock_rescan_remove();
+	/*
+	 * Vermeer powers up WCN7850 during the first scan. Its pwrctrl
+	 * worker can resize the same bridge while the root allocator is
+	 * assigning windows. Keep the rescan lock until setup is complete.
+	 */
+	if (!serialize || ret < 0)
+		pci_unlock_rescan_remove();
 	if (ret < 0) {
 		dev_err(bridge->dev.parent, "Scanning root bridge failed");
 		return ret;
@@ -3324,7 +3333,8 @@ int pci_host_probe(struct pci_host_bridge *bridge)
 	list_for_each_entry(child, &bus->children, node)
 		pcie_bus_configure_settings(child);
 
-	pci_lock_rescan_remove();
+	if (!serialize)
+		pci_lock_rescan_remove();
 	pci_bus_add_devices(bus);
 	pci_unlock_rescan_remove();
 
