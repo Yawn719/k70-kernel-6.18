@@ -21,6 +21,8 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/mm.h>
+#include <linux/sizes.h>
+#include <trace/events/power.h>
 
 #include "internal.h"
 #include "ram_internal.h"
@@ -84,6 +86,8 @@ MODULE_PARM_DESC(dump_oops,
 struct ramoops_context {
 	struct persistent_ram_zone **dprzs;	/* Oops dump zones */
 	struct persistent_ram_zone *cprz;	/* Console zone */
+	struct persistent_ram_zone *pmprz;
+	bool pm_trace_registered;
 	struct persistent_ram_zone **fprzs;	/* Ftrace zones */
 	struct persistent_ram_zone *mprz;	/* PMSG zone */
 	phys_addr_t phys_addr;
@@ -435,6 +439,10 @@ static int ramoops_pstore_erase(struct pstore_record *record)
 		return -EINVAL;
 	}
 
+	if (of_machine_is_compatible("xiaomi,vermeer"))
+		pr_info("K70STORE erase %s by %s[%d]\n", prz->label,
+			current->comm, task_pid_nr(current));
+
 	persistent_ram_free_old(prz);
 	persistent_ram_zap(prz);
 
@@ -456,6 +464,8 @@ static struct ramoops_context oops_cxt = {
 static void ramoops_free_przs(struct ramoops_context *cxt)
 {
 	int i;
+
+	persistent_ram_free(&cxt->pmprz);
 
 	/* Free pmsg PRZ */
 	persistent_ram_free(&cxt->mprz);
@@ -721,13 +731,86 @@ static int ramoops_parse_dt(struct platform_device *pdev,
 	return 0;
 }
 
+/*
+ * Previous boots lost the console header on Vermeer. Keep a small independent
+ * record at the far end of the console area. Never log untrusted strings
+ * from retained memory: only decode known phase numbers and their complements.
+ */
+static const char * const ramoops_phases[] = {
+	"boot", "suspend_enter", "sync_filesystems", "freeze_processes",
+	"dpm_prepare", "dpm_suspend", "dpm_suspend_late", "dpm_suspend_noirq",
+	"machine_suspend", "dpm_resume_noirq", "dpm_resume_early",
+	"dpm_resume", "dpm_complete", "console_resume_all",
+};
+
+struct ramoops_phase {
+	u32 code;
+	u32 check;
+};
+
+static void ramoops_mark_phase(struct persistent_ram_zone *zone, u32 code)
+{
+	struct ramoops_phase phase = { code, ~code };
+
+	persistent_ram_write(zone, &phase, sizeof(phase));
+	/* Order the journal write before the next PM transition. */
+	wmb();
+}
+
+static void ramoops_report_phase(struct persistent_ram_zone *zone)
+{
+	const char *old = persistent_ram_old(zone);
+	size_t size = persistent_ram_old_size(zone);
+	struct ramoops_phase phase;
+
+	while (size >= sizeof(phase)) {
+		size -= sizeof(phase);
+		memcpy(&phase, old + size, sizeof(phase));
+		if (phase.code != ~phase.check ||
+		    phase.code / 2 >= ARRAY_SIZE(ramoops_phases))
+			continue;
+
+		pr_info("K70STORE previous phase=%s %s\n",
+			ramoops_phases[phase.code / 2],
+			phase.code & 1 ? "begin" : "end");
+		break;
+	}
+	persistent_ram_free_old(zone);
+	ramoops_mark_phase(zone, 0);
+}
+
+/* Console printing is suspended during device PM and s2idle. */
+static void ramoops_pm_phase(void *data, const char *action, int val, bool start)
+{
+	struct ramoops_context *cxt = data;
+	char buf[96];
+	unsigned int i;
+	int len;
+
+	len = scnprintf(buf, sizeof(buf), "K70PM %lld ms %s[%d] %s\n",
+			ktime_to_ms(ns_to_ktime(ktime_get_boot_fast_ns())),
+			action, val,
+			start ? "begin" : "end");
+	persistent_ram_write(cxt->cprz, buf, len);
+	if (cxt->pmprz) {
+		for (i = 1; i < ARRAY_SIZE(ramoops_phases); i++) {
+			if (!strcmp(action, ramoops_phases[i])) {
+				ramoops_mark_phase(cxt->pmprz, 2 * i + start);
+				break;
+			}
+		}
+	}
+	/* Order writes to the WC console mapping before entering idle. */
+	wmb();
+}
+
 static int ramoops_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct ramoops_platform_data *pdata = dev->platform_data;
 	struct ramoops_platform_data pdata_local;
 	struct ramoops_context *cxt = &oops_cxt;
-	size_t dump_mem_sz;
+	size_t dump_mem_sz, pm_size = 0;
 	phys_addr_t paddr;
 	int err = -EINVAL;
 
@@ -748,6 +831,11 @@ static int ramoops_probe(struct platform_device *pdev)
 		if (err < 0)
 			goto fail_out;
 	}
+
+	/* The stock Vermeer DT excludes orderly restart and poweroff. */
+	if (pdata == &pdata_local && pdata->max_reason == KMSG_DUMP_EMERG &&
+	    of_machine_is_compatible("xiaomi,vermeer"))
+		pdata->max_reason = KMSG_DUMP_SHUTDOWN;
 
 	/* Make sure we didn't get bogus platform data pointer. */
 	if (!pdata) {
@@ -793,10 +881,33 @@ static int ramoops_probe(struct platform_device *pdev)
 	if (err)
 		goto fail_init;
 
+	/* Leave dmesg and pmsg offsets unchanged on the stock 4 MiB layout. */
+	if (of_machine_is_compatible("xiaomi,vermeer") &&
+	    cxt->size == SZ_4M && cxt->console_size == SZ_2M &&
+	    cxt->pmsg_size == SZ_1M && !cxt->ftrace_size &&
+	    !cxt->ecc_info.ecc_size && PAGE_SIZE == SZ_4K) {
+		pm_size = PAGE_SIZE;
+		cxt->console_size -= pm_size;
+	}
+
 	err = ramoops_init_prz("console", dev, cxt, &cxt->cprz, &paddr,
 			       cxt->console_size, 0);
 	if (err)
 		goto fail_init;
+
+	if (pm_size) {
+		cxt->pmprz = persistent_ram_new(paddr, pm_size, 0x4b37504d,
+					       &cxt->ecc_info, cxt->memtype,
+					       PRZ_FLAG_ZAP_OLD, "ramoops:pm");
+		if (IS_ERR(cxt->pmprz)) {
+			dev_warn(dev, "PM journal unavailable: %ld\n",
+				 PTR_ERR(cxt->pmprz));
+			cxt->pmprz = NULL;
+		} else {
+			ramoops_report_phase(cxt->pmprz);
+		}
+		paddr += pm_size;
+	}
 
 	err = ramoops_init_prz("pmsg", dev, cxt, &cxt->mprz, &paddr,
 				cxt->pmsg_size, 0);
@@ -854,6 +965,19 @@ static int ramoops_probe(struct platform_device *pdev)
 		goto fail_buf;
 	}
 
+	if (IS_ENABLED(CONFIG_PM_SLEEP) && IS_ENABLED(CONFIG_TRACEPOINTS) &&
+	    cxt->cprz && of_machine_is_compatible("xiaomi,vermeer")) {
+		err = register_trace_suspend_resume(ramoops_pm_phase, cxt);
+		if (err)
+			dev_warn(dev, "PM trace registration failed: %d\n", err);
+		else
+			cxt->pm_trace_registered = true;
+
+		dev_info(dev, "K70STORE console_old=%zu max_reason=%d pm_trace=%d\n",
+			 persistent_ram_old_size(cxt->cprz), pdata->max_reason,
+			 cxt->pm_trace_registered);
+	}
+
 	/*
 	 * Update the module parameter variables as well so they are visible
 	 * through /sys/module/ramoops/parameters/
@@ -862,7 +986,7 @@ static int ramoops_probe(struct platform_device *pdev)
 	mem_address = pdata->mem_address;
 	record_size = pdata->record_size;
 	ramoops_max_reason = pdata->max_reason;
-	ramoops_console_size = pdata->console_size;
+	ramoops_console_size = cxt->console_size;
 	ramoops_pmsg_size = pdata->pmsg_size;
 	ramoops_ftrace_size = pdata->ftrace_size;
 
@@ -885,6 +1009,12 @@ fail_out:
 static void ramoops_remove(struct platform_device *pdev)
 {
 	struct ramoops_context *cxt = &oops_cxt;
+
+	if (cxt->pm_trace_registered) {
+		unregister_trace_suspend_resume(ramoops_pm_phase, cxt);
+		tracepoint_synchronize_unregister();
+		cxt->pm_trace_registered = false;
+	}
 
 	pstore_unregister(&cxt->pstore);
 
