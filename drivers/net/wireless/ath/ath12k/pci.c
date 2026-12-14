@@ -1185,14 +1185,40 @@ void ath12k_pci_ext_irq_disable(struct ath12k_base *ab)
 	ath12k_pci_sync_ext_irqs(ab);
 }
 
+/* WoWLAN can also run during disconnect or background scanning. */
+static bool ath12k_pci_wow_sta_associated(struct ath12k *ar)
+{
+	struct ath12k_link_vif *arvif;
+
+	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		struct ieee80211_vif *vif = ath12k_ahvif_to_vif(arvif->ahvif);
+
+		if (vif->type == NL80211_IFTYPE_STATION && !vif->p2p &&
+		    arvif->is_started && arvif->is_up && vif->cfg.assoc)
+			return true;
+	}
+
+	return false;
+}
+
 int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
+	struct ath12k *ar = ab->pdevs[0].ar;
 
-	/* Keep the existing WoWLAN recovery contract on MHI errors. */
+	/* Snapshot association under the wiphy lock, before PCI late PM. */
 	clear_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
-	if (!ath12k_mhi_suspend(ar_pci))
-		set_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
+	if (ath12k_mhi_suspend(ar_pci)) {
+		set_bit(ATH12K_PCI_FLAG_WOW_MC_FAILED, &ar_pci->flags);
+	} else if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 && ar &&
+		   of_machine_is_compatible("xiaomi,vermeer")) {
+		if (ath12k_pci_wow_sta_associated(ar))
+			set_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
+		else
+			ath12k_info(ab, "WoWLAN without associated STA, keeping MC0 floor\n");
+	}
 
 	return 0;
 }
@@ -1202,7 +1228,8 @@ int ath12k_pci_hif_resume(struct ath12k_base *ab)
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
 
 	clear_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
-	ath12k_mhi_resume(ar_pci);
+	if (ath12k_mhi_resume(ar_pci))
+		set_bit(ATH12K_PCI_FLAG_WOW_MC_FAILED, &ar_pci->flags);
 
 	return 0;
 }
@@ -1915,7 +1942,6 @@ static int ath12k_pci_try_idle_m3(struct ath12k_base *ab)
 	ret = ath12k_mhi_idle_pm(ap, true);
 	if (!ret) {
 		set_bit(ATH12K_PCI_FLAG_IDLE_M3, &ap->flags);
-		vermeer_mc_idle_m3(true);
 		return 0;
 	}
 
@@ -1991,12 +2017,12 @@ static __maybe_unused int ath12k_pci_pm_resume(struct device *dev)
 	return ret;
 }
 
-static bool wow_mc_once;
-module_param(wow_mc_once, bool, 0600);
-MODULE_PARM_DESC(wow_mc_once, "Test Vermeer MC0 release on one WoWLAN late suspend");
+static bool wow_mc_auto = true;
+module_param(wow_mc_auto, bool, 0600);
+MODULE_PARM_DESC(wow_mc_auto, "Allow Vermeer MC0 release in WoWLAN M3");
 
-/* Consume the request even if this late suspend cannot safely drop MC0. */
-static void ath12k_pci_try_wow_mc(struct ath12k_base *ab)
+/* Both firmware retention paths must still be quiescent at late suspend. */
+static void ath12k_pci_check_mc_m3(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ap = ath12k_pci_priv(ab);
 	struct mhi_controller *ctrl = ap->mhi_ctrl;
@@ -2004,15 +2030,19 @@ static void ath12k_pci_try_wow_mc(struct ath12k_base *ab)
 	unsigned long flags;
 	bool ready;
 
-	if (!READ_ONCE(wow_mc_once) ||
-	    pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
+	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
 	    ab->hw_rev != ATH12K_HW_WCN7850_HW20 ||
-	    !of_machine_is_compatible("xiaomi,vermeer") ||
-	    !xchg(&wow_mc_once, false))
+	    !of_machine_is_compatible("xiaomi,vermeer"))
 		return;
 
-	if (!ctrl || !ar || !ar->ah || ar->ah->state != ATH12K_HW_STATE_ON ||
-	    !test_bit(ATH12K_PCI_FLAG_WOW_M3, &ap->flags) ||
+	if (!test_bit(ATH12K_PCI_FLAG_IDLE_M3, &ap->flags) &&
+	    (!READ_ONCE(wow_mc_auto) ||
+	     !test_bit(ATH12K_PCI_FLAG_WOW_M3, &ap->flags) ||
+	     test_bit(ATH12K_PCI_FLAG_WOW_MC_FAILED, &ap->flags) ||
+	     !ar || !ar->ah || ar->ah->state != ATH12K_HW_STATE_ON))
+		return;
+
+	if (!ctrl ||
 	    !test_bit(ATH12K_MHI_SUSPEND, &ap->mhi_state) ||
 	    test_bit(ATH12K_PCI_FLAG_IDLE_M3_FAILED, &ap->flags) ||
 	    !test_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &ab->dev_flags) ||
@@ -2035,16 +2065,16 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 	struct ath12k_base *ab = dev_get_drvdata(dev);
 	int ret;
 
-	if (test_bit(ATH12K_PCI_FLAG_IDLE_M3, &ath12k_pci_priv(ab)->flags))
-		return 0;
+	if (!test_bit(ATH12K_PCI_FLAG_IDLE_M3, &ath12k_pci_priv(ab)->flags)) {
+		ret = ath12k_core_suspend_late(ab);
+		if (ret) {
+			ath12k_warn(ab, "failed to late suspend core: %d\n", ret);
+			return ret;
+		}
+	}
 
-	ret = ath12k_core_suspend_late(ab);
-	if (!ret)
-		ath12k_pci_try_wow_mc(ab);
-	if (ret)
-		ath12k_warn(ab, "failed to late suspend core: %d\n", ret);
-
-	return ret;
+	ath12k_pci_check_mc_m3(ab);
+	return 0;
 }
 
 static __maybe_unused int ath12k_pci_pm_resume_early(struct device *dev)

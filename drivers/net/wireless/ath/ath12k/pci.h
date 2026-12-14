@@ -93,6 +93,7 @@ enum ath12k_pci_flags {
 	ATH12K_PCI_FLAG_IDLE_M3,
 	ATH12K_PCI_FLAG_IDLE_M3_FAILED,
 	ATH12K_PCI_FLAG_WOW_M3,
+	ATH12K_PCI_FLAG_WOW_MC_FAILED,
 };
 
 struct ath12k_pci_ops {
