@@ -27,6 +27,7 @@ static DEFINE_MUTEX(bcm_voter_lock);
  * @commit_list: list containing bcms to be committed to hardware
  * @ws_list: list containing bcms that have different wake/sleep votes
  * @voter_node: list of bcm voters
+ * @vermeer: apply Vermeer sleep vote floors
  * @tcs_wait: mask for which buckets require TCS completion
  */
 struct bcm_voter {
@@ -36,6 +37,7 @@ struct bcm_voter {
 	struct list_head commit_list;
 	struct list_head ws_list;
 	struct list_head voter_node;
+	bool vermeer;
 	u32 tcs_wait;
 };
 
@@ -286,10 +288,31 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 
 	mutex_lock(&voter->lock);
 	list_for_each_entry(bcm, &voter->commit_list, list) {
-		if (bcm->enable_mask)
-			bcm_aggregate_mask(bcm);
-		else
+		if (!bcm->enable_mask) {
 			bcm_aggregate(bcm);
+			/*
+			 * USB is the last sleep request on this path when
+			 * storage is idle. Keep a minimum peak through the
+			 * system NoC, LLCC and DDR after disconnect.
+			 */
+			if (voter->vermeer && bcm->keepalive &&
+			    !bcm->vote_x[QCOM_ICC_BUCKET_SLEEP] &&
+			    !bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] &&
+			    (!strcmp(bcm->name, "SN0") ||
+			     !strcmp(bcm->name, "SH0") ||
+			     !strcmp(bcm->name, "MC0")))
+				bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] = 1;
+			continue;
+		}
+
+		bcm_aggregate_mask(bcm);
+		/*
+		 * Vermeer resets during suspend after ICC sync drops the
+		 * boot votes. Preserve only CN0's previous one-hot sleep
+		 * request (X=0, Y=mask), without pinning DDR bandwidth.
+		 */
+		if (voter->vermeer && !strcmp(bcm->name, "CN0"))
+			bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] = bcm->enable_mask;
 	}
 
 	/*
@@ -378,6 +401,7 @@ static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
 
 	voter->dev = &pdev->dev;
 	voter->np = np;
+	voter->vermeer = of_machine_is_compatible("xiaomi,vermeer");
 
 	if (of_property_read_u32(np, "qcom,tcs-wait", &voter->tcs_wait))
 		voter->tcs_wait = QCOM_ICC_TAG_ACTIVE_ONLY;
