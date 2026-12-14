@@ -2928,22 +2928,34 @@ static struct clk_branch gcc_usb30_prim_sleep_clk = {
 	},
 };
 
+static struct clk_init_data gcc_usb3_prim_phy_aux_clk_init = {
+	.name = "gcc_usb3_prim_phy_aux_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_usb3_prim_phy_aux_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_usb3_prim_phy_aux_clk = {
 	.halt_reg = 0x39060,
 	.halt_check = BRANCH_HALT,
 	.clkr = {
 		.enable_reg = 0x39060,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_usb3_prim_phy_aux_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_usb3_prim_phy_aux_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_usb3_prim_phy_aux_clk_init,
 	},
+};
+
+static struct clk_init_data gcc_usb3_prim_phy_com_aux_clk_init = {
+	.name = "gcc_usb3_prim_phy_com_aux_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_usb3_prim_phy_aux_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
 };
 
 static struct clk_branch gcc_usb3_prim_phy_com_aux_clk = {
@@ -2952,15 +2964,7 @@ static struct clk_branch gcc_usb3_prim_phy_com_aux_clk = {
 	.clkr = {
 		.enable_reg = 0x39064,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_usb3_prim_phy_com_aux_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_usb3_prim_phy_aux_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_usb3_prim_phy_com_aux_clk_init,
 	},
 };
 
@@ -3354,6 +3358,31 @@ static const struct of_device_id gcc_sm8550_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, gcc_sm8550_match_table);
 
+static void gcc_vermeer_usb_phy_handoff(void)
+{
+	struct device_node *usb, *phy;
+	unsigned long flags = CLK_SET_RATE_PARENT;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return;
+
+	/* The USB2-only port has no consumer for the disabled SS PHY. */
+	usb = of_find_node_by_path("/soc/usb@a600000");
+	phy = of_find_node_by_path("/soc/phy@88e8000");
+	if (usb && phy && of_device_is_available(usb) &&
+	    of_device_is_compatible(phy, "qcom,sm8550-qmp-usb3-dp-phy") &&
+	    of_property_match_string(phy, "status", "disabled") == 0 &&
+	    of_property_match_string(usb, "maximum-speed", "high-speed") == 0 &&
+	    of_property_match_string(usb, "phy-names", "usb2-phy") == 0 &&
+	    of_property_count_strings(usb, "phy-names") == 1)
+		flags |= CLK_DONT_HOLD_STATE;
+	of_node_put(phy);
+	of_node_put(usb);
+
+	gcc_usb3_prim_phy_aux_clk_init.flags = flags;
+	gcc_usb3_prim_phy_com_aux_clk_init.flags = flags;
+}
+
 static int gcc_sm8550_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -3384,6 +3413,8 @@ static int gcc_sm8550_probe(struct platform_device *pdev)
 
 	/* Clear GDSC_SLEEP_ENA_VOTE to stop votes being auto-removed in sleep. */
 	regmap_write(regmap, 0x52024, 0x0);
+
+	gcc_vermeer_usb_phy_handoff();
 
 	return qcom_cc_really_probe(&pdev->dev, &gcc_sm8550_desc, regmap);
 }
