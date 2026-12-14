@@ -3,7 +3,9 @@
  * Copyright (c) 2015, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_clock.h>
 #include <linux/pm_runtime.h>
@@ -606,6 +608,40 @@ static int dsi_phy_get_id(struct msm_dsi_phy *phy)
 	return -EINVAL;
 }
 
+static void dsi_phy_iface_disable(void *data)
+{
+	struct msm_dsi_phy *phy = data;
+
+	if (phy->iface_enabled) {
+		clk_disable_unprepare(phy->iface_clk);
+		phy->iface_enabled = false;
+	}
+}
+
+static int dsi_phy_init_iface(struct device *dev, struct msm_dsi_phy *phy)
+{
+	int ret;
+
+	/*
+	 * pm_clk keeps this branch prepared while disabled. On Vermeer
+	 * that holds its parent chain and the RPMh XO sleep vote.
+	 */
+	if (IS_ENABLED(CONFIG_PM_CLK) && of_machine_is_compatible("xiaomi,vermeer") &&
+	    of_device_is_compatible(dev->of_node, "qcom,sm8550-dsi-phy-4nm")) {
+		phy->iface_clk = devm_clk_get(dev, "iface");
+		if (IS_ERR(phy->iface_clk))
+			return PTR_ERR(phy->iface_clk);
+
+		return devm_add_action_or_reset(dev, dsi_phy_iface_disable, phy);
+	}
+
+	ret = devm_pm_clk_create(dev);
+	if (ret)
+		return ret;
+
+	return pm_clk_add(dev, "iface");
+}
+
 static int dsi_phy_driver_probe(struct platform_device *pdev)
 {
 	struct msm_dsi_phy *phy;
@@ -679,17 +715,13 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, phy);
 
+	ret = dsi_phy_init_iface(dev, phy);
+	if (ret)
+		return dev_err_probe(dev, ret, "Unable to get iface clk\n");
+
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return ret;
-
-	ret = devm_pm_clk_create(dev);
-	if (ret)
-		return ret;
-
-	ret = pm_clk_add(dev, "iface");
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "Unable to get iface clk\n");
 
 	if (phy->cfg->ops.pll_init) {
 		ret = phy->cfg->ops.pll_init(phy);
@@ -707,8 +739,41 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
 	return 0;
 }
 
+#ifdef CONFIG_PM_CLK
+static int dsi_phy_runtime_suspend(struct device *dev)
+{
+	struct msm_dsi_phy *phy = dev_get_drvdata(dev);
+
+	if (!phy->iface_clk)
+		return pm_clk_suspend(dev);
+
+	dsi_phy_iface_disable(phy);
+	return 0;
+}
+
+static int dsi_phy_runtime_resume(struct device *dev)
+{
+	struct msm_dsi_phy *phy = dev_get_drvdata(dev);
+	int ret;
+
+	if (!phy->iface_clk)
+		return pm_clk_resume(dev);
+
+	if (phy->iface_enabled)
+		return 0;
+
+	ret = clk_prepare_enable(phy->iface_clk);
+	if (!ret)
+		phy->iface_enabled = true;
+
+	return ret;
+}
+#endif
+
 static const struct dev_pm_ops dsi_phy_pm_ops = {
-	SET_RUNTIME_PM_OPS(pm_clk_suspend, pm_clk_resume, NULL)
+#ifdef CONFIG_PM_CLK
+	SET_RUNTIME_PM_OPS(dsi_phy_runtime_suspend, dsi_phy_runtime_resume, NULL)
+#endif
 };
 
 static struct platform_driver dsi_phy_platform_driver = {
