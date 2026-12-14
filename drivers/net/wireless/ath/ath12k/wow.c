@@ -337,8 +337,7 @@ ath12k_wow_pno_check_and_convert(struct ath12k *ar, u32 vdev_id,
 		pno->fast_scan_max_cycles = 1;
 		pno->slow_scan_period = nd_config->scan_plans[0].interval * MSEC_PER_SEC;
 	} else {
-		ath12k_warn(ar->ab, "Invalid number of PNO scan plans: %d",
-			    nd_config->n_scan_plans);
+		return -EINVAL;
 	}
 
 	if (nd_config->flags & NL80211_SCAN_FLAG_RANDOM_ADDR) {
@@ -399,16 +398,16 @@ static int ath12k_wow_vif_set_wakeups(struct ath12k_link_vif *arvif,
 			if (!pno)
 				return -ENOMEM;
 
-			ar->nlo_enabled = true;
-
 			ret = ath12k_wow_pno_check_and_convert(ar, arvif->vdev_id,
 							       wowlan->nd_config, pno);
-			if (!ret) {
-				ath12k_wmi_wow_config_pno(ar, arvif->vdev_id, pno);
-				__set_bit(WOW_NLO_DETECTED_EVENT, &wow_mask);
-			}
-
+			if (!ret)
+				ret = ath12k_wmi_wow_config_pno(ar, arvif->vdev_id, pno);
 			kfree(pno);
+			if (ret)
+				return ret;
+
+			ar->nlo_enabled = true;
+			__set_bit(WOW_NLO_DETECTED_EVENT, &wow_mask);
 		}
 		break;
 	default:
