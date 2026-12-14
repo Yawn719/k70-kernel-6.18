@@ -1609,21 +1609,23 @@ static struct clk_branch gcc_pcie_0_mstr_axi_clk = {
 	},
 };
 
+static struct clk_init_data gcc_pcie_0_rchng_init = {
+	.name = "gcc_pcie_0_phy_rchng_clk",
+	.parent_hws = (const struct clk_hw *[]) {
+		&gcc_pcie_0_phy_rchng_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_pcie_0_phy_rchng_clk = {
 	.halt_reg = 0x6b054,
 	.halt_check = BRANCH_HALT_VOTED,
 	.clkr = {
 		.enable_reg = 0x52000,
 		.enable_mask = BIT(22),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_pcie_0_phy_rchng_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_pcie_0_phy_rchng_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_pcie_0_rchng_init,
 	},
 };
 
@@ -3505,8 +3507,8 @@ static void gcc_vermeer_uart_handoff(struct device_node *gcc)
 	of_node_put(uart);
 }
 
-static bool gcc_vermeer_ufs_clock(struct device_node *gcc, struct device_node *np,
-				  const char *name, unsigned int id)
+static bool gcc_vermeer_clock_matches(struct device_node *gcc, struct device_node *np,
+				      const char *name, unsigned int id)
 {
 	struct of_phandle_args clk;
 	int index = 0;
@@ -3520,6 +3522,22 @@ static bool gcc_vermeer_ufs_clock(struct device_node *gcc, struct device_node *n
 	match = clk.np == gcc && clk.args_count == 1 && clk.args[0] == id;
 	of_node_put(clk.np);
 	return match;
+}
+
+static void gcc_vermeer_pcie0_handoff(struct device_node *gcc)
+{
+	struct device_node *phy;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return;
+
+	/* The enabled QMP PHY takes its own rate-change clock reference. */
+	phy = of_find_node_by_path("/soc/phy@1c06000");
+	if (phy && of_device_is_available(phy) &&
+	    of_device_is_compatible(phy, "qcom,sm8550-qmp-gen3x2-pcie-phy") &&
+	    gcc_vermeer_clock_matches(gcc, phy, "rchng", GCC_PCIE_0_PHY_RCHNG_CLK))
+		gcc_pcie_0_rchng_init.flags |= CLK_DONT_HOLD_STATE;
+	of_node_put(phy);
 }
 
 static void gcc_vermeer_ufs_handoff(struct device_node *gcc)
@@ -3545,11 +3563,11 @@ static void gcc_vermeer_ufs_handoff(struct device_node *gcc)
 	    of_property_count_strings(ufs, "phy-names") != 1 ||
 	    of_property_match_string(ufs, "phy-names", "ufsphy") != 0 ||
 	    of_count_phandle_with_args(ice, "clocks", "#clock-cells") != 1 ||
-	    !gcc_vermeer_ufs_clock(gcc, ufs, "core_clk", GCC_UFS_PHY_AXI_CLK) ||
-	    !gcc_vermeer_ufs_clock(gcc, ufs, "bus_aggr_clk", GCC_AGGRE_UFS_PHY_AXI_CLK) ||
-	    !gcc_vermeer_ufs_clock(gcc, ufs, "core_clk_unipro", GCC_UFS_PHY_UNIPRO_CORE_CLK) ||
-	    !gcc_vermeer_ufs_clock(gcc, phy, "ref_aux", GCC_UFS_PHY_PHY_AUX_CLK) ||
-	    !gcc_vermeer_ufs_clock(gcc, ice, NULL, GCC_UFS_PHY_ICE_CORE_CLK))
+	    !gcc_vermeer_clock_matches(gcc, ufs, "core_clk", GCC_UFS_PHY_AXI_CLK) ||
+	    !gcc_vermeer_clock_matches(gcc, ufs, "bus_aggr_clk", GCC_AGGRE_UFS_PHY_AXI_CLK) ||
+	    !gcc_vermeer_clock_matches(gcc, ufs, "core_clk_unipro", GCC_UFS_PHY_UNIPRO_CORE_CLK) ||
+	    !gcc_vermeer_clock_matches(gcc, phy, "ref_aux", GCC_UFS_PHY_PHY_AUX_CLK) ||
+	    !gcc_vermeer_clock_matches(gcc, ice, NULL, GCC_UFS_PHY_ICE_CORE_CLK))
 		goto out;
 
 	/* Keep the normal UFS, PHY and ICE driver votes, not the boot copies. */
@@ -3601,6 +3619,7 @@ static int gcc_sm8550_probe(struct platform_device *pdev)
 	else
 		gcc_pcie_1_rchng_init.flags &= ~CLK_DONT_HOLD_STATE;
 
+	gcc_vermeer_pcie0_handoff(pdev->dev.of_node);
 	gcc_vermeer_usb_phy_handoff();
 	gcc_vermeer_dwc3_handoff(pdev->dev.of_node);
 	gcc_vermeer_uart_handoff(pdev->dev.of_node);
