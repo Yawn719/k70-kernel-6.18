@@ -136,14 +136,18 @@ static int dwc3_qcom_interconnect_enable(struct dwc3_qcom *qcom)
 {
 	int ret;
 
+	/* icc_enable() changes the enabled flag before applying bandwidth. */
 	ret = icc_enable(qcom->icc_path_ddr);
 	if (ret)
-		return ret;
+		goto disable_ddr;
 
 	ret = icc_enable(qcom->icc_path_apps);
-	if (ret)
-		icc_disable(qcom->icc_path_ddr);
+	if (!ret)
+		return 0;
 
+	icc_disable(qcom->icc_path_apps);
+disable_ddr:
+	icc_disable(qcom->icc_path_ddr);
 	return ret;
 }
 
@@ -377,27 +381,33 @@ static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom);
 
 static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 {
+	bool wake_irqs;
 	int ret;
 	int i;
 
 	if (!qcom->is_suspended)
 		return 0;
 
-	if (dwc3_qcom_is_host(qcom) && wakeup)
+	wake_irqs = dwc3_qcom_is_host(qcom) && wakeup;
+	if (wake_irqs)
 		dwc3_qcom_disable_interrupts(qcom);
 
+	/* Restore the register path before touching QSCRATCH. */
+	ret = dwc3_qcom_interconnect_enable(qcom);
+	if (ret)
+		goto restore_irqs;
+
 	ret = clk_bulk_prepare_enable(qcom->num_clocks, qcom->clks);
-	if (ret < 0)
-		return ret;
+	if (ret < 0) {
+		if (dwc3_qcom_interconnect_disable(qcom))
+			dev_warn(qcom->dev, "failed to roll back interconnect votes\n");
+		goto restore_irqs;
+	}
 
 	if (qcom->ignore_pipe_clk)
 		dwc3_qcom_select_utmi_clk(qcom);
 	if (qcom->mode == USB_DR_MODE_PERIPHERAL)
 		dwc3_qcom_vbus_override_enable(qcom, true);
-
-	ret = dwc3_qcom_interconnect_enable(qcom);
-	if (ret)
-		dev_warn(qcom->dev, "failed to enable interconnect: %d\n", ret);
 
 	/* Clear existing events from PHY related to L2 in/out */
 	for (i = 0; i < qcom->num_ports; i++) {
@@ -409,6 +419,11 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 	qcom->is_suspended = false;
 
 	return 0;
+
+restore_irqs:
+	if (wake_irqs)
+		dwc3_qcom_enable_interrupts(qcom);
+	return ret;
 }
 
 static irqreturn_t qcom_dwc3_resume_irq(int irq, void *data)
