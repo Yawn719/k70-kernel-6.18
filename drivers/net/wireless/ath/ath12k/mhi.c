@@ -480,6 +480,7 @@ static void ath12k_mhi_set_state_bit(struct ath12k_pci *ab_pci,
 	case ATH12K_MHI_POWER_OFF:
 	case ATH12K_MHI_POWER_OFF_KEEP_DEV:
 	case ATH12K_MHI_FORCE_POWER_OFF:
+		clear_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state);
 		clear_bit(ATH12K_MHI_POWER_ON, &ab_pci->mhi_state);
 		clear_bit(ATH12K_MHI_TRIGGER_RDDM, &ab_pci->mhi_state);
 		clear_bit(ATH12K_MHI_RDDM_DONE, &ab_pci->mhi_state);
@@ -654,12 +655,29 @@ void ath12k_mhi_stop(struct ath12k_pci *ab_pci, bool is_suspend)
 	/* Retain the MHI channel devices across suspend so that
 	 * ath12k_core_resume() can complete on resume.
 	 */
-	if (is_suspend)
+	if (test_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state))
+		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_FORCE_POWER_OFF);
+	else if (is_suspend)
 		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_OFF_KEEP_DEV);
 	else
 		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_OFF);
 
 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
+}
+
+int ath12k_mhi_idle_pm(struct ath12k_pci *ab_pci, bool suspend)
+{
+	struct mhi_controller *ctrl = ab_pci->mhi_ctrl;
+	u32 saved = READ_ONCE(ctrl->timeout_ms);
+	int ret;
+
+	/* Bound idle M3 transitions without shortening firmware download. */
+	WRITE_ONCE(ctrl->timeout_ms, ath12k_mhi_config_wcn7850.timeout_ms);
+	ret = ath12k_mhi_set_state(ab_pci, suspend ? ATH12K_MHI_SUSPEND :
+				   ATH12K_MHI_RESUME);
+	WRITE_ONCE(ctrl->timeout_ms, saved);
+
+	return ret;
 }
 
 void ath12k_mhi_suspend(struct ath12k_pci *ab_pci)

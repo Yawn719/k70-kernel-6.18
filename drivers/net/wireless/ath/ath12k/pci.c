@@ -7,6 +7,8 @@
 #include <linux/module.h>
 #include <linux/msi.h>
 #include <linux/pci.h>
+#include <linux/of.h>
+#include <linux/suspend.h>
 #include <linux/vermeer_diag.h>
 #include <linux/time.h>
 #include <linux/vmalloc.h>
@@ -1840,14 +1842,107 @@ static void ath12k_pci_shutdown(struct pci_dev *pdev)
 	ath12k_pci_hw_group_power_down(ab->ag);
 }
 
+static void ath12k_pci_idle_recover(struct ath12k_base *ab)
+{
+	if (!test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags) &&
+	    !test_and_set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags))
+		queue_work(ab->workqueue_aux, &ab->reset_work);
+}
+
+/*
+ * A stopped MAC still has a running WCN7850 firmware. Enter M3 before
+ * QRTR suspend_late and leave it after QRTR resume_early so IPCR stays
+ * prepared. The regular resume callback also runs on a suspend abort.
+ */
+static int ath12k_pci_try_idle_m3(struct ath12k_base *ab)
+{
+	struct ath12k_pci *ap = ath12k_pci_priv(ab);
+	struct ath12k *ar = ab->pdevs[0].ar;
+	int ret;
+
+	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
+	    ab->hw_rev != ATH12K_HW_WCN7850_HW20 ||
+	    !of_machine_is_compatible("xiaomi,vermeer") ||
+	    test_bit(ATH12K_PCI_FLAG_IDLE_M3_FAILED, &ap->flags) ||
+	    !ar || !ar->ah || ar->ah->state != ATH12K_HW_STATE_OFF ||
+	    !ar->wow.wowlan_support.flags || ath12k_ftm_mode ||
+	    !test_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &ab->dev_flags) ||
+	    !test_bit(ATH12K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags) ||
+	    !test_bit(ATH12K_FLAG_EXT_IRQ_ENABLED, &ab->dev_flags) ||
+	    test_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags) ||
+	    test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags) ||
+	    test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags) ||
+	    READ_ONCE(ab->is_reset))
+		return 0;
+
+	ret = ath12k_wow_enable(ar);
+	if (ret == -ETIMEDOUT) {
+		set_bit(ATH12K_PCI_FLAG_IDLE_M3_FAILED, &ap->flags);
+		ath12k_pci_idle_recover(ab);
+		return ret;
+	}
+	if (ret)
+		goto fallback;
+
+	ath12k_hif_irq_disable(ab);
+	ath12k_hif_ce_irq_disable(ab);
+	ret = ath12k_mhi_idle_pm(ap, true);
+	if (!ret) {
+		set_bit(ATH12K_PCI_FLAG_IDLE_M3, &ap->flags);
+		return 0;
+	}
+
+	ath12k_hif_ce_irq_enable(ab);
+	ath12k_hif_irq_enable(ab);
+	if (ret != -EBUSY || ath12k_wow_wakeup(ar)) {
+		/* No late callback is guaranteed after a suspend error. */
+		set_bit(ATH12K_PCI_FLAG_IDLE_M3_FAILED, &ap->flags);
+		ath12k_warn(ab, "idle M3 rollback unsafe (%d), requesting recovery\n", ret);
+		ath12k_pci_idle_recover(ab);
+		return ret;
+	}
+fallback:
+	set_bit(ATH12K_PCI_FLAG_IDLE_M3_FAILED, &ap->flags);
+	ath12k_warn(ab, "idle M3 unavailable (%d), using cold suspend\n", ret);
+	return 0;
+}
+
+static int ath12k_pci_leave_idle_m3(struct ath12k_base *ab)
+{
+	struct ath12k_pci *ap = ath12k_pci_priv(ab);
+	int ret;
+
+	ret = ath12k_mhi_idle_pm(ap, false);
+	ath12k_hif_ce_irq_enable(ab);
+	ath12k_hif_irq_enable(ab);
+	if (!ret)
+		ret = ath12k_wow_wakeup(ab->pdevs[0].ar);
+	if (!ret) {
+		ath12k_info(ab, "idle M3 resumed with firmware retained\n");
+		return 0;
+	}
+
+	set_bit(ATH12K_PCI_FLAG_IDLE_M3_FAILED, &ap->flags);
+	ath12k_warn(ab, "idle M3 resume failed (%d), requesting recovery\n", ret);
+	ath12k_pci_idle_recover(ab);
+
+	return ret;
+}
+
 static __maybe_unused int ath12k_pci_pm_suspend(struct device *dev)
 {
 	struct ath12k_base *ab = dev_get_drvdata(dev);
 	int ret;
 
 	ret = ath12k_core_suspend(ab);
-	if (ret)
+	if (ret) {
 		ath12k_warn(ab, "failed to suspend core: %d\n", ret);
+	} else {
+		ret = ath12k_pci_try_idle_m3(ab);
+		/* No core_resume() to consume the suspend-abort completion. */
+		if (ret || test_bit(ATH12K_PCI_FLAG_IDLE_M3, &ath12k_pci_priv(ab)->flags))
+			try_wait_for_completion(&ab->restart_completed);
+	}
 
 	return ret;
 }
@@ -1856,6 +1951,9 @@ static __maybe_unused int ath12k_pci_pm_resume(struct device *dev)
 {
 	struct ath12k_base *ab = dev_get_drvdata(dev);
 	int ret;
+
+	if (test_and_clear_bit(ATH12K_PCI_FLAG_IDLE_M3, &ath12k_pci_priv(ab)->flags))
+		return ath12k_pci_leave_idle_m3(ab);
 
 	ret = ath12k_core_resume(ab);
 	if (ret)
@@ -1869,6 +1967,9 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 	struct ath12k_base *ab = dev_get_drvdata(dev);
 	int ret;
 
+	if (test_bit(ATH12K_PCI_FLAG_IDLE_M3, &ath12k_pci_priv(ab)->flags))
+		return 0;
+
 	ret = ath12k_core_suspend_late(ab);
 	if (ret)
 		ath12k_warn(ab, "failed to late suspend core: %d\n", ret);
@@ -1880,6 +1981,9 @@ static __maybe_unused int ath12k_pci_pm_resume_early(struct device *dev)
 {
 	struct ath12k_base *ab = dev_get_drvdata(dev);
 	int ret;
+
+	if (test_bit(ATH12K_PCI_FLAG_IDLE_M3, &ath12k_pci_priv(ab)->flags))
+		return 0;
 
 	ret = ath12k_core_resume_early(ab);
 	if (ret)
