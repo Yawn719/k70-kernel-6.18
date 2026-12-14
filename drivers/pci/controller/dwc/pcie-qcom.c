@@ -2089,7 +2089,14 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 		if (ret)
 			dev_err(dev, "Failed to disable CPU-PCIe interconnect path: %d\n", ret);
 
-		if (pcie->use_pm_opp)
+		/*
+		 * Vermeer uses OPP-managed active/wake paths. Dropping the OPP
+		 * also drops cpu-pcie before late config accesses and the DBI
+		 * link read used to select the resume OPP.
+		 */
+		if (pcie->use_pm_opp &&
+		    !(pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+		      of_machine_is_compatible("xiaomi,vermeer")))
 			dev_pm_opp_set_opp(pcie->pci->dev, NULL);
 	}
 	return ret;
