@@ -768,10 +768,37 @@ static int dsi_phy_runtime_resume(struct device *dev)
 
 	return ret;
 }
+
+/*
+ * On Vermeer the PM core takes its prepare reference on the PHY before
+ * the DPU shuts down the panel. The last PHY put then cannot runtime
+ * suspend the device. Match the DSI host's system sleep handling so the
+ * idle PHY does not hold the display AHB clock across suspend.
+ */
+static int __maybe_unused dsi_phy_suspend(struct device *dev)
+{
+	struct msm_dsi_phy *phy = dev_get_drvdata(dev);
+
+	if (!phy->iface_clk)
+		return 0;
+
+	return pm_runtime_force_suspend(dev);
+}
+
+static int __maybe_unused dsi_phy_resume(struct device *dev)
+{
+	struct msm_dsi_phy *phy = dev_get_drvdata(dev);
+
+	if (!phy->iface_clk)
+		return 0;
+
+	return pm_runtime_force_resume(dev);
+}
 #endif
 
 static const struct dev_pm_ops dsi_phy_pm_ops = {
 #ifdef CONFIG_PM_CLK
+	SET_SYSTEM_SLEEP_PM_OPS(dsi_phy_suspend, dsi_phy_resume)
 	SET_RUNTIME_PM_OPS(dsi_phy_runtime_suspend, dsi_phy_runtime_resume, NULL)
 #endif
 };
