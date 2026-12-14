@@ -1708,6 +1708,21 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 		goto err_pci_msi_free;
 	}
 
+	/*
+	 * On Vermeer the WCN7850 can appear on a pwrctrl rescan after
+	 * qcom_pcie_host_post_init_2_7_0() has walked the bus. Reapply
+	 * the host defaults before MHI starts, leaving the ASPM policy
+	 * and capability checks to the PCI core.
+	 */
+	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+	    of_machine_is_compatible("xiaomi,vermeer") &&
+	    test_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags) &&
+	    pdev->current_state == PCI_D0) {
+		ret = pci_enable_link_state(pdev, PCIE_LINK_STATE_ALL);
+		if (ret)
+			ath12k_warn(ab, "failed to apply PCIe link defaults: %d\n", ret);
+	}
+
 	ret = ath12k_mhi_register(ab_pci);
 	if (ret) {
 		ath12k_err(ab, "failed to register mhi: %d\n", ret);
