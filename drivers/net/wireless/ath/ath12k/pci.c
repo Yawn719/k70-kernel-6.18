@@ -899,6 +899,13 @@ static int ath12k_pci_claim(struct ath12k_pci *ab_pci, struct pci_dev *pdev)
 		 &pdev->resource[ATH12K_PCI_BAR_NUM].end,
 		 pdev->resource[ATH12K_PCI_BAR_NUM].flags,
 		 !!pdev->resource[ATH12K_PCI_BAR_NUM].parent);
+	/* An empty BAR cannot be repaired by the address allocator. */
+	if (!(pci_resource_flags(pdev, ATH12K_PCI_BAR_NUM) & IORESOURCE_MEM) ||
+	    !pci_resource_len(pdev, ATH12K_PCI_BAR_NUM)) {
+		ath12k_err(ab, "missing BAR0 memory resource after PCI enumeration\n");
+		return -EINVAL;
+	}
+
 	if (!pdev->resource[ATH12K_PCI_BAR_NUM].parent) {
 		ret = pci_assign_resource(pdev, ATH12K_PCI_BAR_NUM);
 		if (ret) {
