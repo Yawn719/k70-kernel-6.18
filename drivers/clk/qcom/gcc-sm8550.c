@@ -1223,6 +1223,16 @@ static struct clk_branch gcc_aggre_noc_pcie_axi_clk = {
 	},
 };
 
+static struct clk_init_data gcc_aggre_ufs_phy_axi_clk_init = {
+	.name = "gcc_aggre_ufs_phy_axi_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_ufs_phy_axi_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_aggre_ufs_phy_axi_clk = {
 	.halt_reg = 0x770e4,
 	.halt_check = BRANCH_HALT_VOTED,
@@ -1231,15 +1241,7 @@ static struct clk_branch gcc_aggre_ufs_phy_axi_clk = {
 	.clkr = {
 		.enable_reg = 0x770e4,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_aggre_ufs_phy_axi_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_ufs_phy_axi_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_aggre_ufs_phy_axi_clk_init,
 	},
 };
 
@@ -2673,6 +2675,16 @@ static struct clk_branch gcc_ufs_phy_ahb_clk = {
 	},
 };
 
+static struct clk_init_data gcc_ufs_phy_axi_clk_init = {
+	.name = "gcc_ufs_phy_axi_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_ufs_phy_axi_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_ufs_phy_axi_clk = {
 	.halt_reg = 0x77018,
 	.halt_check = BRANCH_HALT_VOTED,
@@ -2681,15 +2693,7 @@ static struct clk_branch gcc_ufs_phy_axi_clk = {
 	.clkr = {
 		.enable_reg = 0x77018,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_ufs_phy_axi_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_ufs_phy_axi_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_ufs_phy_axi_clk_init,
 	},
 };
 
@@ -2713,6 +2717,16 @@ static struct clk_branch gcc_ufs_phy_axi_hw_ctl_clk = {
 	},
 };
 
+static struct clk_init_data gcc_ufs_phy_ice_core_clk_init = {
+	.name = "gcc_ufs_phy_ice_core_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_ufs_phy_ice_core_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_ufs_phy_ice_core_clk = {
 	.halt_reg = 0x77074,
 	.halt_check = BRANCH_HALT_VOTED,
@@ -2721,15 +2735,7 @@ static struct clk_branch gcc_ufs_phy_ice_core_clk = {
 	.clkr = {
 		.enable_reg = 0x77074,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_ufs_phy_ice_core_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_ufs_phy_ice_core_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_ufs_phy_ice_core_clk_init,
 	},
 };
 
@@ -2753,6 +2759,16 @@ static struct clk_branch gcc_ufs_phy_ice_core_hw_ctl_clk = {
 	},
 };
 
+static struct clk_init_data gcc_ufs_phy_phy_aux_clk_init = {
+	.name = "gcc_ufs_phy_phy_aux_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_ufs_phy_phy_aux_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_ufs_phy_phy_aux_clk = {
 	.halt_reg = 0x770b0,
 	.halt_check = BRANCH_HALT_VOTED,
@@ -2761,15 +2777,7 @@ static struct clk_branch gcc_ufs_phy_phy_aux_clk = {
 	.clkr = {
 		.enable_reg = 0x770b0,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_ufs_phy_phy_aux_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_ufs_phy_phy_aux_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_ufs_phy_phy_aux_clk_init,
 	},
 };
 
@@ -2847,6 +2855,16 @@ static struct clk_branch gcc_ufs_phy_tx_symbol_0_clk = {
 	},
 };
 
+static struct clk_init_data gcc_ufs_phy_unipro_core_clk_init = {
+	.name = "gcc_ufs_phy_unipro_core_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_ufs_phy_unipro_core_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_ufs_phy_unipro_core_clk = {
 	.halt_reg = 0x77068,
 	.halt_check = BRANCH_HALT_VOTED,
@@ -2855,15 +2873,7 @@ static struct clk_branch gcc_ufs_phy_unipro_core_clk = {
 	.clkr = {
 		.enable_reg = 0x77068,
 		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_ufs_phy_unipro_core_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_ufs_phy_unipro_core_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_ufs_phy_unipro_core_clk_init,
 	},
 };
 
@@ -3495,6 +3505,65 @@ static void gcc_vermeer_uart_handoff(struct device_node *gcc)
 	of_node_put(uart);
 }
 
+static bool gcc_vermeer_ufs_clock(struct device_node *gcc, struct device_node *np,
+				  const char *name, unsigned int id)
+{
+	struct of_phandle_args clk;
+	int index = 0;
+	bool match;
+
+	if (name)
+		index = of_property_match_string(np, "clock-names", name);
+	if (index < 0 || of_parse_phandle_with_args(np, "clocks", "#clock-cells", index, &clk))
+		return false;
+
+	match = clk.np == gcc && clk.args_count == 1 && clk.args[0] == id;
+	of_node_put(clk.np);
+	return match;
+}
+
+static void gcc_vermeer_ufs_handoff(struct device_node *gcc)
+{
+	struct device_node *ufs, *phy, *ice;
+
+	if (!IS_BUILTIN(CONFIG_SCSI_UFS_QCOM) || !IS_BUILTIN(CONFIG_PHY_QCOM_QMP_UFS) ||
+	    !IS_BUILTIN(CONFIG_QCOM_INLINE_CRYPTO_ENGINE) ||
+	    !of_machine_is_compatible("xiaomi,vermeer"))
+		return;
+
+	ufs = of_find_node_by_path("/soc/ufshc@1d84000");
+	if (!ufs)
+		return;
+
+	phy = of_parse_phandle(ufs, "phys", 0);
+	ice = of_parse_phandle(ufs, "qcom,ice", 0);
+	if (!phy || !ice || !of_device_is_available(ufs) ||
+	    !of_device_is_available(phy) || !of_device_is_available(ice) ||
+	    !of_device_is_compatible(ufs, "qcom,sm8550-ufshc") ||
+	    !of_device_is_compatible(phy, "qcom,sm8550-qmp-ufs-phy") ||
+	    !of_device_is_compatible(ice, "qcom,sm8550-inline-crypto-engine") ||
+	    of_property_count_strings(ufs, "phy-names") != 1 ||
+	    of_property_match_string(ufs, "phy-names", "ufsphy") != 0 ||
+	    of_count_phandle_with_args(ice, "clocks", "#clock-cells") != 1 ||
+	    !gcc_vermeer_ufs_clock(gcc, ufs, "core_clk", GCC_UFS_PHY_AXI_CLK) ||
+	    !gcc_vermeer_ufs_clock(gcc, ufs, "bus_aggr_clk", GCC_AGGRE_UFS_PHY_AXI_CLK) ||
+	    !gcc_vermeer_ufs_clock(gcc, ufs, "core_clk_unipro", GCC_UFS_PHY_UNIPRO_CORE_CLK) ||
+	    !gcc_vermeer_ufs_clock(gcc, phy, "ref_aux", GCC_UFS_PHY_PHY_AUX_CLK) ||
+	    !gcc_vermeer_ufs_clock(gcc, ice, NULL, GCC_UFS_PHY_ICE_CORE_CLK))
+		goto out;
+
+	/* Keep the normal UFS, PHY and ICE driver votes, not the boot copies. */
+	gcc_ufs_phy_axi_clk_init.flags |= CLK_DONT_HOLD_STATE;
+	gcc_aggre_ufs_phy_axi_clk_init.flags |= CLK_DONT_HOLD_STATE;
+	gcc_ufs_phy_unipro_core_clk_init.flags |= CLK_DONT_HOLD_STATE;
+	gcc_ufs_phy_phy_aux_clk_init.flags |= CLK_DONT_HOLD_STATE;
+	gcc_ufs_phy_ice_core_clk_init.flags |= CLK_DONT_HOLD_STATE;
+out:
+	of_node_put(ice);
+	of_node_put(phy);
+	of_node_put(ufs);
+}
+
 static int gcc_sm8550_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -3535,6 +3604,7 @@ static int gcc_sm8550_probe(struct platform_device *pdev)
 	gcc_vermeer_usb_phy_handoff();
 	gcc_vermeer_dwc3_handoff(pdev->dev.of_node);
 	gcc_vermeer_uart_handoff(pdev->dev.of_node);
+	gcc_vermeer_ufs_handoff(pdev->dev.of_node);
 
 	return qcom_cc_really_probe(&pdev->dev, &gcc_sm8550_desc, regmap);
 }
