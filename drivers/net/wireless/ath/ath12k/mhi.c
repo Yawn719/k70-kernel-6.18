@@ -680,9 +680,9 @@ int ath12k_mhi_idle_pm(struct ath12k_pci *ab_pci, bool suspend)
 	return ret;
 }
 
-void ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
+int ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 {
-	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
+	return ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
 }
 
 void ath12k_mhi_resume(struct ath12k_pci *ab_pci)
