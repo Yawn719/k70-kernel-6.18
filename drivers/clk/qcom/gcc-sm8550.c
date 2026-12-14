@@ -2340,21 +2340,23 @@ static struct clk_branch gcc_qupv3_wrap1_s6_clk = {
 	},
 };
 
+static struct clk_init_data gcc_qupv3_wrap1_s7_clk_init = {
+	.name = "gcc_qupv3_wrap1_s7_clk",
+	.parent_hws = (const struct clk_hw*[]) {
+		&gcc_qupv3_wrap1_s7_clk_src.clkr.hw,
+	},
+	.num_parents = 1,
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_branch2_ops,
+};
+
 static struct clk_branch gcc_qupv3_wrap1_s7_clk = {
 	.halt_reg = 0x1888c,
 	.halt_check = BRANCH_HALT_VOTED,
 	.clkr = {
 		.enable_reg = 0x52010,
 		.enable_mask = BIT(16),
-		.hw.init = &(struct clk_init_data){
-			.name = "gcc_qupv3_wrap1_s7_clk",
-			.parent_hws = (const struct clk_hw*[]) {
-				&gcc_qupv3_wrap1_s7_clk_src.clkr.hw,
-			},
-			.num_parents = 1,
-			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
+		.hw.init = &gcc_qupv3_wrap1_s7_clk_init,
 	},
 };
 
@@ -3383,6 +3385,34 @@ static void gcc_vermeer_usb_phy_handoff(void)
 	gcc_usb3_prim_phy_com_aux_clk_init.flags = flags;
 }
 
+static void gcc_vermeer_uart_handoff(struct device_node *gcc)
+{
+	struct of_phandle_args clk;
+	struct device_node *uart;
+
+	if (!IS_ENABLED(CONFIG_SERIAL_QCOM_GENI_CONSOLE) ||
+	    !of_machine_is_compatible("xiaomi,vermeer"))
+		return;
+
+	uart = of_find_node_by_path("serial0");
+	if (!uart)
+		return;
+
+	if (of_device_is_available(uart) &&
+	    of_device_is_compatible(uart, "qcom,geni-debug-uart") &&
+	    of_property_match_string(uart, "clock-names", "se") == 0 &&
+	    !of_parse_phandle_with_args(uart, "clocks", "#clock-cells", 0, &clk)) {
+		/* Let serial PM gate the console clock without a second boot vote. */
+		if (clk.np == gcc && clk.args_count == 1 &&
+		    clk.args[0] == GCC_QUPV3_WRAP1_S7_CLK) {
+			gcc_qupv3_wrap1_s7_clk_init.flags |= CLK_DONT_HOLD_STATE;
+			gcc_qupv3_wrap1_s7_clk_src_init.flags |= CLK_DONT_HOLD_STATE;
+		}
+		of_node_put(clk.np);
+	}
+	of_node_put(uart);
+}
+
 static int gcc_sm8550_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -3415,6 +3445,7 @@ static int gcc_sm8550_probe(struct platform_device *pdev)
 	regmap_write(regmap, 0x52024, 0x0);
 
 	gcc_vermeer_usb_phy_handoff();
+	gcc_vermeer_uart_handoff(pdev->dev.of_node);
 
 	return qcom_cc_really_probe(&pdev->dev, &gcc_sm8550_desc, regmap);
 }
