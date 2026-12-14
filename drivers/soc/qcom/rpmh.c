@@ -18,6 +18,7 @@
 #include <linux/types.h>
 #include <linux/wait.h>
 
+#include <soc/qcom/cmd-db.h>
 #include <soc/qcom/rpmh.h>
 
 #include "rpmh-internal.h"
@@ -69,6 +70,14 @@ struct batch_cache_req {
 	struct rpmh_request rpm_msgs[];
 };
 
+static int is_req_valid(struct cache_req *req)
+{
+	return (req->sleep_val != UINT_MAX &&
+		req->wake_val != UINT_MAX &&
+		req->sleep_val != req->wake_val);
+}
+
+static u32 k70_xo_addr;
 static struct rpmh_ctrlr *k70_apps_ctrlr;
 static atomic_t k70_rpmh_flush_ok = ATOMIC_INIT(0);
 static atomic_t k70_rpmh_flush_err = ATOMIC_INIT(0);
@@ -79,8 +88,10 @@ static char k70_susp_rpmh_buf[448];
 void k70_rpmh_register_ctrlr(struct rpmh_ctrlr *ctrlr);
 void k70_rpmh_register_ctrlr(struct rpmh_ctrlr *ctrlr)
 {
-	if (!k70_apps_ctrlr)
+	if (!k70_apps_ctrlr) {
+		k70_xo_addr = cmd_db_read_addr("xo.lvl");
 		k70_apps_ctrlr = ctrlr;
+	}
 }
 
 static void k70_format_rpmh_locked(struct rpmh_ctrlr *ctrlr, char *buf, size_t sz)
@@ -97,6 +108,12 @@ static void k70_format_rpmh_locked(struct rpmh_ctrlr *ctrlr, char *buf, size_t s
 			 ctrlr->dirty);
 	list_for_each_entry(p, &ctrlr->cache, list) {
 		char name[9];
+		/* A cached equal pair does not program a sleep/wake transition. */
+		if (k70_xo_addr && p->addr == k70_xo_addr) {
+			pos += scnprintf(buf + pos, sz - pos, "c:xo.lvl=%#x/%#x pair_valid=%d ",
+					 p->sleep_val, p->wake_val, is_req_valid(p));
+			continue;
+		}
 		if (p->sleep_val == UINT_MAX || p->sleep_val == 0)
 			continue;
 		k70_cmd_db_addr_to_name(p->addr, name);
@@ -471,13 +488,6 @@ exit:
 }
 EXPORT_SYMBOL_GPL(rpmh_write_batch);
 
-static int is_req_valid(struct cache_req *req)
-{
-	return (req->sleep_val != UINT_MAX &&
-		req->wake_val != UINT_MAX &&
-		req->sleep_val != req->wake_val);
-}
-
 static int send_single(struct rpmh_ctrlr *ctrlr, enum rpmh_state state,
 		       u32 addr, u32 data)
 {
@@ -554,7 +564,7 @@ exit:
 		atomic_inc(&k70_rpmh_flush_err);
 	else
 		atomic_inc(&k70_rpmh_flush_ok);
-	if (system_state == SYSTEM_SUSPEND) {
+	if (ctrlr == k70_apps_ctrlr && system_state == SYSTEM_SUSPEND) {
 		atomic_inc(&k70_susp_flush_cnt);
 		k70_format_rpmh_locked(ctrlr, k70_susp_rpmh_buf, sizeof(k70_susp_rpmh_buf));
 	}
