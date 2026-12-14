@@ -10,6 +10,7 @@
 #include <linux/unaligned.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/regmap.h>
 #include <linux/spi/spi.h>
 #include <linux/input.h>
@@ -125,6 +126,48 @@ static const struct input_id goodix_berlin_spi_input_id = {
 	.bustype = BUS_SPI,
 };
 
+static int goodix_berlin_async_child(struct device *child, void *data)
+{
+	if (str_has_prefix(dev_name(child), "event"))
+		device_enable_async_suspend(child);
+
+	return 0;
+}
+
+static void goodix_berlin_restore_pm(void *data)
+{
+	device_disable_async_suspend(data);
+}
+
+static int goodix_berlin_async_input(struct device *input, void *data)
+{
+	if (!str_has_prefix(dev_name(input), "input"))
+		return 0;
+
+	device_enable_async_suspend(input);
+	return device_for_each_child(input, NULL, goodix_berlin_async_child);
+}
+
+static void goodix_berlin_vermeer_async_pm(struct device *dev)
+{
+	if (!of_machine_is_compatible("xiaomi,vermeer") ||
+	    !of_device_is_compatible(dev->of_node, "goodix,gt9916"))
+		return;
+
+	/*
+	 * A synchronous input or evdev child would stall the PM thread
+	 * waiting for the controller's reset delay. Keep parent ordering
+	 * while allowing unrelated devices to resume in parallel.
+	 */
+	if (!device_async_suspend_enabled(dev)) {
+		if (devm_add_action(dev, goodix_berlin_restore_pm, dev))
+			return;
+		device_enable_async_suspend(dev);
+	}
+
+	device_for_each_child(dev, NULL, goodix_berlin_async_input);
+}
+
 static int goodix_berlin_spi_probe(struct spi_device *spi)
 {
 	const struct goodix_berlin_ic_data *ic_data = spi_get_device_match_data(spi);
@@ -155,6 +198,7 @@ static int goodix_berlin_spi_probe(struct spi_device *spi)
 	if (error)
 		return error;
 
+	goodix_berlin_vermeer_async_pm(&spi->dev);
 	return 0;
 }
 
