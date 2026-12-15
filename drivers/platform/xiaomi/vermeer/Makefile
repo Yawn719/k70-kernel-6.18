@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-obj-y += boot.o mount.o
+obj-y += boot.o mount.o display.o
 $(obj)/mount.o: $(objtree)/vermeer-assets/vendor-overlay.erofs
 $(obj)/boot.o: $(objtree)/vermeer-assets/vermeer.dtb
 

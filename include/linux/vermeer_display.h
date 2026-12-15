@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _LINUX_VERMEER_DISPLAY_H
+#define _LINUX_VERMEER_DISPLAY_H
+
+#include <linux/types.h>
+
+struct device;
+struct dpu_encoder_phys;
+
+typedef void (*vermeer_tearcheck_fn)(struct dpu_encoder_phys *enc, u32 fps);
+
+#ifdef CONFIG_XIAOMI_VERMEER
+bool vermeer_tearcheck_enable(struct dpu_encoder_phys *enc, struct device *dev,
+			      vermeer_tearcheck_fn configure);
+void vermeer_tearcheck_disable(struct dpu_encoder_phys *enc);
+void vermeer_panel_set_rate(u32 fps);
+#else
+static inline bool vermeer_tearcheck_enable(struct dpu_encoder_phys *enc,
+					   struct device *dev,
+					   vermeer_tearcheck_fn configure)
+{
+	return false;
+}
+static inline void vermeer_tearcheck_disable(struct dpu_encoder_phys *enc) { }
+static inline void vermeer_panel_set_rate(u32 fps) { }
+#endif
+#endif

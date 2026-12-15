@@ -23,6 +23,7 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <linux/vermeer_diag.h>
+#include <linux/vermeer_display.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
@@ -646,52 +647,39 @@ struct vermeer_n11_ts_cmd {
 	u8 data[6];
 };
 
-static int vermeer_n11_send_timing_switch(struct vermeer_n11 *ctx, u32 hz)
+static int vermeer_n11_apply_refresh_rate(struct vermeer_n11 *ctx)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
-	u8 rate = 0, df = 0x20, b8 = 0x00, b26 = 0x00;
-	static const struct vermeer_n11_ts_cmd seq[] = {
-		{ 0x15, 2, { 0x2f, 0x00 } },
-		{ 0x15, 2, { 0x26, 0x00 } },
-		{ 0x15, 2, { 0x8b, 0x00 } },
+	unsigned long saved_flags = dsi->mode_flags;
+	u32 hz = ctx->refresh_rate;
+	const struct vermeer_n11_ts_cmd seq[] = {
+		{ 0x15, 2, { 0x2f, hz == 120 ? 0x00 : hz == 90 ? 0x01 : 0x02 } },
+		{ 0x15, 2, { 0x26, hz == 120 ? 0x00 : 0x02 } },
+		{ 0x15, 2, { 0x8b, hz == 90 ? 0x10 : 0x00 } },
 		{ 0x39, 6, { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00 } },
 		{ 0x15, 2, { 0x6f, 0x03 } },
 		{ 0x15, 2, { 0xc0, 0x10 } },
 		{ 0x15, 2, { 0x6f, 0x31 } },
-		{ 0x15, 2, { 0xdf, 0x20 } },
+		{ 0x15, 2, { 0xdf, hz == 60 ? 0x21 : 0x20 } },
 		{ 0x39, 6, { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x02 } },
 		{ 0x15, 2, { 0xcc, 0x30 } },
 		{ 0x15, 2, { 0xce, 0x01 } },
 	};
-	struct vermeer_n11_ts_cmd cmds[ARRAY_SIZE(seq)];
 	size_t i;
-	int ret = 0;
+	int ret;
 
-	if (hz == 120) {
-		rate = 0x00; df = 0x20; b8 = 0x00; b26 = 0x00;
-	} else if (hz == 90) {
-		rate = 0x01; df = 0x20; b8 = 0x10; b26 = 0x02;
-	} else if (hz == 60) {
-		rate = 0x02; df = 0x21; b8 = 0x00; b26 = 0x02;
-	} else {
-		return -EINVAL;
-	}
-
-	memcpy(cmds, seq, sizeof(seq));
-	cmds[0].data[1] = rate;
-	cmds[1].data[1] = b26;
-	cmds[2].data[1] = b8;
-	cmds[7].data[1] = df;
-
-	for (i = 0; i < ARRAY_SIZE(cmds); i++) {
-		ret = vermeer_n11_dsi_write_hs(dsi, cmds[i].dtype,
-					       cmds[i].data, cmds[i].len);
+	lockdep_assert_held(&ctx->dsi_lock);
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	for (i = 0; i < ARRAY_SIZE(seq); i++) {
+		ret = vermeer_n11_dsi_write_hs(dsi, seq[i].dtype,
+					       seq[i].data, seq[i].len);
 		if (ret)
 			break;
 	}
 	usleep_range(1500, 2500);
+	dsi->mode_flags = saved_flags;
 	if (!ret)
-		vermeer_display_set_panel_fps(hz);
+		vermeer_panel_set_rate(hz);
 	return ret;
 }
 
@@ -759,22 +747,17 @@ unlock:
 static int vermeer_n11_enable(struct drm_panel *panel)
 {
 	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
-	struct mipi_dsi_device *dsi = ctx->dsi;
-	unsigned long saved_flags;
-	u32 hz = ctx->refresh_rate ? ctx->refresh_rate : 120;
-	int ret = 0;
+	int ret;
 
 	mutex_lock(&ctx->dsi_lock);
 	ctx->dsi_active = ctx->prepared;
 	if (ctx->dsi_active) {
-		saved_flags = dsi->mode_flags;
-		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-		ret = vermeer_n11_send_timing_switch(ctx, hz);
-		dsi->mode_flags = saved_flags;
+		ret = vermeer_n11_apply_refresh_rate(ctx);
+		if (ret)
+			dev_warn(&ctx->dsi->dev, "Cannot restore %u Hz: %d\n",
+				 ctx->refresh_rate, ret);
 	}
 	mutex_unlock(&ctx->dsi_lock);
-	if (ret)
-		pr_warn("K70DISP: enable timing switch hz=%u rc=%d\n", hz, ret);
 	schedule_delayed_work(&ctx->bl_work, msecs_to_jiffies(300));
 	vermeer_ice_note("n11_en(rc=0); ");
 	return 0;
@@ -1029,8 +1012,7 @@ static ssize_t disp_param_store(struct device *dev,
 {
 	struct vermeer_n11 *ctx = dev_get_drvdata(dev);
 	unsigned int hz = 0;
-	unsigned long saved_flags;
-	int ret = 0;
+	int ret;
 
 	if (sscanf(buf, "refresh=%u", &hz) != 1 && sscanf(buf, "%u", &hz) != 1)
 		return count;
@@ -1038,18 +1020,13 @@ static ssize_t disp_param_store(struct device *dev,
 		return count;
 
 	mutex_lock(&ctx->dsi_lock);
-	ctx->refresh_rate = hz;
-	if (!ctx->dsi_active)
-		vermeer_display_set_panel_fps(hz);
+	WRITE_ONCE(ctx->refresh_rate, hz);
 	if (ctx->dsi_active) {
-		saved_flags = ctx->dsi->mode_flags;
-		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-		ret = vermeer_n11_send_timing_switch(ctx, hz);
-		ctx->dsi->mode_flags = saved_flags;
+		ret = vermeer_n11_apply_refresh_rate(ctx);
+		if (ret)
+			dev_warn(dev, "Cannot switch to %u Hz: %d\n", hz, ret);
 	}
 	mutex_unlock(&ctx->dsi_lock);
-	pr_info("K70DISP: refresh_rate=%u active=%d rc=%d\n",
-		hz, ctx->dsi_active, ret);
 	return count;
 }
 static DEVICE_ATTR_RW(disp_param);
@@ -1201,7 +1178,7 @@ static long mi_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 	}
 	case 6: { /* GET_FPS */
 		struct mi_disp_common_req req = { .flag = 0, .disp_id = 0,
-			.value = ctx->refresh_rate ? ctx->refresh_rate : 120 };
+			.value = READ_ONCE(ctx->refresh_rate) };
 
 		if (copy_to_user((void __user *)arg, &req, min_t(size_t, _IOC_SIZE(cmd), sizeof(req))))
 			return -EFAULT;

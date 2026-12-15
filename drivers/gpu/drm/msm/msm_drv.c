@@ -216,22 +216,6 @@ static void load_gpu(struct drm_device *dev)
 	mutex_unlock(&init_lock);
 }
 
-void dpu_encoder_set_panel_fps(struct drm_encoder *encoder, u32 fps);
-
-void vermeer_display_set_panel_fps(u32 fps)
-{
-	struct drm_device *ddev = READ_ONCE(vermeer_msm_gpu_drm);
-	struct drm_encoder *encoder;
-
-	if (!ddev)
-		return;
-	drm_for_each_encoder(encoder, ddev) {
-		if (encoder->crtc)
-			dpu_encoder_set_panel_fps(encoder, fps);
-	}
-}
-EXPORT_SYMBOL_GPL(vermeer_display_set_panel_fps);
-
 void vermeer_probe_adreno_hw(void)
 {
 	struct drm_device *ddev = READ_ONCE(vermeer_msm_gpu_drm);

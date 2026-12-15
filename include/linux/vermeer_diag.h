@@ -85,6 +85,4 @@ void vermeer_probe_adreno_hw(void);
 extern bool vermeer_fw_ready;
 extern void driver_deferred_probe_trigger(void);
 
-void vermeer_display_set_panel_fps(u32 fps);
-
 #endif /* _LINUX_VERMEER_DIAG_H */

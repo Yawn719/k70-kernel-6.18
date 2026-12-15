@@ -24,7 +24,8 @@ overlay: $(overlay)
 $(overlay): $(release_files) $(board)/reference/release-modules.tsv \
 		$(board)/scripts/overlay.py $(board)/build/modules.mk $(board)/build/images.mk \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
-		$(assets)/patch_composer3_scale.py $(wildcard $(assets)/patch_composer3_rates.py) \
+		$(board)/scripts/display/patch_composer3_scale.py \
+		$(board)/scripts/display/patch_composer3_rates.py \
 		$(assets) | erofs-tools
 	python3 "$(board)/scripts/overlay.py" "$(out)" $(release_modules)
 

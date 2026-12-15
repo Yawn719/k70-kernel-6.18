@@ -37,9 +37,7 @@ def patch_vendor(root):
     subprocess.run(["cp", "-a", root / "audio_effects.xml", policy], check=True)
     shutil.copyfile(ASSETS / policy.name, policy)
     for name in ("patch_composer3_scale.py", "patch_composer3_rates.py"):
-        patch = ASSETS / name
-        if name == "patch_composer3_rates.py" and not patch.exists():
-            continue
+        patch = BOARD / "scripts" / "display" / name
         subprocess.run([sys.executable, patch, root / "composer3-service"], check=True)
 
 
