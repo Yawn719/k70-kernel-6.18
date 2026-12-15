@@ -132,4 +132,3 @@ obj-$(CONFIG_BPF_LSM)		+= bpf_fs_kfuncs.o
 obj-$(CONFIG_RESCTRL_FS)	+= resctrl/
 
 obj-$(CONFIG_XIAOMI_VERMEER) += vermeer_mount.o
-$(obj)/vermeer_mount.o: $(objtree)/vermeer-assets/vendor-overlay.erofs

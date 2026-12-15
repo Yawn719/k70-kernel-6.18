@@ -18,6 +18,10 @@ config GOODIX_FOD
 	  Goodix optical in-display fingerprint character device and netlink
 	  interface for Xiaomi Redmi K70 (vermeer).
 
+config XIAOMI_VERMEER_PCIE
+	def_bool y
+	depends on PCIE_QCOM=y && PCI_PWRCTRL_PWRSEQ=y
+
 config PCIE_QCOM_VERMEER_DRV
 	bool "Vermeer PCIe0 LPASS handoff"
 	depends on PCIE_QCOM && PM_SLEEP && RPMSG_QCOM_GLINK_SMEM=y

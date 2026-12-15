@@ -2,22 +2,22 @@
 #ifndef _SOC_QCOM_VERMEER_H
 #define _SOC_QCOM_VERMEER_H
 
-#include <linux/init.h>
+#include <linux/compiler.h>
 #include <linux/types.h>
 
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_COMMON_CLK) && !defined(MODULE)
+void vermeer_xo_summary(char *buf, size_t size);
+#else
+static inline void vermeer_xo_summary(char *buf, size_t size) { }
+#endif
+
 #ifdef CONFIG_XIAOMI_VERMEER
-bool __init vermeer_setup_fdt(void **virt, phys_addr_t *phys);
 extern bool vermeer_firmware_mnt_ready;
 static inline bool vermeer_wait_for_firmware(void)
 {
 	return !READ_ONCE(vermeer_firmware_mnt_ready);
 }
 #else
-static inline bool vermeer_setup_fdt(void **virt, phys_addr_t *phys)
-{
-	return false;
-}
-
 static inline bool vermeer_wait_for_firmware(void)
 {
 	return false;

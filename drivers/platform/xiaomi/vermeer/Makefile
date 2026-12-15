@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
-obj-y += boot.o
+obj-y += boot.o mount.o
+$(obj)/mount.o: $(objtree)/vermeer-assets/vendor-overlay.erofs
 $(obj)/boot.o: $(objtree)/vermeer-assets/vermeer.dtb
 
 obj-$(CONFIG_QCOM_SMCINVOKE) += smcinvoke/
 obj-$(CONFIG_GOODIX_FOD) += goodix_fod.o
+obj-$(CONFIG_XIAOMI_VERMEER_PCIE) += pwrctrl.o
 obj-$(CONFIG_PCIE_QCOM_VERMEER_DRV) += pcie-qcom-vermeer.o
+obj-$(CONFIG_COMMON_CLK) += clock.o
 obj-$(CONFIG_SUSPEND) += suspend.o
 ifeq ($(CONFIG_QCOM_STATS),y)
 obj-$(CONFIG_SUSPEND) += lpass.o

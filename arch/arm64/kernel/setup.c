@@ -27,7 +27,6 @@
 #include <linux/proc_fs.h>
 #include <linux/memblock.h>
 #include <linux/of_fdt.h>
-#include <linux/soc/qcom/vermeer.h>
 #include <linux/efi.h>
 #include <linux/psci.h>
 #include <linux/sched/task.h>
@@ -168,6 +167,12 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+/* A built-in platform may supply a writable FDT outside the fixmap. */
+bool __init __weak arm64_override_fdt(void **virt, phys_addr_t *phys)
+{
+	return false;
+}
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
@@ -182,7 +187,7 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	 * dt_virt is a fixmap address, hence __pa(dt_virt) can't be used.
 	 * Pass dt_phys directly.
 	 */
-	embedded = vermeer_setup_fdt(&dt_virt, &dt_phys);
+	embedded = arm64_override_fdt(&dt_virt, &dt_phys);
 	if (!early_init_dt_scan(dt_virt, dt_phys)) {
 		pr_crit("\n"
 			"Error: invalid device tree blob: PA=%pa, VA=%px, size=%d bytes\n"

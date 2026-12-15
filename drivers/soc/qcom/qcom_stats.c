@@ -20,6 +20,7 @@
 
 #include <linux/soc/qcom/qcom_aoss.h>
 #include <linux/soc/qcom/smem.h>
+#include <linux/soc/qcom/vermeer.h>
 #include <clocksource/arm_arch_timer.h>
 
 #define RPM_DYNAMIC_ADDR	0x14
@@ -55,10 +56,9 @@ static int k70_syscore_ran;
 static int k70_pm_syscore_suspend(void)
 {
 	extern void k70_rpmhpd_snap_active(char *buf, size_t sz);
-	extern void k70_clk_snap_bi_tcxo(char *buf, size_t sz);
 
 	k70_rpmhpd_snap_active(k70_pd_susp_buf, sizeof(k70_pd_susp_buf));
-	k70_clk_snap_bi_tcxo(k70_clk_susp_buf, sizeof(k70_clk_susp_buf));
+	vermeer_xo_summary(k70_clk_susp_buf, sizeof(k70_clk_susp_buf));
 	k70_syscore_ran = 1;
 	return 0;
 }

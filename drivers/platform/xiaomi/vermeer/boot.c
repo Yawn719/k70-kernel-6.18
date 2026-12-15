@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <linux/cache.h>
 #include <linux/ctype.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/moduleparam.h>
-#include <linux/soc/qcom/vermeer.h>
-#include <asm/memory.h>
 #include <linux/libfdt.h>
+#include <asm/memory.h>
+#include <asm/setup.h>
 
 asm(".pushsection .data..ro_after_init,\"aw\"\n"
     ".balign 8\n"
@@ -161,7 +162,7 @@ static bool __init vermeer_select_ufs_fdt(const void *abl)
 	return !ret;
 }
 
-bool __init vermeer_setup_fdt(void **virt, phys_addr_t *phys)
+bool __init arm64_override_fdt(void **virt, phys_addr_t *phys)
 {
 	if (!vermeer_select_ufs_fdt(*virt)) {
 		pr_warn("Vermeer: embedded DTB rejected, using ABL DTB\n");

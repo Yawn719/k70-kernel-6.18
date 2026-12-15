@@ -35,6 +35,7 @@
 #include <linux/types.h>
 #include <linux/units.h>
 #include <linux/vermeer_diag.h>
+#include <linux/soc/qcom/vermeer_pcie.h>
 
 #include "../../pci.h"
 #include "../pci-host-common.h"
@@ -294,6 +295,9 @@ struct qcom_pcie {
 	struct list_head ports;
 	bool suspended;
 	bool use_pm_opp;
+#ifdef CONFIG_XIAOMI_VERMEER_PCIE
+	bool host_ready;
+#endif
 };
 
 #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
@@ -1435,6 +1439,16 @@ static void qcom_pcie_host_deinit(struct dw_pcie_rp *pp)
 	pcie->cfg->ops->deinit(pcie);
 }
 
+#ifdef CONFIG_XIAOMI_VERMEER_PCIE
+bool qcom_pcie_host_ready(struct device *controller, struct pci_host_bridge *bridge)
+{
+	struct qcom_pcie *pcie = dev_get_drvdata(controller);
+
+	return pcie && smp_load_acquire(&pcie->host_ready) &&
+	       pcie->pci->pp.bridge == bridge;
+}
+#endif
+
 static void qcom_pcie_host_post_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
@@ -1442,6 +1456,10 @@ static void qcom_pcie_host_post_init(struct dw_pcie_rp *pp)
 
 	if (pcie->cfg->ops->host_post_init)
 		pcie->cfg->ops->host_post_init(pcie);
+#ifdef CONFIG_XIAOMI_VERMEER_PCIE
+	/* The controller's successful probe will retry deferred consumers. */
+	smp_store_release(&pcie->host_ready, true);
+#endif
 }
 
 static const struct dw_pcie_host_ops qcom_pcie_dw_ops = {
