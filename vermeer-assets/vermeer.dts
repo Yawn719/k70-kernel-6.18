@@ -769,9 +769,8 @@
 		};
 
 		adsp-rpc-remote-heap {
-			compatible = "shared-dma-pool";
 			alloc-ranges = <0x00 0x00 0x00 0xffffffff>;
-			reusable;
+			no-map;
 			alignment = <0x00 0x400000>;
 			size = <0x00 0xc00000>;
 			phandle = <0x10c>;
