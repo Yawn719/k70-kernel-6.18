@@ -52,7 +52,14 @@
 #define DPU_DEBUGFS_DIR "msm_dpu"
 #define DPU_DEBUGFS_HWMASKNAME "hw_log_mask"
 
-bool dpu_use_virtual_planes;
+/*
+ * Vermeer: if the Route-B composer ever receives a 1080x2400 client target
+ * it must be upscaled to the native 1440x3200 panel. That split exceeds the
+ * single SSPP clock budget, and multirect parallel pipes cannot scale, so the
+ * plane has to be spread over two VIG SSPPs with independent qseed3 scalers.
+ * Virtual planes provide that dynamic two-SSPP assignment.
+ */
+bool dpu_use_virtual_planes = true;
 module_param(dpu_use_virtual_planes, bool, 0);
 
 static int dpu_kms_hw_init(struct msm_kms *kms);
