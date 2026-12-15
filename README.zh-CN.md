@@ -44,9 +44,11 @@ make -f build.mk -j"$(nproc)"
 
 ### WQHD+ 重启后界面元素偏大
 
+镜像在 Android 报告启动完成后自动检查一次。只有 Vermeer 已选择 WQHD+、物理尺寸为 1440×3200，且保存和生效的强制尺寸均为 1080×2400 时，才以 shell 身份运行 `wm size reset`。不依赖 ADB 或 root，不改密度。处理成功后可在 logcat 中查看 `VermeerDisplay`。
+
 如果切回 WQHD+ 后重启，画面完整但元素放大约三分之一，可用 `adb shell wm size` 检查是否同时出现物理尺寸 1440×3200 和覆盖尺寸 1080×2400。系统可能保留了 FHD+ 的 `display_size_forced`，同时采用 WQHD+ 的 560 dpi。手动切换分辨率可以暂时恢复显示，但旧尺寸可能在下一次启动时再次生效。
 
-手机启动完成并授权 ADB 后，可单独执行以下命令。WSL 使用 Windows 平台工具时加上 `ADB=adb.exe`。
+旧镜像或自动检查未生效时，手机启动完成并授权 ADB 后，可单独执行以下命令。WSL 使用 Windows 平台工具时加上 `ADB=adb.exe`。
 
 ```sh
 make -f build.mk repair-wqhd

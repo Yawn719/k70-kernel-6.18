@@ -26,6 +26,8 @@ def patch_vendor(root):
     if "enable_fb_scaling 0" not in rc.read_text():
         replace_line(rc, mixer, mixer + "\n    setprop vendor.display.enable_fb_scaling 0", count=1)
     replace_line(rc, "    setprop persist.bluetooth.a2dp_offload.disabled false", "")
+    with rc.open("a") as stream:
+        stream.write("\n" + (BOARD / "init/restore-wqhd.rc").read_text())
 
     persist = "/dev/block/bootdevice/by-name/persist\t/mnt/vendor/persist\text4\t"
     flags = "noatime,nosuid,nodev,barrier=1"

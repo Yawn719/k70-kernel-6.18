@@ -23,6 +23,7 @@ overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
 $(overlay): $(release_files) $(board)/reference/release-modules.tsv \
 		$(board)/scripts/overlay.py $(board)/build/modules.mk $(board)/build/images.mk \
+		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(board)/scripts/display/patch_composer3_scale.py \
 		$(board)/scripts/display/patch_composer3_rates.py \
