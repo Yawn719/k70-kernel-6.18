@@ -2322,6 +2322,35 @@ static int fastrpc_init_reserved_mem(struct fastrpc_channel_ctx *cctx,
 		return 0;
 	}
 
+	if (cctx->vmcount) {
+		bool keeps_hlos = false;
+		int i;
+
+		for (i = 0; i < cctx->vmcount; i++) {
+			if (cctx->vmperms[i].vmid == QCOM_SCM_VMID_HLOS) {
+				keeps_hlos = true;
+				break;
+			}
+		}
+
+		if (!keeps_hlos) {
+			struct device_node *rmem_np;
+			bool invalid;
+
+			rmem_np = of_parse_phandle(rdev->of_node, "memory-region", 0);
+			invalid = !rmem_np ||
+				  of_property_read_bool(rmem_np, "reusable") ||
+				  !of_property_read_bool(rmem_np, "no-map");
+			of_node_put(rmem_np);
+			if (invalid) {
+				dev_err(rdev,
+					"refusing to assign non-nomap/reusable region %pR away from HLOS\n",
+					&res);
+				return -EINVAL;
+			}
+		}
+	}
+
 	/*
 	 * Audio PD (ADSP) is a static PD: cache the region so its lifetime
 	 * is tied to the rpmsg channel instead of being controlled by
