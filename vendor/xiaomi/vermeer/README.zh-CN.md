@@ -15,6 +15,10 @@
 
 两份 IPA 快照都能生成整套 IPA 模块。打包时按表选取所需文件，以保留实测组合。November 快照中的五个模块与发布版字节一致。December 快照的 ipam 去除调试段后字节一致，gsim 和 rmnet_core 去除调试段及 ELF build ID 后字节一致。其上游输入是 LineageOS/android_kernel_xiaomi_sm8550-modules 的 92a9fde479d3262da080cfd28bab0775b0da500a，以及 MiCode/Xiaomi_Kernel_OpenSource 的 53ef33eacdc4f7ac737451e4cfc91963d59e3956。相机组取自 #267 的实际构建源码，各模块执行 llvm-strip-22 --strip-debug 后均与发布版字节一致。
 
+## 显示补丁
+
+[build/images.mk](build/images.mk) 将 [scripts/display](scripts/display/) 下的两个脚本列为 EROFS 的必需依赖。[overlay.py](scripts/overlay.py) 在临时目录内先应用缩放补丁，再应用刷新率补丁。缩放脚本校验原始 `composer3-service` 的 SHA-256，因此顺序不能调换。配置 ID 0、1、2 分别对应 120、90、60 Hz。
+
 ## 构建顺序和 ABI
 
 从内核仓库根目录运行以下命令。默认 DDK 构建使用当次内核的符号表，单独运行 `modules_prepare` 无法生成所需 CRC。
