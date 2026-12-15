@@ -1885,6 +1885,7 @@ static int qcom_geni_serial_suspend(struct device *dev)
 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
 	struct uart_port *uport = &port->uport;
 	struct qcom_geni_private_data *private_data = uport->private_data;
+	int ret;
 
 	/*
 	 * This is done so we can hit the lowest possible state in suspend
@@ -1893,8 +1894,21 @@ static int qcom_geni_serial_suspend(struct device *dev)
 	if (uart_console(uport)) {
 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ACTIVE_ONLY);
 		geni_icc_set_bw(&port->se);
+		return uart_suspend_port(private_data->drv, uport);
 	}
-	return uart_suspend_port(private_data->drv, uport);
+
+	/*
+	 * serial core sets suspended before stopping DMA and calling shutdown.
+	 * During that window the ISR cannot acknowledge a level interrupt.
+	 * Mask it synchronously before entering serial core. Drop only this
+	 * extra disable depth afterwards: shutdown keeps its own reference
+	 * until startup, while a wake-enabled port remains operational.
+	 */
+	disable_irq(uport->irq);
+	ret = uart_suspend_port(private_data->drv, uport);
+	enable_irq(uport->irq);
+
+	return ret;
 }
 
 static int qcom_geni_serial_resume(struct device *dev)
