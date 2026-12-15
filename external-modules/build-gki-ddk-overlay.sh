@@ -24,6 +24,17 @@ stage=$(mktemp -d "$out/.vendor-overlay.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 fsck.erofs --extract="$stage/root" --xattrs "$base_overlay"
 
+# Keep the developer option for software A2DP effective across boots.
+rc="$stage/root/init.qcom.rc"
+grep -qx '    setprop persist.bluetooth.a2dp_offload.disabled false' "$rc"
+sed '/^    setprop persist\.bluetooth\.a2dp_offload\.disabled false$/d' "$rc" > "$stage/init.rc"
+cat "$stage/init.rc" > "$rc"
+
+# Preserve the overlay's vendor_configs_file label, ownership and mode.
+policy="$stage/root/audio_policy_configuration.xml"
+cp -a "$stage/root/audio_effects.xml" "$policy"
+cat "$root/vermeer-assets/audio_policy_configuration.xml" > "$policy"
+
 warn_flags='-Wno-error -Wno-error=strict-prototypes -Wno-error=missing-prototypes -Wno-error=format -Wno-missing-prototypes -Wno-format -Wno-format-extra-args -Wno-format-truncation -Wno-format-insufficient-args -Wno-implicit-fallthrough -Wno-strict-prototypes'
 
 build_module() {

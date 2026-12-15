@@ -34,6 +34,7 @@
 #include <linux/mnt_idmapping.h>
 #include <linux/pidfs.h>
 #include <linux/nstree.h>
+#include <crypto/sha2.h>
 
 #include "pnode.h"
 #include "internal.h"
@@ -4420,6 +4421,32 @@ static int vermeer_bind_verified(const char *src_path, const char *dst_path)
 	return ret;
 }
 
+/* A different ODM policy may describe different devices or HALs. */
+static void vermeer_bind_audio_policy(void)
+{
+	static const char path[] = "/odm/etc/audio/sku_kalama_qssi/audio_policy_configuration.xml";
+	static const u8 expected[SHA256_DIGEST_SIZE] = {
+		0x54, 0x15, 0xe1, 0x32, 0xa6, 0xe1, 0xe2, 0x3b,
+		0xf2, 0xa0, 0x31, 0xd8, 0x54, 0xed, 0x03, 0x0e,
+		0x5c, 0xe6, 0xe1, 0x1b, 0x6b, 0x5c, 0xf9, 0x20,
+		0xc1, 0x32, 0xa6, 0x3b, 0xf4, 0x69, 0x6a, 0x1a,
+	};
+	struct file *file __free(fput) = filp_open(path, O_RDONLY, 0);
+	u8 *buf __free(kvfree) = NULL;
+	u8 digest[SHA256_DIGEST_SIZE];
+	const size_t size = 44431;
+	loff_t pos = 0;
+
+	if (IS_ERR(file) || i_size_read(file_inode(file)) != size)
+		return;
+	buf = kvmalloc(size, GFP_KERNEL);
+	if (!buf || kernel_read(file, buf, size, &pos) != size)
+		return;
+	sha256(buf, size, digest);
+	if (!memcmp(digest, expected, sizeof(digest)))
+		vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/audio_policy_configuration.xml", path);
+}
+
 struct vermeer_bind_entry {
 	const char *src;
 	const char *dst;
@@ -4811,6 +4838,8 @@ SYSCALL_DEFINE5(mount, char __user *, dev_name, char __user *, dir_name,
 				};
 				size_t di;
 				int d_ok = 0, cam_ok = 0;
+
+				vermeer_bind_audio_policy();
 				for (di = 0; di < ARRAY_SIZE(odm_dis); di++) {
 					if (!vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
 								   odm_dis[di]))
