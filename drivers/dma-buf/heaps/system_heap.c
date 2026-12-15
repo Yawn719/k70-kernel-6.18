@@ -1214,12 +1214,19 @@ struct k70_secure_buffer {
 	u64 src_mask;
 };
 
+/*
+ * Match the stock qcom_dma_heap.c: "qcom,secure-pixel" is owned by
+ * VMID_CP_PIXEL and "qcom,secure-non-pixel" by VMID_CP_NON_PIXEL.  The
+ * Venus firmware (CP_NON_PIXEL) allocates its ARP storage from the
+ * secure-non-pixel heap; assigning it to CP_CAMERA instead makes the
+ * firmware's first access an XPU violation and resets the SoC.
+ */
 static const u32 k70_secure_pixel_vmids[] = {
-	K70_VMID_CP_CAMERA
+	K70_VMID_CP_PIXEL
 };
 
 static const u32 k70_secure_nonpixel_vmids[] = {
-	K70_VMID_CP_CAMERA, K70_VMID_CP_NON_PIXEL
+	K70_VMID_CP_NON_PIXEL
 };
 
 static int k70_secure_pick_vmids(u64 heap_flags, const u32 *def, int nr_def,
@@ -1398,13 +1405,14 @@ static int k70_secure_retry(struct k70_secure_buffer *buffer, u32 *primary,
 			    int nr_primary)
 {
 	static const u32 sets[][K70_SEC_MAX_VMIDS] = {
-		{ K70_VMID_CP_CAMERA, K70_VMID_CP_PIXEL },
-		{ K70_VMID_CP_CAMERA },
 		{ K70_VMID_CP_PIXEL },
 		{ K70_VMID_CP_NON_PIXEL },
+		{ K70_VMID_CP_CAMERA },
+		{ K70_VMID_CP_CAMERA, K70_VMID_CP_PIXEL },
+		{ K70_VMID_CP_CAMERA, K70_VMID_CP_NON_PIXEL },
 		{ K70_VMID_HLOS, K70_VMID_CP_CAMERA },
 	};
-	static const int set_nr[] = { 2, 1, 1, 1, 2 };
+	static const int set_nr[] = { 1, 1, 1, 2, 2, 2 };
 	struct qcom_scm_vmperm vm[K70_SEC_MAX_VMIDS];
 	int s, i, ret = -EINVAL;
 
