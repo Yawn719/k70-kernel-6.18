@@ -30,6 +30,16 @@ grep -qx '    setprop persist.bluetooth.a2dp_offload.disabled false' "$rc"
 sed '/^    setprop persist\.bluetooth\.a2dp_offload\.disabled false$/d' "$rc" > "$stage/init.rc"
 cat "$stage/init.rc" > "$rc"
 
+# Mount /mnt/vendor/persist read-write like stock vendor fstab so Find Device
+# (mtd@1.3 -> /mnt/vendor/persist/fdsd) and persist init actions can write it.
+fstab="$stage/root/fstab.qcom"
+persist_ro=$'/dev/block/bootdevice/by-name/persist\t/mnt/vendor/persist\text4\tro,noatime,nosuid,nodev,barrier=1,noload\twait'
+persist_rw=$'/dev/block/bootdevice/by-name/persist\t/mnt/vendor/persist\text4\tnoatime,nosuid,nodev,barrier=1\twait,check'
+grep -qxF "$persist_ro" "$fstab"
+awk -v old="$persist_ro" -v new="$persist_rw" '{ print ($0 == old ? new : $0) }' "$fstab" > "$stage/fstab.qcom"
+grep -qxF "$persist_rw" "$stage/fstab.qcom"
+cat "$stage/fstab.qcom" > "$fstab"
+
 # Preserve the overlay's vendor_configs_file label, ownership and mode.
 policy="$stage/root/audio_policy_configuration.xml"
 cp -a "$stage/root/audio_effects.xml" "$policy"
