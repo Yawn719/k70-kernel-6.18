@@ -751,11 +751,16 @@ static int vermeer_n11_enable(struct drm_panel *panel)
 
 	mutex_lock(&ctx->dsi_lock);
 	ctx->dsi_active = ctx->prepared;
-	if (ctx->dsi_active) {
+	/* Panel init already programs the native 120 Hz timing. Re-sending the
+	 * DCS timing-switch sequence while the panel is being enabled (notably
+	 * during the OFF -> DOZE transition) leaves the DDIC in a state where the
+	 * next wake-up stays blank. Only non-native rates need re-applying.
+	 */
+	if (ctx->dsi_active && READ_ONCE(ctx->refresh_rate) != 120) {
 		ret = vermeer_n11_apply_refresh_rate(ctx);
 		if (ret)
 			dev_warn(&ctx->dsi->dev, "Cannot restore %u Hz: %d\n",
-				 ctx->refresh_rate, ret);
+				 READ_ONCE(ctx->refresh_rate), ret);
 	}
 	mutex_unlock(&ctx->dsi_lock);
 	schedule_delayed_work(&ctx->bl_work, msecs_to_jiffies(300));
@@ -1025,6 +1030,11 @@ static ssize_t disp_param_store(struct device *dev,
 		ret = vermeer_n11_apply_refresh_rate(ctx);
 		if (ret)
 			dev_warn(dev, "Cannot switch to %u Hz: %d\n", hz, ret);
+	} else {
+		/* Keep DPU tearcheck in sync even when the panel is off; the
+		 * encoder is disabled so this only updates the saved rate.
+		 */
+		vermeer_panel_set_rate(hz);
 	}
 	mutex_unlock(&ctx->dsi_lock);
 	return count;
