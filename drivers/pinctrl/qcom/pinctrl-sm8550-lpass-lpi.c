@@ -6,6 +6,8 @@
 #include <linux/gpio/driver.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/of.h>
+#include <linux/suspend.h>
 
 #include "pinctrl-lpass-lpi.h"
 
@@ -210,10 +212,29 @@ static const struct of_device_id lpi_pinctrl_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, lpi_pinctrl_of_match);
 
+#if IS_BUILTIN(CONFIG_PINCTRL_SM8550_LPASS_LPI)
+static int sm8550_lpi_suspend_late(struct device *dev)
+{
+	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
+	    !of_machine_is_compatible("xiaomi,vermeer"))
+		return 0;
+
+	return lpi_suspend_late(dev);
+}
+
+static const struct dev_pm_ops sm8550_lpi_pm = {
+	.suspend_late = sm8550_lpi_suspend_late,
+	.resume_early = lpi_resume_early,
+};
+#endif
+
 static struct platform_driver lpi_pinctrl_driver = {
 	.driver = {
 		   .name = "qcom-sm8550-lpass-lpi-pinctrl",
 		   .of_match_table = lpi_pinctrl_of_match,
+#if IS_BUILTIN(CONFIG_PINCTRL_SM8550_LPASS_LPI)
+		   .pm = pm_ptr(&sm8550_lpi_pm),
+#endif
 	},
 	.probe = lpi_pinctrl_probe,
 	.remove = lpi_pinctrl_remove,

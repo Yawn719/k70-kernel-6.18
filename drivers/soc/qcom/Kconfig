@@ -209,6 +209,13 @@ config QCOM_SMP2P
 	  Say yes here to support the Qualcomm Shared Memory Point to Point
 	  protocol.
 
+config QCOM_SMP2P_SLEEPSTATE
+	tristate "Qualcomm SMP2P sleep state notifications"
+	depends on QCOM_SMP2P && PM_SLEEP
+	help
+	  Notify the sensor execution environment of AP suspend and resume
+	  over the dedicated SMP2P sleepstate entry and handle SEE events.
+
 config QCOM_SMSM
 	tristate "Qualcomm Shared Memory State Machine"
 	depends on MAILBOX

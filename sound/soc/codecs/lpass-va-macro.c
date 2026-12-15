@@ -2,6 +2,7 @@
 // Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
 
 #include <linux/clk.h>
+#include <linux/vermeer_lpass.h>
 #include <linux/clk-provider.h>
 #include <linux/init.h>
 #include <linux/io.h>
@@ -207,6 +208,7 @@ struct va_macro {
 	struct clk *mclk;
 	struct clk *npl;
 	struct clk *macro;
+	u8 votes_released;
 	struct clk *dcodec;
 	struct clk *fsgen;
 	struct clk_hw hw;
@@ -1674,8 +1676,10 @@ static void va_macro_remove(struct platform_device *pdev)
 		clk_disable_unprepare(va->npl);
 
 	clk_disable_unprepare(va->mclk);
-	clk_disable_unprepare(va->dcodec);
-	clk_disable_unprepare(va->macro);
+	if (va->votes_released < 1)
+		clk_disable_unprepare(va->dcodec);
+	if (va->votes_released < 2)
+		clk_disable_unprepare(va->macro);
 
 	lpass_macro_pds_exit(va->pds);
 }
@@ -1700,6 +1704,9 @@ static int va_macro_runtime_resume(struct device *dev)
 	struct va_macro *va = dev_get_drvdata(dev);
 	int ret;
 
+	if (va->votes_released)
+		return -EIO;
+
 	ret = clk_prepare_enable(va->mclk);
 	if (ret) {
 		dev_err(va->dev, "unable to prepare mclk\n");
@@ -1722,7 +1729,24 @@ static int va_macro_runtime_resume(struct device *dev)
 }
 
 
+static int va_macro_suspend_late(struct device *dev)
+{
+	struct va_macro *va = dev_get_drvdata(dev);
+
+	return vermeer_lpass_sleep(dev, va->macro, va->dcodec, &va->votes_released,
+				   pm_runtime_status_suspended(dev));
+}
+
+static int va_macro_resume_early(struct device *dev)
+{
+	struct va_macro *va = dev_get_drvdata(dev);
+
+	return vermeer_lpass_wake(dev, va->macro, va->dcodec, &va->votes_released);
+}
+
 static const struct dev_pm_ops va_macro_pm_ops = {
+	.suspend_late = va_macro_suspend_late,
+	.resume_early = va_macro_resume_early,
 	RUNTIME_PM_OPS(va_macro_runtime_suspend, va_macro_runtime_resume, NULL)
 };
 

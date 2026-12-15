@@ -1077,6 +1077,27 @@
 			#interrupt-cells = <0x02>;
 			phandle = <0x97>;
 		};
+
+		sleepstate_out: sleepstate-out {
+			qcom,entry-name = "sleepstate";
+			#qcom,smem-state-cells = <0x01>;
+			phandle = <0x70b7>;
+		};
+
+		sleepstate_in: sleepstate-in {
+			qcom,entry-name = "sleepstate_see";
+			interrupt-controller;
+			#interrupt-cells = <0x02>;
+			#address-cells = <0x00>;
+			phandle = <0x70b8>;
+		};
+	};
+
+	smp2p-sleepstate {
+		compatible = "qcom,smp2p-sleepstate";
+		qcom,smem-states = <&sleepstate_out 0x00>;
+		interrupts-extended = <&sleepstate_in 0x00 0x01>;
+		interrupt-names = "smp2p-sleepstate-in";
 	};
 
 	smp2p-cdsp {

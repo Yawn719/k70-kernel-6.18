@@ -11,6 +11,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/seq_file.h>
+#include <linux/vermeer_lpass.h>
 
 #include <linux/pinctrl/pinconf-generic.h>
 #include <linux/pinctrl/pinconf.h>
@@ -34,6 +35,7 @@ struct lpi_pinctrl {
 	struct clk_bulk_data clks[MAX_LPI_NUM_CLKS];
 	/* Protects from concurrent register updates */
 	struct mutex lock;
+	u8 votes_released;
 	DECLARE_BITMAP(ever_gpio, MAX_NR_GPIO);
 	const struct lpi_pinctrl_variant_data *data;
 };
@@ -118,7 +120,9 @@ static int lpi_gpio_set_mux(struct pinctrl_dev *pctldev, unsigned int function,
 	if (WARN_ON(i == g->nfuncs))
 		return -EINVAL;
 
-	mutex_lock(&pctrl->lock);
+	guard(mutex)(&pctrl->lock);
+	if (pctrl->votes_released)
+		return -EBUSY;
 	val = lpi_gpio_read(pctrl, pin, LPI_GPIO_CFG_REG);
 
 	/*
@@ -144,7 +148,6 @@ static int lpi_gpio_set_mux(struct pinctrl_dev *pctldev, unsigned int function,
 
 	u32p_replace_bits(&val, i, LPI_GPIO_FUNCTION_MASK);
 	lpi_gpio_write(pctrl, pin, LPI_GPIO_CFG_REG, val);
-	mutex_unlock(&pctrl->lock);
 
 	return 0;
 }
@@ -166,6 +169,9 @@ static int lpi_config_get(struct pinctrl_dev *pctldev,
 	int pull;
 	u32 ctl_reg;
 
+	guard(mutex)(&state->lock);
+	if (state->votes_released)
+		return -EBUSY;
 	ctl_reg = lpi_gpio_read(state, pin, LPI_GPIO_CFG_REG);
 	is_out = ctl_reg & LPI_GPIO_OE_MASK;
 	pull = FIELD_GET(LPI_GPIO_PULL_MASK, ctl_reg);
@@ -223,14 +229,10 @@ static int lpi_config_set_slew_rate(struct lpi_pinctrl *pctrl,
 	else
 		reg = pctrl->slew_base + LPI_SLEW_RATE_CTL_REG;
 
-	mutex_lock(&pctrl->lock);
-
 	sval = ioread32(reg);
 	sval &= ~(LPI_SLEW_RATE_MASK << slew_offset);
 	sval |= slew << slew_offset;
 	iowrite32(sval, reg);
-
-	mutex_unlock(&pctrl->lock);
 
 	return 0;
 }
@@ -245,6 +247,9 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int group,
 	int i, ret;
 	u32 val;
 
+	guard(mutex)(&pctrl->lock);
+	if (pctrl->votes_released)
+		return -EBUSY;
 	g = &pctrl->data->groups[group];
 	for (i = 0; i < nconfs; i++) {
 		param = pinconf_to_config_param(configs[i]);
@@ -292,7 +297,6 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int group,
 		lpi_gpio_write(pctrl, group, LPI_GPIO_VALUE_REG, val);
 	}
 
-	mutex_lock(&pctrl->lock);
 	val = lpi_gpio_read(pctrl, group, LPI_GPIO_CFG_REG);
 
 	u32p_replace_bits(&val, pullup, LPI_GPIO_PULL_MASK);
@@ -301,7 +305,6 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int group,
 	u32p_replace_bits(&val, output_enabled, LPI_GPIO_OE_MASK);
 
 	lpi_gpio_write(pctrl, group, LPI_GPIO_CFG_REG, val);
-	mutex_unlock(&pctrl->lock);
 
 	return 0;
 }
@@ -353,6 +356,9 @@ static int lpi_gpio_get(struct gpio_chip *chip, unsigned int pin)
 {
 	struct lpi_pinctrl *state = gpiochip_get_data(chip);
 
+	guard(mutex)(&state->lock);
+	if (state->votes_released)
+		return -EBUSY;
 	return lpi_gpio_read(state, pin, LPI_GPIO_VALUE_REG) &
 		LPI_GPIO_VALUE_IN_MASK;
 }
@@ -395,6 +401,9 @@ static void lpi_gpio_dbg_show_one(struct seq_file *s,
 		"pull up"
 	};
 
+	guard(mutex)(&state->lock);
+	if (state->votes_released)
+		return;
 	pctldev = pctldev ? : state->ctrl;
 	pindesc = pctldev->desc->pins[offset];
 	ctl_reg = lpi_gpio_read(state, offset, LPI_GPIO_CFG_REG);
@@ -455,6 +464,24 @@ err_pinctrl:
 		pinctrl_generic_remove_group(pctrl->ctrl, i - 1);
 
 	return ret;
+}
+
+int lpi_suspend_late(struct device *dev)
+{
+	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
+
+	guard(mutex)(&pctrl->lock);
+	return vermeer_lpass_sleep(dev, pctrl->clks[0].clk, pctrl->clks[1].clk,
+				   &pctrl->votes_released, true);
+}
+
+int lpi_resume_early(struct device *dev)
+{
+	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
+
+	guard(mutex)(&pctrl->lock);
+	return vermeer_lpass_wake(dev, pctrl->clks[0].clk, pctrl->clks[1].clk,
+				  &pctrl->votes_released);
 }
 
 int lpi_pinctrl_probe(struct platform_device *pdev)
@@ -552,7 +579,7 @@ void lpi_pinctrl_remove(struct platform_device *pdev)
 	int i;
 
 	mutex_destroy(&pctrl->lock);
-	clk_bulk_disable_unprepare(MAX_LPI_NUM_CLKS, pctrl->clks);
+	clk_bulk_disable_unprepare(MAX_LPI_NUM_CLKS - pctrl->votes_released, pctrl->clks);
 
 	for (i = 0; i < pctrl->data->npins; i++)
 		pinctrl_generic_remove_group(pctrl->ctrl, i);

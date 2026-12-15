@@ -61,6 +61,18 @@ void vermeer_mc_window(bool entering);
 #else
 static inline void vermeer_mc_window(bool entering) { }
 #endif
+#ifdef CONFIG_SND_SOC_QDSP6_APM
+bool vermeer_apm_quiesce(void);
+void vermeer_apm_thaw(void);
+#else
+static inline bool vermeer_apm_quiesce(void) { return false; }
+static inline void vermeer_apm_thaw(void) { }
+#endif
+#ifdef CONFIG_QCOM_STATS
+void vermeer_dsp_s2idle(bool entering);
+#else
+static inline void vermeer_dsp_s2idle(bool entering) { }
+#endif
 #ifdef CONFIG_COMMON_CLK
 void vermeer_xo_s2idle(bool entering);
 #else

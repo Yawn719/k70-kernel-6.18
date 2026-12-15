@@ -456,7 +456,9 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 
 	if (state == PM_SUSPEND_TO_IDLE) {
 		vermeer_xo_s2idle(true);
+		vermeer_dsp_s2idle(true);
 		s2idle_loop();
+		vermeer_dsp_s2idle(false);
 		vermeer_xo_s2idle(false);
 		pm_print_wakeup_irq();
 		goto Platform_wake;
@@ -557,6 +559,7 @@ int suspend_devices_and_enter(suspend_state_t state)
 	trace_android_vh_resume_begin(NULL);
 	suspend_test_start();
 	dpm_resume_end(PMSG_RESUME);
+	vermeer_apm_thaw();
 	suspend_test_finish("resume devices");
 	trace_suspend_resume(TPS("console_resume_all"), state, true);
 	console_resume_all();
