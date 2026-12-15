@@ -42,6 +42,18 @@ make -f build.mk -j"$(nproc)"
 
 产物位于 `out/boot.img` 和 `out/init_boot.img`。默认启用通用 DDK 兼容配置（见下文）；设置 `GKI_DDK_COMPAT=0` 可回到不带 KASAN/CFI 对齐的旧配置。`OUT_DIR` 可以指定独立输出目录，`JOBS` 可以指定并行任务数，`BUILD_MODULES=1` 可同时编译内核树内的模块。通过 Kbuild 生成的设备和签名元数据可能不同，因此新产物的整镜像哈希可能与原实测镜像不同。
 
+### WQHD+ 重启后界面元素偏大
+
+如果切回 WQHD+ 后重启，画面完整但元素放大约三分之一，可用 `adb shell wm size` 检查是否同时出现物理尺寸 1440×3200 和覆盖尺寸 1080×2400。系统可能保留了 FHD+ 的 `display_size_forced`，同时采用 WQHD+ 的 560 dpi。手动切换分辨率可以暂时恢复显示，但旧尺寸可能在下一次启动时再次生效。
+
+手机启动完成并授权 ADB 后，可单独执行以下命令。WSL 使用 Windows 平台工具时加上 `ADB=adb.exe`。
+
+```sh
+make -f build.mk repair-wqhd
+```
+
+该目标只在 Vermeer 选择 1440×3200、560 dpi 且保存了 1080×2400 覆盖值时执行 `wm size reset`。它保留密度、刷新率和其他自定义尺寸。普通构建不会连接手机。重启后用 `adb shell wm size` 确认仅显示物理尺寸。
+
 ## Android 13+ 的分离启动镜像
 
 运行 `./build.sh` 生成同一次构建的 `out/boot.img` 和 `out/init_boot.img`。`boot.img` 按原厂 96 MiB（100,663,296 字节）boot 分区大小补零；内核超过该容量时打包会直接报错。`boot.img` 只有 ARM64 内核，`init_boot.img` 包含 Android `/init` 和 Vermeer 的首阶段 fstab，采用原厂使用的 LZ4 legacy 压缩。镜像补零至 Vermeer 的 8 MiB （8,388,608 字节）init_boot 分区容量，头部保留实际 ramdisk 字节数。构建还需要 `lz4`、Python 3，以及核验 KernelSU 时使用的 `readelf`、`modinfo` 和 `modprobe`（`kmod`）。

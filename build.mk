@@ -39,6 +39,7 @@ symvers := $(out)/$(if $(filter 1,$(BUILD_MODULES)),Module,vmlinux).symvers
 include $(board)/build/toolchain.mk
 include $(board)/build/modules.mk
 include $(board)/build/images.mk
+include $(board)/build/display.mk
 
 .PHONY: all help config kernel image
 all: images
@@ -48,6 +49,7 @@ endif
 	@sha256sum "$(out)/boot.img" "$(out)/$(init_boot)"
 
 help:
+	@echo "Device only: make -f build.mk repair-wqhd [ADB=adb.exe]"
 	@echo 'make -f build.mk [-jN] [all|config|kernel|vendor-modules|overlay|image|images]'
 	@echo 'OUT_DIR=$(out) GKI_DDK_COMPAT=$(GKI_DDK_COMPAT) BUILD_MODULES=$(BUILD_MODULES)'
 
