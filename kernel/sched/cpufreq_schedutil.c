@@ -1067,10 +1067,14 @@ static struct cpufreq_governor walt_gov = {
 
 static int __init walt_gov_init(void)
 {
-	int cpu;
+	int cpu, ret;
 
 	for_each_possible_cpu(cpu)
 		seqcount_init(&per_cpu(walt_rq_load, cpu).seq);
+
+	ret = register_trace_android_rvh_update_rq_clock_pelt(walt_account_rq, NULL);
+	if (ret)
+		return ret;
 
 	return cpufreq_register_governor(&walt_gov);
 }

@@ -68,7 +68,7 @@ void vermeer_apm_thaw(void);
 static inline bool vermeer_apm_quiesce(void) { return false; }
 static inline void vermeer_apm_thaw(void) { }
 #endif
-#ifdef CONFIG_QCOM_STATS
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND) && defined(CONFIG_QCOM_STATS)
 void vermeer_dsp_s2idle(bool entering);
 #else
 static inline void vermeer_dsp_s2idle(bool entering) { }

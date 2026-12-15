@@ -3119,10 +3119,10 @@ bool cpufreq_ready_for_eas(const struct cpumask *cpu_mask)
 {
 	unsigned int cpu;
 
-	/* EAS requires a scheduler-driven frequency governor. */
+	/* Do not attempt EAS if schedutil is not being used. */
 	for_each_cpu(cpu, cpu_mask) {
 		if (!cpufreq_policy_is_good_for_eas(cpu)) {
-			pr_debug("rd %*pbl: cpufreq governor is not supported by EAS\n",
+			pr_debug("rd %*pbl: schedutil is mandatory for EAS\n",
 				 cpumask_pr_args(cpu_mask));
 			return false;
 		}

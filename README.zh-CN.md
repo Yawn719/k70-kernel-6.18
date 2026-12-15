@@ -1,19 +1,36 @@
-# Redmi K70（Vermeer）6.18.32 #270 r4 内核源码
+# Redmi K70（Vermeer）Android 17 内核 6.18.67
+
+以 [Android Common 3a182c762](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a) 为对照。仓库中的导入提交 `b66e6aba9` 与该提交的文件树一致，`0d04c3364` 为设备合并点。设备构建使用 `arch/arm64/configs/vermeer_defconfig` 和 `fragments/vermeer_*.config`，启用 `CONFIG_XIAOMI_VERMEER`。
+
+| 位置 | 内容 |
+| --- | --- |
+| [drivers/platform/xiaomi/vermeer](drivers/platform/xiaomi/vermeer/) | 内嵌 DTB 与 ABL 参数、休眠回调、LPASS、PCIe 交接、指纹、SMCInvoke 和 NFC |
+| [vendor/xiaomi/vermeer](vendor/xiaomi/vermeer/README.zh-CN.md) | 媒体与网络模块源码、加载清单、模块构建和 EROFS 打包脚本 |
+| [fs/vermeer_mount.c](fs/vermeer_mount.c) | 依赖 VFS 内部接口的首阶段挂载和标签校验 |
+| [vermeer-assets](vermeer-assets/) | 设备树、initramfs、基础 EROFS 和音频、显示策略 |
+
+WALT 通过 `android_rvh_update_rq_clock_pelt` 读取未缩放的任务时钟增量，保留 PELT 原有行为。休眠通过 `power:suspend_resume` 跟踪每次 s2idle 的 MC0 窗口与设备恢复后的音频解锁。XO 和 DSP 采样使用 `platform_s2idle_ops` 的 prepare_late 和 restore_early，覆盖整个循环。平台测试提前退出时也可能采样，不能据此认定实际进入休眠。
+
+早期 DTB 选择、挂载、PCIe 扫描锁和时钟树遍历仍依赖子系统内部接口。关闭设备开关不会撤销其他子系统已有的移植改动。
+
+## 历史参考
 
 原始 #270 r4 参考构建对应 2026-12-11 17:17（台北时间）的实机启动。`sys.boot_completed=1`，并进入 Android 锁屏。镜像、内核载荷和内嵌 Kconfig 的原始 SHA-256 见 `reference/original-sha256.txt`。启动日志节选在 `reference/boot-proof.txt`。
 
-- 仓库包含完整的 Android 6.18.32 内核源码树，已恢复 #270 r4 的设备补丁与 Wi-Fi 改动。`reference/source-verification.txt` 记录恢复后与原构建对象中的 DWARF 校验值一致的文件。移动内嵌资源后，仅调整了两个 `.incbin` 路径及对应的 Kbuild 依赖。
-- `vermeer-assets/` 保留原镜像内的 DTB、gzip initramfs 和 EROFS overlay。`vermeer.dts` 是该 DTB 的反编译参考。构建默认使用原始 DTB 字节。
+- `reference/source-verification.txt` 中的文件名和校验值对应原始 6.18.32 #270 r4 目录。
 - `reference/original.config` 是从实测内核提取的完整配置。构建脚本从仓库的 defconfig 和 fragments 生成当前配置。`reference/vmlinux.symvers` 提供原始导出符号及其版本。
-- `external-modules/` 保存 EROFS 内 15 个外部模块对应的源码版本和构建资料。默认构建直接嵌入原 EROFS，因此保留其中的模块和闭源设备组件。包内未附原厂 Android 系统源码、本机或设备使用的签名私钥。
 
 ## 构建
 
 在 Linux 或 WSL 解包，保留符号链接和可执行权限。使用无空格的路径。参考工具链为 Clang/LLD 22.1.2，另需 GNU Make、Python 3、`pahole` 和常规 Linux 内核构建工具。
 
 ```bash
-./build.sh
+make -f build.mk -j"$(nproc)"
 ```
+
+[build.mk](build.mk) 为设备构建入口，仓库根目录的 Makefile 继续供 Kbuild 使用。可按需指定 `config`、`kernel`、`vendor-modules`、`overlay`、`image`、`images` 目标。默认目标 `all` 还会输出 SHA-256。DDK 模式下，`kernel` 只做第一轮链接，`image` 在重建外部模块与 EROFS 后完成最终链接。
+
+`./build.sh` 保留原来的调用方式和 `BUILD_LOG` 日志，参数直接传给 Make。直接调用 Make 时日志输出到终端。
 
 产物位于 `out/boot.img` 和 `out/init_boot.img`。默认启用通用 DDK 兼容配置（见下文）；设置 `GKI_DDK_COMPAT=0` 可回到不带 KASAN/CFI 对齐的旧配置。`OUT_DIR` 可以指定独立输出目录，`JOBS` 可以指定并行任务数，`BUILD_MODULES=1` 可同时编译内核树内的模块。通过 Kbuild 生成的设备和签名元数据可能不同，因此新产物的整镜像哈希可能与原实测镜像不同。
 
@@ -37,9 +54,9 @@ LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。
 
 兼容模式把 `CONFIG_LOG_BUF_SHIFT` 降到 21（2 MiB）。printk 的静态描述符数组随 ring 大小线性增长，8 MiB ring 会在 `.data` 中占约 28 MiB；2 MiB 时降到约 7 MiB，内核因此缩小约 21 MiB。需要更大日志时可用 `LOG_BUF_SHIFT=22 ./build.sh` 覆盖，但 boot 镜像可能超过 96 MiB。
 
-兼容模式的内核版本号为 `6.18.67-android17-<KMI>-4k-vermeer-<构建号>`，默认 `6.18.67-android17-6-4k-vermeer-270`，可用 `DDK_LOCALVERSION` 覆盖。带 `__versions` 段的模块（DDK 和本地 kbuild 默认都会生成）在比较 vermagic 时只比较空格后的 `SMP preempt mod_unload modversions aarch64` 部分，内核版本前缀不参与比较，因此 DDK 预编译模块的 `-dirty` 版本不会导致拒绝；不带该段的模块才需要完整版本一致。KASAN 只编译进内核，内置命令行追加 `kasan=off`，运行时保持关闭。EROFS 内 15 个模块用同一版本字符串重建，ABI 与内核一致。对通用 DDK `kernelsu.ko` 的静态核验：257 个强引用全部可解析，38 个可比较的 KCFI 类型 ID 与本地同源构建逐项一致。
+兼容模式的内核版本号为 `6.18.67-android17-<KMI>-4k-vermeer-<构建号>`，默认 `6.18.67-android17-6-4k-vermeer-300`，可用 `DDK_LOCALVERSION` 覆盖。带 `__versions` 段的模块（DDK 和本地 kbuild 默认都会生成）在比较 vermagic 时只比较空格后的 `SMP preempt mod_unload modversions aarch64` 部分，内核版本前缀不参与比较，因此 DDK 预编译模块的 `-dirty` 版本不会导致拒绝；不带该段的模块才需要完整版本一致。KASAN 只编译进内核，内置命令行追加 `kasan=off`，运行时保持关闭。EROFS 内 15 个模块用同一版本字符串重建，ABI 与内核一致。对通用 DDK `kernelsu.ko` 的静态核验：257 个强引用全部可解析，38 个可比较的 KCFI 类型 ID 与本地同源构建逐项一致。
 
-此模式需要支持 Zstandard 的 `mkfs.erofs` 和 `fsck.erofs`；缺少时 `build.sh` 会用 apt 尝试安装 `erofs-utils`，也可以用 `EROFS_TOOLS=/path/to/tools` 指定自带工具目录。生成的 `boot.img` 与同目录的 `init_boot.img` 配套；`init_boot.img` 仍按现有 `KSU_INIT` 和 `KSU_MODULE` 参数选择是否包含模块。
+此模式需要支持 Zstandard 的 `mkfs.erofs` 和 `fsck.erofs`；缺少时 `erofs-tools` 目标会用 apt 尝试安装 `erofs-utils`，也可以用 `EROFS_TOOLS=/path/to/tools` 指定自带工具目录。生成的 `boot.img` 与同目录的 `init_boot.img` 配套；`init_boot.img` 仍按现有 `KSU_INIT` 和 `KSU_MODULE` 参数选择是否包含模块。
 
 ## Android 17 LTS 合并基线
 

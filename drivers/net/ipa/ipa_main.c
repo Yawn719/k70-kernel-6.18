@@ -4,6 +4,7 @@
  * Copyright (C) 2018-2024 Linaro Ltd.
  */
 
+#include <linux/soc/qcom/vermeer.h>
 #include <linux/bug.h>
 #include <linux/firmware.h>
 #include <linux/io.h>
@@ -813,11 +814,8 @@ static int ipa_probe(struct platform_device *pdev)
 	if (loader == IPA_LOADER_DEFER)
 		return -EPROBE_DEFER;
 
-	if (loader == IPA_LOADER_SELF) {
-		extern bool vermeer_firmware_mnt_ready;
-		if (!READ_ONCE(vermeer_firmware_mnt_ready))
-			return -EPROBE_DEFER;
-	}
+	if (loader == IPA_LOADER_SELF && vermeer_wait_for_firmware())
+		return -EPROBE_DEFER;
 
 	/* The IPA interrupt might not be ready when we're probed, so this
 	 * might return -EPROBE_DEFER.

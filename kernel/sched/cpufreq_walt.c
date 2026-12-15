@@ -13,6 +13,7 @@
 struct walt_rq_load {
 	seqcount_t seq;
 	u64 window_start;
+	u64 last_clock_task;
 	u32 curr_busy;
 	u32 prev_busy;
 	bool enabled;
@@ -21,16 +22,23 @@ struct walt_rq_load {
 static DEFINE_PER_CPU(struct walt_rq_load, walt_rq_load);
 
 /* The scheduler supplies non-IRQ, non-steal time under the local rq lock. */
-void walt_account_rq(struct rq *rq, u64 task_delta)
+static void walt_account_rq(void *data, struct rq *rq, s64 delta, int *ret)
 {
 	int cpu = cpu_of(rq);
 	struct walt_rq_load *load = &per_cpu(walt_rq_load, cpu);
-	u64 now, elapsed, curr, prev;
+	u64 now, elapsed, curr, prev, task_delta;
 	unsigned long scale;
 
 	if (!load->enabled)
 		return;
 
+	/*
+	 * The PELT hook receives a shifted delta. Use the unscaled task
+	 * clock so changing sched_pelt_lshift cannot change WALT load.
+	 * Leave *ret untouched so normal PELT accounting still runs.
+	 */
+	task_delta = rq->clock_task - load->last_clock_task;
+	load->last_clock_task = rq->clock_task;
 	if (rq->curr == rq->idle)
 		task_delta = 0;
 
@@ -71,6 +79,7 @@ static void walt_enable_cpu(int cpu, bool enable)
 
 		update_rq_clock(rq);
 		now = rq_clock(rq);
+		load->last_clock_task = rq->clock_task;
 		write_seqcount_begin(&load->seq);
 		load->window_start = div_u64(now, WALT_WINDOW_NS) * WALT_WINDOW_NS;
 		load->prev_busy = 0;

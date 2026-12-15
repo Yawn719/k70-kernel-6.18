@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-2.0-only
+menuconfig XIAOMI_VERMEER
+	bool "Xiaomi Vermeer (Redmi K70 / POCO F6 Pro)"
+	depends on ARM64 && ARCH_QCOM && OF
+	select TRACEPOINTS if SUSPEND
+	help
+	  Enable Vermeer boot support and board-specific drivers.
+
+if XIAOMI_VERMEER
+
+source "drivers/platform/xiaomi/vermeer/smcinvoke/Kconfig"
+
+config GOODIX_FOD
+	tristate "Goodix optical FOD fingerprint driver (Xiaomi vermeer)"
+	depends on OF && GPIOLIB && NET
+	default y
+	help
+	  Goodix optical in-display fingerprint character device and netlink
+	  interface for Xiaomi Redmi K70 (vermeer).
+
+config PCIE_QCOM_VERMEER_DRV
+	bool "Vermeer PCIe0 LPASS handoff"
+	depends on PCIE_QCOM && PM_SLEEP && RPMSG_QCOM_GLINK_SMEM=y
+	depends on ATH12K=y && QCOM_RPMH=y && PHY_QCOM_QMP_PCIE=y
+	depends on QCOM_CLK_RPMH=y && SM_TCSRCC_8550=y
+	help
+	  Keep RC0 CLKREF suppressible on Xiaomi Vermeer. Verify the LPASS
+	  pcie_drv service on the first eligible s2idle of each channel,
+	  then hand over clocks while WLAN is in M3. Protocol failures
+	  block further handoffs until reboot. Set auto_handoff=0 to use
+	  only the root-only once parameter (1 verify, 2 hand off).
+	  Leave this disabled on other boards.
+
+endif # XIAOMI_VERMEER

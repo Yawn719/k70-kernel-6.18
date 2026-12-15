@@ -88,5 +88,3 @@ endif
 
 # for cleaning
 subdir- += vdso vdso32
-
-$(obj)/setup.o: $(srctree)/vermeer-assets/vermeer.dtb

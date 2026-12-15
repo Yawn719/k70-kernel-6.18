@@ -131,4 +131,5 @@ obj-$(CONFIG_ZONEFS_FS)		+= zonefs/
 obj-$(CONFIG_BPF_LSM)		+= bpf_fs_kfuncs.o
 obj-$(CONFIG_RESCTRL_FS)	+= resctrl/
 
-$(obj)/namespace.o: $(objtree)/vermeer-assets/vendor-overlay.erofs
+obj-$(CONFIG_XIAOMI_VERMEER) += vermeer_mount.o
+$(obj)/vermeer_mount.o: $(objtree)/vermeer-assets/vendor-overlay.erofs
