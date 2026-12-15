@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-2.0-only
+header := $(root)/reference/boot-header-v4.bin
+pack := python3 $(root)/pack_boot_v4.py $(header)
+init_boot := init_boot.img
+ifeq ($(strip $(KSU_INIT)$(KSU_MODULE)),)
+ifneq ($(and $(wildcard $(root)/ksu/ksuinit),$(wildcard $(root)/ksu/kernelsu.ko)),)
+KSU_INIT := $(root)/ksu/ksuinit
+KSU_MODULE := $(root)/ksu/kernelsu.ko
+endif
+endif
+ifneq ($(strip $(KSU_INIT)$(KSU_MODULE)),)
+init_boot := init_boot-kernelsu.img
+ksu_args := --ksu-init "$(KSU_INIT)" --ksu-module "$(KSU_MODULE)" --skip-ksu-symbol-check
+endif
+
+.PHONY: overlay images
+# Kbuild tracks each module's inputs. Recheck its outputs after it finishes.
+release_files := $(addprefix $(modules)/,$(release_modules))
+$(release_files): vendor-modules
+	@test -f "$@"
+
+overlay: $(overlay)
+	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
+$(overlay): $(release_files) $(board)/reference/release-modules.tsv \
+		$(board)/scripts/overlay.py $(board)/build/modules.mk $(board)/build/images.mk \
+		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
+		$(assets)/patch_composer3_scale.py $(wildcard $(assets)/patch_composer3_rates.py) \
+		$(assets) | erofs-tools
+	python3 "$(board)/scripts/overlay.py" "$(out)" $(release_modules)
+
+images: image
+ifneq ($(ksu_args),)
+	@test -n "$(KSU_INIT)" && test -n "$(KSU_MODULE)" || \
+		{ echo 'Set both KSU_INIT and KSU_MODULE' >&2; exit 1; }
+endif
+	@mkdir -p "$(out)/boot-pack"
+	python3 "$(root)/prepare_init_boot.py" --legacy "$(assets)/initramfs.cpio.gz" \
+		--kernel-release "$$(cat $(out)/include/config/kernel.release)" \
+		--symvers "$(symvers)" --output "$(out)/boot-pack/ramdisk.lz4" $(ksu_args) \
+		$(if $(INIT_BOOT_BASE),--base-init-boot "$(INIT_BOOT_BASE)")
+	$(pack) $(if $(filter 1,$(GKI_DDK_COMPAT)),--pad-to $(BOOT_IMAGE_SIZE)) \
+		"$(image)" "$(out)/boot-pack/boot.img"
+	$(pack) - "$(out)/boot-pack/init_boot.img" --ramdisk "$(out)/boot-pack/ramdisk.lz4"
+	@mv "$(out)/boot-pack/boot.img" "$(out)/boot.img"
+	@mv "$(out)/boot-pack/init_boot.img" "$(out)/$(init_boot)"

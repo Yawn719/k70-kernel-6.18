@@ -7,6 +7,7 @@
  * Copyright (c) 2012-2013, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/soc/qcom/vermeer.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
@@ -698,11 +699,8 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	if (!qcom_scm_is_available())
 		return -EPROBE_DEFER;
 
-	if (desc->auto_boot) {
-		extern bool vermeer_firmware_mnt_ready;
-		if (!READ_ONCE(vermeer_firmware_mnt_ready))
-			return -EPROBE_DEFER;
-	}
+	if (desc->auto_boot && vermeer_wait_for_firmware())
+		return -EPROBE_DEFER;
 
 	fw_name = desc->firmware_name;
 	ret = of_property_read_string(pdev->dev.of_node, "firmware-name",

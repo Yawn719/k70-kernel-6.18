@@ -84,6 +84,8 @@ void mnt_put_write_access_file(struct file *file);
 extern void dissolve_on_fput(struct vfsmount *);
 extern bool may_mount(void);
 
+int vermeer_mount(const char *kernel_dev, const char __user *dir_name,
+		  const char *kernel_type, unsigned long flags, void *options);
 int path_mount(const char *dev_name, const struct path *path,
 		const char *type_page, unsigned long flags, void *data_page);
 int path_umount(const struct path *path, int flags);

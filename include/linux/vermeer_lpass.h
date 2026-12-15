@@ -5,11 +5,16 @@
 #include <linux/clk.h>
 #include <linux/device.h>
 
-#if defined(CONFIG_QCOM_STATS) && !defined(MODULE)
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND) && \
+	defined(CONFIG_QCOM_STATS) && !defined(MODULE)
+void vermeer_lpass_prepare(bool enable);
+void vermeer_lpass_finish(void);
 unsigned int vermeer_lpass_step(void);
 bool vermeer_lpass_idle(void);
 void vermeer_lpass_fault(void);
 #else
+static inline void vermeer_lpass_prepare(bool enable) { }
+static inline void vermeer_lpass_finish(void) { }
 static inline bool vermeer_lpass_idle(void) { return false; }
 static inline void vermeer_lpass_fault(void) { }
 static inline unsigned int vermeer_lpass_step(void) { return 0; }
