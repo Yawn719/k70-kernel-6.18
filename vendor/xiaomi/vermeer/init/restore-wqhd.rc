@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Run once after WindowManager restores settings, never during a live mode switch.
+# Only reset the stale FHD+ size on a native WQHD+ display. Keep the user's DPI.
+on property:sys.boot_completed=1
+    exec_background u:r:shell:s0 shell shell -- /system/bin/sh -c "if getprop ro.product.device | grep -qx vermeer && getprop persist.sys.miui_resolution | grep -qx 1440,3200,560 && settings get global display_size_forced | grep -qx 1080,2400 && wm size | grep -qx 'Physical size: 1440x3200' && wm size | grep -qx 'Override size: 1080x2400'; then wm size reset && log -t VermeerDisplay 'Restored WQHD+ size'; fi"
