@@ -13,6 +13,7 @@
 #include <linux/slab.h>
 #include <linux/soc/qcom/apr.h>
 #include <linux/wait.h>
+#include <linux/vermeer_diag.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
 #include <sound/pcm.h>
@@ -999,6 +1000,23 @@ static int graph_callback(struct gpr_resp_pkt *data, void *priv, int op)
 	return 0;
 }
 
+/* Count opens through final close. A negative count reserves idle for PM. */
+static atomic_t vermeer_graphs = ATOMIC_INIT(0);
+
+#ifdef CONFIG_SND_SOC_QDSP6_APM
+bool vermeer_apm_quiesce(void)
+{
+	int old = atomic_cmpxchg(&vermeer_graphs, 0, -1);
+
+	return old == 0 || old == -1;
+}
+
+void vermeer_apm_thaw(void)
+{
+	atomic_cmpxchg(&vermeer_graphs, -1, 0);
+}
+#endif
+
 struct q6apm_graph *q6apm_graph_open(struct device *dev, q6apm_cb cb,
 				     void *priv, int graph_id)
 {
@@ -1007,9 +1025,13 @@ struct q6apm_graph *q6apm_graph_open(struct device *dev, q6apm_cb cb,
 	struct q6apm_graph *graph;
 	int ret;
 
+	if (!atomic_inc_unless_negative(&vermeer_graphs))
+		return ERR_PTR(-EBUSY);
+
 	ar_graph = q6apm_get_audioreach_graph(apm, graph_id);
 	if (IS_ERR(ar_graph)) {
 		dev_err(dev, "No graph found with id %d\n", graph_id);
+		atomic_dec(&vermeer_graphs);
 		return ERR_CAST(ar_graph);
 	}
 
@@ -1042,6 +1064,7 @@ free_graph:
 	kfree(graph);
 put_ar_graph:
 	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
+	atomic_dec(&vermeer_graphs);
 	return ERR_PTR(ret);
 }
 EXPORT_SYMBOL_GPL(q6apm_graph_open);
@@ -1054,6 +1077,7 @@ int q6apm_graph_close(struct q6apm_graph *graph)
 	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
 	gpr_free_port(graph->port);
 	kfree(graph);
+	atomic_dec(&vermeer_graphs);
 
 	return 0;
 }

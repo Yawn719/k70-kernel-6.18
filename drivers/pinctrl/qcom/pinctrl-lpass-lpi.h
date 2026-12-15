@@ -105,6 +105,8 @@ struct lpi_pinctrl_variant_data {
 	unsigned int flags;
 };
 
+int lpi_suspend_late(struct device *dev);
+int lpi_resume_early(struct device *dev);
 int lpi_pinctrl_probe(struct platform_device *pdev);
 void lpi_pinctrl_remove(struct platform_device *pdev);
 

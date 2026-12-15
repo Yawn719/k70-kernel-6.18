@@ -91,6 +91,9 @@ static atomic_t k70_rpmh_flush_err = ATOMIC_INIT(0);
 static atomic_t k70_susp_flush_cnt = ATOMIC_INIT(0);
 static int k70_susp_flush_seen;
 static char k70_susp_rpmh_buf[448];
+/* Protected by the apps controller cache_lock. Count completed flushes only. */
+static unsigned int k70_mc_drops;
+static unsigned int k70_mc_failures;
 
 #ifdef CONFIG_QCOM_RPMH
 /* Protected by the apps controller cache_lock, including last-CPU flushes. */
@@ -150,7 +153,7 @@ static void k70_format_rpmh_locked(struct rpmh_ctrlr *ctrlr, char *buf, size_t s
 	int pos = 0, i, j;
 
 	buf[0] = '\0';
-	pos += scnprintf(buf + pos, sz - pos, "flush=%d/%d dirty=%d ",
+	pos += scnprintf(buf + pos, sz - pos, "flush=%d/%d dirty=%d cache: ",
 			 atomic_read(&k70_rpmh_flush_ok),
 			 atomic_read(&k70_rpmh_flush_err),
 			 ctrlr->dirty);
@@ -192,6 +195,7 @@ void k70_dump_rpmh_sleep_votes(void)
 	struct rpmh_ctrlr *ctrlr = k70_apps_ctrlr;
 	unsigned long flags;
 	char buf[448];
+	unsigned int drops, failures;
 	int scnt;
 
 	if (!ctrlr) {
@@ -204,9 +208,14 @@ void k70_dump_rpmh_sleep_votes(void)
 		pr_info("K70RPMH(in_susp#%d): %s\n", scnt, k70_susp_rpmh_buf);
 	}
 	spin_lock_irqsave(&ctrlr->cache_lock, flags);
+	drops = k70_mc_drops;
+	failures = k70_mc_failures;
+	k70_mc_drops = 0;
+	k70_mc_failures = 0;
 	k70_format_rpmh_locked(ctrlr, buf, sizeof(buf));
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
-	pr_info("K70RPMH(post): %s\n", buf);
+	pr_info("K70RPMH(post): mc0_idle_writes=%u mc0_idle_errors=%u %s\n",
+		drops, failures, buf);
 }
 
 static struct rpmh_ctrlr *get_rpmh_ctrlr(const struct device *dev)
@@ -422,7 +431,8 @@ static void cache_batch(struct rpmh_ctrlr *ctrlr, struct batch_cache_req *req)
 }
 
 /* Use a local command copy so the normal idle votes remain cached. */
-static int vermeer_write_idle(struct rsc_drv *drv, const struct tcs_request *msg)
+static int vermeer_write_idle(struct rsc_drv *drv, const struct tcs_request *msg,
+			      bool *rewritten)
 {
 	struct tcs_cmd cmds[MAX_RPMH_PAYLOAD];
 	struct tcs_request idle = *msg;
@@ -435,14 +445,16 @@ static int vermeer_write_idle(struct rsc_drv *drv, const struct tcs_request *msg
 	idle.cmds = cmds;
 	for (i = 0; i < msg->num_cmds; i++) {
 		if (cmds[i].addr == vermeer_mc_addr &&
-		    cmds[i].data == BCM_TCS_CMD(true, true, 0, 1))
+		    cmds[i].data == BCM_TCS_CMD(true, true, 0, 1)) {
 			cmds[i].data = BCM_TCS_CMD(true, false, 0, 0);
+			*rewritten = true;
+		}
 	}
 
 	return rpmh_rsc_write_ctrl_data(drv, &idle);
 }
 
-static int flush_batch(struct rpmh_ctrlr *ctrlr, bool drop_floor)
+static int flush_batch(struct rpmh_ctrlr *ctrlr, bool drop_floor, bool *rewritten)
 {
 	struct batch_cache_req *req;
 	const struct rpmh_request *rpm_msg;
@@ -454,7 +466,8 @@ static int flush_batch(struct rpmh_ctrlr *ctrlr, bool drop_floor)
 		for (i = 0; i < req->count; i++) {
 			rpm_msg = req->rpm_msgs + i;
 			if (drop_floor && req->mc_floor && rpm_msg->msg.state == RPMH_SLEEP_STATE)
-				ret = vermeer_write_idle(ctrlr_to_drv(ctrlr), &rpm_msg->msg);
+				ret = vermeer_write_idle(ctrlr_to_drv(ctrlr),
+							 &rpm_msg->msg, rewritten);
 			else
 				ret = rpmh_rsc_write_ctrl_data(ctrlr_to_drv(ctrlr),
 							       &rpm_msg->msg);
@@ -599,7 +612,7 @@ static int send_single(struct rpmh_ctrlr *ctrlr, enum rpmh_state state,
  */
 int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 {
-	bool drop_floor = false;
+	bool drop_floor = false, rewritten = false;
 	struct cache_req *p;
 	int ret = 0;
 
@@ -629,7 +642,7 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 	rpmh_rsc_invalidate(ctrlr_to_drv(ctrlr));
 
 	/* First flush the cached batch requests */
-	ret = flush_batch(ctrlr, drop_floor);
+	ret = flush_batch(ctrlr, drop_floor, &rewritten);
 	if (ret)
 		goto exit;
 
@@ -659,8 +672,11 @@ write_next_wakeup:
 	rpmh_rsc_write_next_wakeup(ctrlr_to_drv(ctrlr));
 exit:
 #ifdef CONFIG_QCOM_RPMH
+	if (!ret && rewritten)
+		k70_mc_drops++;
 	/* After a partial write retry only with the original cached votes. */
 	if (ret && drop_floor) {
+		k70_mc_failures++;
 		mc_fault = true;
 		mc_window = false;
 		ctrlr->dirty = true;

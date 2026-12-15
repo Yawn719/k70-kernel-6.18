@@ -15,6 +15,7 @@
 #include "q6apm.h"
 #include "q6prm.h"
 #include "audioreach.h"
+#include <linux/vermeer_lpass.h>
 
 struct q6prm {
 	struct device *dev;
@@ -89,6 +90,11 @@ static int q6prm_set_hw_core_req(struct device *dev, uint32_t hw_block_id, bool 
 	req->hw_clk_id = hw_block_id;
 
 	rc = q6prm_send_cmd_sync(prm, pkt, rsp_opcode);
+	if (vermeer_lpass_step()) {
+		dev_info(dev, "K70LP core=%u enable=%u rc=%d\n", hw_block_id, enable, rc);
+		if (rc)
+			vermeer_lpass_fault();
+	}
 
 	kfree(pkt);
 

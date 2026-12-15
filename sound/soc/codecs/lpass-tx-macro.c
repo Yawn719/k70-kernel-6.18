@@ -5,6 +5,7 @@
 #include <linux/mutex.h>
 #include <linux/init.h>
 #include <linux/clk.h>
+#include <linux/vermeer_lpass.h>
 #include <linux/io.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -282,6 +283,7 @@ struct tx_macro {
 	struct clk *mclk;
 	struct clk *npl;
 	struct clk *macro;
+	u8 votes_released;
 	struct clk *dcodec;
 	struct clk *fsgen;
 	struct clk_hw hw;
@@ -2447,8 +2449,10 @@ static void tx_macro_remove(struct platform_device *pdev)
 {
 	struct tx_macro *tx = dev_get_drvdata(&pdev->dev);
 
-	clk_disable_unprepare(tx->macro);
-	clk_disable_unprepare(tx->dcodec);
+	if (tx->votes_released < 2)
+		clk_disable_unprepare(tx->macro);
+	if (tx->votes_released < 1)
+		clk_disable_unprepare(tx->dcodec);
 	clk_disable_unprepare(tx->mclk);
 	clk_disable_unprepare(tx->npl);
 	clk_disable_unprepare(tx->fsgen);
@@ -2474,6 +2478,9 @@ static int tx_macro_runtime_resume(struct device *dev)
 {
 	struct tx_macro *tx = dev_get_drvdata(dev);
 	int ret;
+
+	if (tx->votes_released)
+		return -EIO;
 
 	ret = clk_prepare_enable(tx->mclk);
 	if (ret) {
@@ -2505,7 +2512,24 @@ err_npl:
 	return ret;
 }
 
+static int tx_macro_suspend_late(struct device *dev)
+{
+	struct tx_macro *tx = dev_get_drvdata(dev);
+
+	return vermeer_lpass_sleep(dev, tx->macro, tx->dcodec, &tx->votes_released,
+				   pm_runtime_status_suspended(dev));
+}
+
+static int tx_macro_resume_early(struct device *dev)
+{
+	struct tx_macro *tx = dev_get_drvdata(dev);
+
+	return vermeer_lpass_wake(dev, tx->macro, tx->dcodec, &tx->votes_released);
+}
+
 static const struct dev_pm_ops tx_macro_pm_ops = {
+	.suspend_late = tx_macro_suspend_late,
+	.resume_early = tx_macro_resume_early,
 	RUNTIME_PM_OPS(tx_macro_runtime_suspend, tx_macro_runtime_resume, NULL)
 };
 

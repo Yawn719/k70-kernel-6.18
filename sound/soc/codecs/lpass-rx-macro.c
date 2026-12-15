@@ -8,6 +8,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/clk.h>
+#include <linux/vermeer_lpass.h>
 #include <sound/soc.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
@@ -663,6 +664,7 @@ struct rx_macro {
 	struct clk *mclk;
 	struct clk *npl;
 	struct clk *macro;
+	u8 votes_released;
 	struct clk *dcodec;
 	struct clk *fsgen;
 	struct clk_hw hw;
@@ -3945,8 +3947,10 @@ static void rx_macro_remove(struct platform_device *pdev)
 	clk_disable_unprepare(rx->mclk);
 	clk_disable_unprepare(rx->npl);
 	clk_disable_unprepare(rx->fsgen);
-	clk_disable_unprepare(rx->macro);
-	clk_disable_unprepare(rx->dcodec);
+	if (rx->votes_released < 2)
+		clk_disable_unprepare(rx->macro);
+	if (rx->votes_released < 1)
+		clk_disable_unprepare(rx->dcodec);
 }
 
 static const struct of_device_id rx_macro_dt_match[] = {
@@ -3989,6 +3993,9 @@ static int rx_macro_runtime_resume(struct device *dev)
 	struct rx_macro *rx = dev_get_drvdata(dev);
 	int ret;
 
+	if (rx->votes_released)
+		return -EIO;
+
 	ret = clk_prepare_enable(rx->mclk);
 	if (ret) {
 		dev_err(dev, "unable to prepare mclk\n");
@@ -4018,7 +4025,24 @@ err_npl:
 	return ret;
 }
 
+static int rx_macro_suspend_late(struct device *dev)
+{
+	struct rx_macro *rx = dev_get_drvdata(dev);
+
+	return vermeer_lpass_sleep(dev, rx->macro, rx->dcodec, &rx->votes_released,
+				   pm_runtime_status_suspended(dev));
+}
+
+static int rx_macro_resume_early(struct device *dev)
+{
+	struct rx_macro *rx = dev_get_drvdata(dev);
+
+	return vermeer_lpass_wake(dev, rx->macro, rx->dcodec, &rx->votes_released);
+}
+
 static const struct dev_pm_ops rx_macro_pm_ops = {
+	.suspend_late = rx_macro_suspend_late,
+	.resume_early = rx_macro_resume_early,
 	RUNTIME_PM_OPS(rx_macro_runtime_suspend, rx_macro_runtime_resume, NULL)
 };
 
