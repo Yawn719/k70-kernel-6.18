@@ -246,6 +246,7 @@ struct dpu_encoder_phys_cmd {
 	int pp_timeout_report_cnt;
 	atomic_t pending_vblank_cnt;
 	wait_queue_head_t pending_vblank_wq;
+	u32 fps_override;
 };
 
 /**
@@ -281,6 +282,8 @@ struct dpu_encoder_wait_info {
 
 struct dpu_encoder_phys *dpu_encoder_phys_vid_init(struct drm_device *dev,
 		struct dpu_enc_phys_init_params *p);
+
+void dpu_encoder_phys_cmd_set_fps(struct dpu_encoder_phys *phys_enc, u32 fps);
 
 struct dpu_encoder_phys *dpu_encoder_phys_cmd_init(struct drm_device *dev,
 		struct dpu_enc_phys_init_params *p);

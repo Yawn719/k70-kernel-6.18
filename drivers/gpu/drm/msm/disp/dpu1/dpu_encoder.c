@@ -2731,6 +2731,18 @@ static void dpu_encoder_frame_done_timeout(struct timer_list *t)
 	dpu_crtc_frame_event_cb(dpu_enc->crtc, event);
 }
 
+void dpu_encoder_set_panel_fps(struct drm_encoder *encoder, u32 fps)
+{
+	struct dpu_encoder_virt *dpu_enc;
+	int i;
+
+	if (!encoder || encoder->encoder_type != DRM_MODE_ENCODER_DSI)
+		return;
+	dpu_enc = to_dpu_encoder_virt(encoder);
+	for (i = 0; i < dpu_enc->num_phys_encs; i++)
+		dpu_encoder_phys_cmd_set_fps(dpu_enc->phys_encs[i], fps);
+}
+
 static const struct drm_encoder_helper_funcs dpu_encoder_helper_funcs = {
 	.atomic_mode_set = dpu_encoder_virt_atomic_mode_set,
 	.atomic_disable = dpu_encoder_virt_atomic_disable,

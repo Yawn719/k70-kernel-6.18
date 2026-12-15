@@ -302,6 +302,7 @@ struct vermeer_n11 {
 	bool bl_logged;
 	bool lhbm_on;
 	u32 lhbm_mode;
+	u32 refresh_rate;
 	u16 last_bl;
 	struct delayed_work bl_work;
 	spinlock_t boled_lock;
@@ -632,6 +633,68 @@ static void vermeer_n11_bl_work_fn(struct work_struct *work)
 		backlight_update_status(ctx->panel.backlight);
 }
 
+/*
+ * N11 Novatek DDIC refresh-rate timing switch sequences extracted from stock
+ * DTBO entry 53 (timing@1 = 120 Hz, timing@2 = 90 Hz, timing@0 = 60 Hz).
+ * All three timings share the same DSI link timing/clock; the DDIC switches its
+ * internal scan rate through these DCS writes while the host link stays at
+ * the native 120 Hz timing.
+ */
+struct vermeer_n11_ts_cmd {
+	u8 dtype;
+	u8 len;
+	u8 data[6];
+};
+
+static int vermeer_n11_send_timing_switch(struct vermeer_n11 *ctx, u32 hz)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	u8 rate = 0, df = 0x20, b8 = 0x00, b26 = 0x00;
+	static const struct vermeer_n11_ts_cmd seq[] = {
+		{ 0x15, 2, { 0x2f, 0x00 } },
+		{ 0x15, 2, { 0x26, 0x00 } },
+		{ 0x15, 2, { 0x8b, 0x00 } },
+		{ 0x39, 6, { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00 } },
+		{ 0x15, 2, { 0x6f, 0x03 } },
+		{ 0x15, 2, { 0xc0, 0x10 } },
+		{ 0x15, 2, { 0x6f, 0x31 } },
+		{ 0x15, 2, { 0xdf, 0x20 } },
+		{ 0x39, 6, { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x02 } },
+		{ 0x15, 2, { 0xcc, 0x30 } },
+		{ 0x15, 2, { 0xce, 0x01 } },
+	};
+	struct vermeer_n11_ts_cmd cmds[ARRAY_SIZE(seq)];
+	size_t i;
+	int ret = 0;
+
+	if (hz == 120) {
+		rate = 0x00; df = 0x20; b8 = 0x00; b26 = 0x00;
+	} else if (hz == 90) {
+		rate = 0x01; df = 0x20; b8 = 0x10; b26 = 0x02;
+	} else if (hz == 60) {
+		rate = 0x02; df = 0x21; b8 = 0x00; b26 = 0x02;
+	} else {
+		return -EINVAL;
+	}
+
+	memcpy(cmds, seq, sizeof(seq));
+	cmds[0].data[1] = rate;
+	cmds[1].data[1] = b26;
+	cmds[2].data[1] = b8;
+	cmds[7].data[1] = df;
+
+	for (i = 0; i < ARRAY_SIZE(cmds); i++) {
+		ret = vermeer_n11_dsi_write_hs(dsi, cmds[i].dtype,
+					       cmds[i].data, cmds[i].len);
+		if (ret)
+			break;
+	}
+	usleep_range(1500, 2500);
+	if (!ret)
+		vermeer_display_set_panel_fps(hz);
+	return ret;
+}
+
 static int vermeer_n11_prepare(struct drm_panel *panel)
 {
 	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
@@ -696,10 +759,22 @@ unlock:
 static int vermeer_n11_enable(struct drm_panel *panel)
 {
 	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	unsigned long saved_flags;
+	u32 hz = ctx->refresh_rate ? ctx->refresh_rate : 120;
+	int ret = 0;
 
 	mutex_lock(&ctx->dsi_lock);
 	ctx->dsi_active = ctx->prepared;
+	if (ctx->dsi_active) {
+		saved_flags = dsi->mode_flags;
+		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		ret = vermeer_n11_send_timing_switch(ctx, hz);
+		dsi->mode_flags = saved_flags;
+	}
 	mutex_unlock(&ctx->dsi_lock);
+	if (ret)
+		pr_warn("K70DISP: enable timing switch hz=%u rc=%d\n", hz, ret);
 	schedule_delayed_work(&ctx->bl_work, msecs_to_jiffies(300));
 	vermeer_ice_note("n11_en(rc=0); ");
 	return 0;
@@ -952,6 +1027,29 @@ static ssize_t disp_param_store(struct device *dev,
 				struct device_attribute *attr,
 				const char *buf, size_t count)
 {
+	struct vermeer_n11 *ctx = dev_get_drvdata(dev);
+	unsigned int hz = 0;
+	unsigned long saved_flags;
+	int ret = 0;
+
+	if (sscanf(buf, "refresh=%u", &hz) != 1 && sscanf(buf, "%u", &hz) != 1)
+		return count;
+	if (hz != 60 && hz != 90 && hz != 120)
+		return count;
+
+	mutex_lock(&ctx->dsi_lock);
+	ctx->refresh_rate = hz;
+	if (!ctx->dsi_active)
+		vermeer_display_set_panel_fps(hz);
+	if (ctx->dsi_active) {
+		saved_flags = ctx->dsi->mode_flags;
+		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		ret = vermeer_n11_send_timing_switch(ctx, hz);
+		ctx->dsi->mode_flags = saved_flags;
+	}
+	mutex_unlock(&ctx->dsi_lock);
+	pr_info("K70DISP: refresh_rate=%u active=%d rc=%d\n",
+		hz, ctx->dsi_active, ret);
 	return count;
 }
 static DEVICE_ATTR_RW(disp_param);
@@ -1102,7 +1200,8 @@ static long mi_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 		return 0;
 	}
 	case 6: { /* GET_FPS */
-		struct mi_disp_common_req req = { .flag = 0, .disp_id = 0, .value = 120 };
+		struct mi_disp_common_req req = { .flag = 0, .disp_id = 0,
+			.value = ctx->refresh_rate ? ctx->refresh_rate : 120 };
 
 		if (copy_to_user((void __user *)arg, &req, min_t(size_t, _IOC_SIZE(cmd), sizeof(req))))
 			return -EFAULT;
@@ -1320,6 +1419,7 @@ static int vermeer_n11_probe(struct mipi_dsi_device *dsi)
 				     "Failed to get reset-gpios\n");
 
 	ctx->dsi = dsi;
+	ctx->refresh_rate = 120;
 	mutex_init(&ctx->dsi_lock);
 	spin_lock_init(&ctx->boled_lock);
 	spin_lock_init(&ctx->clients_lock);

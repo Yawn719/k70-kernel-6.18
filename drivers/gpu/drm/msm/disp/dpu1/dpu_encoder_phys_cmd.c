@@ -396,8 +396,12 @@ static void dpu_encoder_phys_cmd_tearcheck_config(
 		return;
 	}
 
-	tc_cfg.vsync_count = vsync_hz /
-				(mode->vtotal * drm_mode_vrefresh(mode));
+	{
+		u32 fps = cmd_enc->fps_override ? cmd_enc->fps_override :
+			drm_mode_vrefresh(mode);
+
+		tc_cfg.vsync_count = vsync_hz / (mode->vtotal * fps);
+	}
 
 	/*
 	 * Set the sync_cfg_height to twice vtotal so that if we lose a
@@ -412,8 +416,9 @@ static void dpu_encoder_phys_cmd_tearcheck_config(
 	tc_cfg.rd_ptr_irq = mode->vdisplay + 1;
 
 	DPU_DEBUG_CMDENC(cmd_enc,
-		"tc vsync_clk_speed_hz %lu vtotal %u vrefresh %u\n",
-		vsync_hz, mode->vtotal, drm_mode_vrefresh(mode));
+		"tc vsync_clk_speed_hz %lu vtotal %u vrefresh %u (ovr %u)\n",
+		vsync_hz, mode->vtotal, drm_mode_vrefresh(mode),
+		cmd_enc->fps_override);
 	DPU_DEBUG_CMDENC(cmd_enc,
 		"tc enable %u start_pos %u rd_ptr_irq %u\n",
 		tc_enable, tc_cfg.start_pos, tc_cfg.rd_ptr_irq);
@@ -741,6 +746,18 @@ static void dpu_encoder_phys_cmd_init_ops(
 	ops->prepare_idle_pc = dpu_encoder_phys_cmd_prepare_idle_pc;
 	ops->handle_post_kickoff = dpu_encoder_phys_cmd_handle_post_kickoff;
 	ops->get_line_count = dpu_encoder_phys_cmd_get_line_count;
+}
+
+void dpu_encoder_phys_cmd_set_fps(struct dpu_encoder_phys *phys_enc, u32 fps)
+{
+	struct dpu_encoder_phys_cmd *cmd_enc;
+
+	if (!phys_enc || phys_enc->intf_mode != INTF_MODE_CMD)
+		return;
+	cmd_enc = to_dpu_encoder_phys_cmd(phys_enc);
+	cmd_enc->fps_override = fps;
+	if (phys_enc->enable_state == DPU_ENC_ENABLED)
+		dpu_encoder_phys_cmd_tearcheck_config(phys_enc);
 }
 
 /**
