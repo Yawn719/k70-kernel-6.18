@@ -24,6 +24,21 @@ stage=$(mktemp -d "$out/.vendor-overlay.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 fsck.erofs --extract="$stage/root" --xattrs "$base_overlay"
 
+# Keep vendor fb-scaling off: the Route-B composer presents the client target
+# 1:1, and SurfaceFlinger must compose the 1080x2400 logical content scaled into
+# the 1440x3200 framebuffer itself instead of using the QTI fb-scaling path.
+python3 - "$stage/root/init.qcom.rc" <<'PY_RC'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "    setprop vendor.display.mixer_resolution ${persist.sys.miui_resolution}\n"
+new = old + "    setprop vendor.display.enable_fb_scaling 0\n"
+assert old in s, "mixer_resolution line not found"
+if "enable_fb_scaling 0" not in s:
+    s = s.replace(old, new, 1)
+    open(p, "w").write(s)
+PY_RC
+
 # Keep the developer option for software A2DP effective across boots.
 rc="$stage/root/init.qcom.rc"
 grep -qx '    setprop persist.bluetooth.a2dp_offload.disabled false' "$rc"
@@ -44,6 +59,11 @@ cat "$stage/fstab.qcom" > "$fstab"
 policy="$stage/root/audio_policy_configuration.xml"
 cp -a "$stage/root/audio_effects.xml" "$policy"
 cat "$root/vermeer-assets/audio_policy_configuration.xml" > "$policy"
+
+# Route-B composer: upscale sub-panel client targets (1080x2400 -> 1440x3200)
+# through the DPU SSPP scalers instead of programming a clipped plane.
+composer="$stage/root/composer3-service"
+python3 "$root/vermeer-assets/patch_composer3_scale.py" "$composer"
 
 warn_flags='-Wno-error -Wno-error=strict-prototypes -Wno-error=missing-prototypes -Wno-error=format -Wno-missing-prototypes -Wno-format -Wno-format-extra-args -Wno-format-truncation -Wno-format-insufficient-args -Wno-implicit-fallthrough -Wno-strict-prototypes'
 
