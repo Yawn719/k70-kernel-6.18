@@ -1188,7 +1188,14 @@ static int qcom_swrm_stream_alloc_ports(struct qcom_swrm_ctrl *ctrl,
 			continue;
 
 		port_mask = &ctrl->port_mask;
-		maxport = ctrl->num_dout_ports + ctrl->num_din_ports;
+		/*
+		 * Master port numbers are 1-based (1..num_dout+num_din) and
+		 * bit 0 of port_mask is permanently reserved, so the search
+		 * range must include bit nports.  Using nports alone made the
+		 * highest DIN port (4 on the SM8550 TX macro) unusable and
+		 * broke WCD capture with "All ports busy".
+		 */
+		maxport = ctrl->num_dout_ports + ctrl->num_din_ports + 1;
 
 
 		list_for_each_entry(s_rt, &m_rt->slave_rt_list, m_rt_node) {
