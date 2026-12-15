@@ -67,9 +67,22 @@ mmrm="$modules/mmrm/Module.symvers"
 synx="$modules/synx/Module.symvers"
 camera_log="$modules/cameralog/Module.symvers"
 abi_flags='-fstrict-flex-arrays=0 -fno-sanitize=array-bounds,local-bounds'
+# CONFIG_MSM_GLOBAL_SYNX must be visible to the camera build so cam_sync
+# registers its CSL bind ops with synx-driver (stock camera.ko imports
+# synx_register_ops/synx_deregister_ops). The in-tree synx include path from
+# camera/Kbuild does not exist in 6.18, so point at the external module.
 build_module camera "$mmrm $synx $camera_log" CAMERA_KERNEL_ROOT="$ext/camera" \
     KERNEL_ROOT="$root" CONFIG_ARCH_KALAMA=y BOARD_PLATFORM=kalama UBSAN_SANITIZE=n \
-    EXTRA_CFLAGS="-DCAM_VERMEER_ONLY -I$ext/camera/compat -I$ext/camera/compat/uapi -I$ext/mmrm/compat -I$ext/synx/include $abi_flags"
+    CONFIG_MSM_GLOBAL_SYNX=m \
+    EXTRA_CFLAGS="-DCONFIG_MSM_GLOBAL_SYNX=1 -DCAM_VERMEER_ONLY -I$ext/camera/compat -I$ext/camera/compat/uapi -I$ext/mmrm/compat -I$ext/synx -I$ext/synx/include $abi_flags"
+# A make variable alone does not enable IS_REACHABLE() in external modules.
+camera_imports=$(llvm-nm --undefined-only "$modules/camera/camera.ko")
+for symbol in synx_register_ops synx_deregister_ops; do
+    if ! grep -Eq "[[:space:]]U[[:space:]]+$symbol\$" <<< "$camera_imports"; then
+        echo "ERROR: camera.ko lacks required Synx import $symbol" >&2
+        exit 1
+    fi
+done
 build_module eva "$mmrm $synx" EVA_ROOT="$ext/eva" SYNX_ROOT="$ext/synx" \
     CONFIG_ARCH_KALAMA=y UBSAN_SANITIZE=n EXTRA_CFLAGS="$abi_flags"
 build_module video "$mmrm" VIDEO_ROOT="$ext/video" CONFIG_ARCH_KALAMA=y \
