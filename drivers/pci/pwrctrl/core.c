@@ -10,6 +10,9 @@
 #include <linux/pci-pwrctrl.h>
 #include <linux/property.h>
 #include <linux/slab.h>
+#include <linux/soc/qcom/vermeer_pcie.h>
+
+#include "../pci.h"
 
 static int pci_pwrctrl_notify(struct notifier_block *nb, unsigned long action,
 			      void *data)
@@ -38,21 +41,17 @@ static int pci_pwrctrl_notify(struct notifier_block *nb, unsigned long action,
 	return NOTIFY_DONE;
 }
 
-extern unsigned int pci_rescan_bus_bridge_resize(struct pci_dev *bridge);
-
 static void rescan_work_func(struct work_struct *work)
 {
 	struct pci_pwrctrl *pwrctrl = container_of(work,
 						   struct pci_pwrctrl, work);
-	struct pci_bus *bus = to_pci_host_bridge(pwrctrl->dev->parent)->bus;
-	struct pci_dev *dev;
+	struct pci_dev *bridge;
 
 	pci_lock_rescan_remove();
-	list_for_each_entry(dev, &bus->devices, bus_list) {
-		if (dev->subordinate)
-			pci_rescan_bus_bridge_resize(dev);
-	}
-	pci_rescan_bus(bus);
+	bridge = vermeer_pcie_rescan_bridge(pwrctrl->dev);
+	if (bridge)
+		pci_rescan_bus_bridge_resize(bridge);
+	pci_rescan_bus(to_pci_host_bridge(pwrctrl->dev->parent)->bus);
 	pci_unlock_rescan_remove();
 }
 

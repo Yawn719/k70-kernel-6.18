@@ -13,6 +13,8 @@
 extern phys_addr_t __fdt_pointer __initdata;
 extern u64 __cacheline_aligned boot_args[4];
 
+bool __init arm64_override_fdt(void **virt, phys_addr_t *phys);
+
 static inline bool arch_parse_debug_rodata(char *arg)
 {
 	extern bool rodata_enabled;

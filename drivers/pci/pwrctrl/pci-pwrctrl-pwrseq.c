@@ -11,6 +11,7 @@
 #include <linux/property.h>
 #include <linux/pwrseq/consumer.h>
 #include <linux/slab.h>
+#include <linux/soc/qcom/vermeer_pcie.h>
 #include <linux/types.h>
 
 struct pci_pwrctrl_pwrseq_data {
@@ -43,6 +44,9 @@ static int pci_pwrctrl_pwrseq_qcm_wcn_validate_device(struct device *dev)
 	 */
 	if (!device_property_present(dev, "vddaon-supply"))
 		return -ENODEV;
+
+	if (vermeer_pcie_defer_power(dev))
+		return -EPROBE_DEFER;
 
 	return 0;
 }

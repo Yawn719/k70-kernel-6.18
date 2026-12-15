@@ -24,7 +24,7 @@
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/stringhash.h>
-#include <linux/vermeer_diag.h>
+#include <linux/clk-snapshot.h>
 
 #include "clk.h"
 
@@ -407,138 +407,6 @@ struct clk_hw *clk_hw_get_parent(const struct clk_hw *hw)
 }
 EXPORT_SYMBOL_GPL(clk_hw_get_parent);
 
-static void k70_clk_walk_leaves(struct clk_core *core, char *buf, size_t sz,
-				int *pos, int depth)
-{
-	struct clk_core *child;
-	bool child_prepared = false;
-
-	if (!core || !core->prepare_count || depth > 10 || *pos >= (int)sz - 24)
-		return;
-	hlist_for_each_entry(child, &core->children, child_node) {
-		if (child->prepare_count) {
-			child_prepared = true;
-			k70_clk_walk_leaves(child, buf, sz, pos, depth + 1);
-		}
-	}
-	if (!child_prepared)
-		*pos += scnprintf(buf + *pos, sz - *pos, "%s(%u/%u) ",
-				  core->name, core->prepare_count,
-				  core->enable_count);
-}
-
-static struct clk_core *k70_clk_find_by_name(struct hlist_head *head,
-					     const char *name, int depth)
-{
-	struct clk_core *core, *found;
-
-	if (depth > 6)
-		return NULL;
-	hlist_for_each_entry(core, head, child_node) {
-		if (core->name && !strcmp(core->name, name))
-			return core;
-		found = k70_clk_find_by_name(&core->children, name, depth + 1);
-		if (found)
-			return found;
-	}
-	return NULL;
-}
-
-void k70_clk_snap_bi_tcxo(char *buf, size_t sz);
-void k70_clk_snap_bi_tcxo(char *buf, size_t sz)
-{
-	struct clk_core *xo;
-	int pos = 0;
-
-	buf[0] = '\0';
-	xo = k70_clk_find_by_name(&clk_root_list, "bi_tcxo", 0);
-	if (!xo) {
-		scnprintf(buf, sz, "bi_tcxo_not_found");
-		return;
-	}
-	pos += scnprintf(buf + pos, sz - pos, "bi_tcxo(%u/%u): ",
-			 xo->prepare_count, xo->enable_count);
-	if (xo->prepare_count)
-		k70_clk_walk_leaves(xo, buf, sz, &pos, 0);
-	else
-		pos += scnprintf(buf + pos, sz - pos, "OFF");
-}
-
-/* Keep the snapshot off the suspend stack and print only after idle. */
-#define VERMEER_XO_ENTRIES 64
-static struct {
-	char name[64];
-	unsigned int prepared;
-	bool held;
-} vermeer_xo[VERMEER_XO_ENTRIES];
-static unsigned int vermeer_xo_count;
-static bool vermeer_xo_truncated;
-
-static void vermeer_xo_collect(struct clk_core *core, unsigned int depth)
-{
-	struct clk_core *child;
-	unsigned int children = 0;
-	unsigned int i;
-
-	if (!core->prepare_count)
-		return;
-	if (depth > 16 || vermeer_xo_count == ARRAY_SIZE(vermeer_xo)) {
-		vermeer_xo_truncated = true;
-		return;
-	}
-
-	hlist_for_each_entry(child, &core->children, child_node) {
-		if (child->prepare_count) {
-			children++;
-			vermeer_xo_collect(child, depth + 1);
-		}
-	}
-
-	/* A prepared child takes one reference on its parent. */
-	if (core->prepare_count <= children)
-		return;
-	if (vermeer_xo_count == ARRAY_SIZE(vermeer_xo)) {
-		vermeer_xo_truncated = true;
-		return;
-	}
-
-	i = vermeer_xo_count++;
-	strscpy(vermeer_xo[i].name, core->name, sizeof(vermeer_xo[i].name));
-	vermeer_xo[i].prepared = core->prepare_count - children;
-	vermeer_xo[i].held = core->need_sync && !core->boot_ref_released;
-}
-
-void vermeer_xo_s2idle(bool entering)
-{
-	struct clk_core *xo;
-	unsigned int i;
-
-	if (!of_machine_is_compatible("xiaomi,vermeer"))
-		return;
-
-	if (!entering) {
-		pr_info("K70XO: refs=%u incomplete=%d\n",
-			vermeer_xo_count, vermeer_xo_truncated);
-		for (i = 0; i < vermeer_xo_count; i++)
-			pr_info("K70XO: %s direct=%u boot_hold=%d\n",
-				vermeer_xo[i].name, vermeer_xo[i].prepared,
-				vermeer_xo[i].held);
-		return;
-	}
-
-	/* Noirq suspend must not wait for a frozen clock consumer. */
-	vermeer_xo_count = 0;
-	vermeer_xo_truncated = true;
-	if (!mutex_trylock(&prepare_lock))
-		return;
-	xo = k70_clk_find_by_name(&clk_root_list, "bi_tcxo", 0);
-	if (xo) {
-		vermeer_xo_truncated = false;
-		vermeer_xo_collect(xo, 0);
-	}
-	mutex_unlock(&prepare_lock);
-}
-
 static struct clk_core *clk_core_lookup(const char *name)
 {
 	struct clk_core *core;
@@ -556,6 +424,52 @@ static struct clk_core *clk_core_lookup(const char *name)
 
 	return NULL;
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER
+/* Report prepared descendants before their parent. Each prepared child
+ * contributes one reference to the parent, regardless of its own count.
+ */
+static int clk_visit_prepared(struct clk_core *core, unsigned int depth,
+			      clk_snapshot_fn visit, void *data)
+{
+	struct clk_snapshot sample = {
+		.name = core->name,
+		.depth = depth,
+		.prepared = core->prepare_count,
+		.enabled = READ_ONCE(core->enable_count),
+		.boot_hold = core->need_sync && !core->boot_ref_released,
+	};
+	struct clk_core *child;
+	int ret;
+
+	if (depth > 16)
+		return -EOVERFLOW;
+
+	hlist_for_each_entry(child, &core->children, child_node) {
+		if (!child->prepare_count)
+			continue;
+		sample.children++;
+		ret = clk_visit_prepared(child, depth + 1, visit, data);
+		if (ret)
+			return ret;
+	}
+	return visit(&sample, data);
+}
+
+int clk_snapshot_prepared(const char *name, clk_snapshot_fn visit, void *data)
+{
+	struct clk_core *core;
+	int ret;
+
+	/* A clock consumer holding the lock may already be frozen. */
+	if (!mutex_trylock(&prepare_lock))
+		return -EBUSY;
+	core = clk_core_lookup(name);
+	ret = core ? clk_visit_prepared(core, 0, visit, data) : -ENOENT;
+	mutex_unlock(&prepare_lock);
+	return ret;
+}
+#endif
 
 #ifdef CONFIG_OF
 static int of_parse_clkspec(const struct device_node *np, int index,

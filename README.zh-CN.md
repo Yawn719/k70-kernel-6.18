@@ -4,14 +4,21 @@
 
 | 位置 | 内容 |
 | --- | --- |
-| [drivers/platform/xiaomi/vermeer](drivers/platform/xiaomi/vermeer/) | 内嵌 DTB 与 ABL 参数、休眠回调、LPASS、PCIe 交接、指纹、SMCInvoke 和 NFC |
+| [drivers/platform/xiaomi/vermeer](drivers/platform/xiaomi/vermeer/) | 内嵌 DTB 与 ABL 参数、挂载策略、XO 诊断、休眠回调、LPASS、PCIe 交接与 WLAN 上电、指纹、SMCInvoke 和 NFC |
 | [vendor/xiaomi/vermeer](vendor/xiaomi/vermeer/README.zh-CN.md) | 媒体与网络模块源码、加载清单、模块构建和 EROFS 打包脚本 |
-| [fs/vermeer_mount.c](fs/vermeer_mount.c) | 依赖 VFS 内部接口的首阶段挂载和标签校验 |
+| [fs/vermeer_mount.c](fs/vermeer_mount.c) | 封装挂载、创建目录、删除临时节点等 VFS 内部接口 |
 | [vermeer-assets](vermeer-assets/) | 设备树、initramfs、基础 EROFS 和音频、显示策略 |
 
 WALT 通过 `android_rvh_update_rq_clock_pelt` 读取未缩放的任务时钟增量，保留 PELT 原有行为。休眠通过 `power:suspend_resume` 跟踪每次 s2idle 的 MC0 窗口与设备恢复后的音频解锁。XO 和 DSP 采样使用 `platform_s2idle_ops` 的 prepare_late 和 restore_early，覆盖整个循环。平台测试提前退出时也可能采样，不能据此认定实际进入休眠。
 
-早期 DTB 选择、挂载、PCIe 扫描锁和时钟树遍历仍依赖子系统内部接口。关闭设备开关不会撤销其他子系统已有的移植改动。
+### 平台与内核的接口
+
+- ARM64 在扫描 FDT 前调用弱符号 `arm64_override_fdt()`。默认保留引导程序传入的设备树。Vermeer 的 [boot.c](drivers/platform/xiaomi/vermeer/boot.c) 合并 ABL 参数，成功后使用内嵌 DTB 并跳过原 fixmap 的只读重映射。
+- [mount.c](drivers/platform/xiaomi/vermeer/mount.c) 负责首阶段挂载、标签校验和固件就绪通知。VFS 在 `do_mount()` 返回后同步调用 `vermeer_mount_complete()`，传递原始返回值。这里可能再次挂载，不能在持有挂载锁的 tracepoint 内执行。
+- [pwrctrl.c](drivers/platform/xiaomi/vermeer/pwrctrl.c) 只匹配 Vermeer 上 SM8550 控制器的 WCN7850。首次扫描期间电源驱动返回 `-EPROBE_DEFER`，高通控制器在 `post_init` 发布就绪状态，控制器绑定成功后由驱动核心重试。重新扫描时仅允许调整 WLAN 所在的空桥，使用 PCI 原有的扫描锁。该路径依赖内建的 `PCIE_QCOM` 和 `PCI_PWRCTRL_PWRSEQ`。
+- [clock.c](drivers/platform/xiaomi/vermeer/clock.c) 通过 `clk_snapshot_prepared()` 读取 XO 子树。回调在时钟准备锁下只复制快照，不能重入时钟框架。拿不到锁时跳过采样，唤醒后检查 `K70XO` 的 `incomplete` 字段。
+
+实机回归时分别检查冷启动的 WLAN 枚举与联网、首阶段挂载和固件就绪、联网 s2idle 唤醒后的 WLAN 重连与 XO 记录。关闭设备开关不会撤销其他子系统已有的移植改动。
 
 ## 历史参考
 

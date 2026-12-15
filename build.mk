@@ -60,7 +60,7 @@ config: toolchain
 		{ echo 'Refusing to overwrite non-symlink vermeer-assets' >&2; exit 1; }
 	@if [ "$$(readlink "$(out)/vermeer-assets")" != "$(initial_assets)" ]; then \
 		ln -sfnT "$(initial_assets)" "$(out)/vermeer-assets" && \
-		rm -f "$(out)/fs/vermeer_mount.o"; \
+		rm -f "$(out)/drivers/platform/xiaomi/vermeer/mount.o"; \
 	fi
 	@cat $(config_dir)/vermeer_defconfig $(fragments) > "$(config)"
 ifeq ($(GKI_DDK_COMPAT),1)
