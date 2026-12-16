@@ -37,6 +37,12 @@ OS4.0.3.0 上，SurfaceFlinger 在 `drawSrcImageLayers` 预热 384×384、格式
 
 DDK 模式提供 `VENDOR_IMAGE` 时，构建用 dump.erofs 检查目标 ROM 的服务路径、声明和 VINTF 文件，从该 ROM 的 init.qcom.rc 生成启动配置，保留其余厂商规则。省略时使用基础 EROFS 的配置。OS4.0.0.24 和 OS4.0.3.0 两份移植包的 vendor 分别为 OS3.0.303.0 和 OS3.0.307.0，两者都使用同一路径的原厂 HIDL 2.4 显示服务。其他 ROM 仍需检查 SELinux 标签、HAL 依赖和实际显示效果。
 
+### Wi-Fi HAL
+
+[hal/wifi/vermeer_wifi_hal.cpp](hal/wifi/vermeer_wifi_hal.cpp) 实现面向主线 `ath12k`（WCN7850）的 Android `nl80211` Wi-Fi 厂商 HAL 与 `DriverTool` ABI。相对基础 EROFS 内的旧库，补充了 `wifi_get_supported_radio_combinations_matrix`（上报 2×2 的 2.4G/5G/6G DBS 与 5G+5G HBS 射频组合）、`WIFI_FEATURE_ADDITIONAL_STA` / `WIFI_FEATURE_AP_STA` 特性位、并发矩阵以及射频模式变更回调，用于配合内核双 STA 并发支持双 WLAN 加速。
+
+构建由 `scripts/build_wifi_hal.py` 使用仓库工具链生成 `$(OUT_DIR)/hal/libwifi-hal.so`（不依赖外部 NDK），校验 `SONAME`、`@LIBC` 符号版本和全部导出符号后，由 `scripts/overlay.py` 原地替换覆盖层的 `lib64/libwifi-hal.so`，保留原 inode 属主、权限与 SELinux 标签。也可通过 `WIFI_HAL_LIB=/path/to/libwifi-hal.so` 覆盖。
+
 ## 构建顺序和 ABI
 
 从内核仓库根目录运行以下命令。默认 DDK 构建使用当次内核的符号表，单独运行 `modules_prepare` 无法生成所需 CRC。

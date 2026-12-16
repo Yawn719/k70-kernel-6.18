@@ -105,7 +105,7 @@ def configure_init(text):
     return result
 
 
-def patch_vendor(root, composer, vendor_image, allow_userdata_format):
+def patch_vendor(root, composer, wifi_hal, vendor_image, allow_userdata_format):
     # System init owns debug.renderengine.*. Select the default before
     # SurfaceFlinger primes image textures, preserving an explicit backend.
     system_rc = root / "hevc-init.rc"
@@ -161,6 +161,17 @@ def patch_vendor(root, composer, vendor_image, allow_userdata_format):
         raise ValueError("Missing Composer3 service in overlay")
     target.write_bytes(service)
 
+    if wifi_hal is not None:
+        hal_bytes = wifi_hal.read_bytes()
+        if (hal_bytes[:6] != b"\x7fELF\x02\x01" or hal_bytes[16:20] != b"\x03\0\xb7\0" or
+                b"init_wifi_vendor_hal_func_table\0" not in hal_bytes):
+            raise ValueError(f"{wifi_hal}: expected an arm64 Android libwifi-hal.so")
+        hal_target = root / "lib64/libwifi-hal.so"
+        if not hal_target.is_file() or hal_target.is_symlink():
+            raise ValueError("Missing lib64/libwifi-hal.so in overlay")
+        # Preserve original inode, ownership (1000:1000), mode (0644) and security.selinux xattr.
+        hal_target.write_bytes(hal_bytes)
+
 
 def install_modules(root, sources, module_dir):
     for name, source in sources.items():
@@ -174,7 +185,7 @@ def install_modules(root, sources, module_dir):
         shutil.copyfile(stripped, target)
 
 
-def main(out, composer, modules, vendor_image, allow_userdata_format):
+def main(out, composer, wifi_hal, modules, vendor_image, allow_userdata_format):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
         raise ValueError("Duplicate vendor module names")
@@ -189,7 +200,7 @@ def main(out, composer, modules, vendor_image, allow_userdata_format):
         # fsck.erofs may report success when chown failed.
         if "failed to change ownership" in result.stderr.lower():
             raise RuntimeError("Cannot preserve EROFS ownership")
-        patch_vendor(root, composer, vendor_image, allow_userdata_format)
+        patch_vendor(root, composer, wifi_hal, vendor_image, allow_userdata_format)
         install_modules(root, sources, out / "vendor-modules")
         image = root.parent / dest.name
         # A random filesystem UUID invalidates the kernel .incbin on every run.
@@ -205,6 +216,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--composer", type=Path, required=True)
+    parser.add_argument("--wifi-hal", type=Path)
     parser.add_argument("--vendor-image", type=Path)
     parser.add_argument("--allow-userdata-format", action="store_true",
                         help="Allow Android to format userdata on mount failure (data loss risk)")

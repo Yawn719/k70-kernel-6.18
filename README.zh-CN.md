@@ -5,7 +5,7 @@
 | 位置 | 内容 |
 | --- | --- |
 | [drivers/platform/xiaomi/vermeer](drivers/platform/xiaomi/vermeer/) | 板级 DTB 与 ABL 参数、挂载策略、XO 诊断、面板与 DPU 刷新率同步、Wi-Fi 并发与 WoWLAN 策略、休眠回调、LPASS、PCIe 交接与 WLAN 上电、指纹、SMCInvoke 和 NFC |
-| [vendor/xiaomi/vermeer](vendor/xiaomi/vermeer/README.zh-CN.md) | 媒体与网络模块源码、加载清单、模块构建、Composer3 服务和 EROFS 打包脚本 |
+| [vendor/xiaomi/vermeer](vendor/xiaomi/vermeer/README.zh-CN.md) | 媒体与网络模块源码、加载清单、模块构建、Composer3 服务、Wi-Fi HAL 和 EROFS 打包脚本 |
 | [fs/vermeer_mount.c](fs/vermeer_mount.c) | 封装挂载、创建目录、删除临时节点等 VFS 内部接口 |
 | [vermeer-assets](vermeer-assets/) | 设备树、initramfs、基础 EROFS 和音频策略 |
 
