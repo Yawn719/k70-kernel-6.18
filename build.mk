@@ -11,6 +11,9 @@ GKI_DDK_COMPAT ?= 1
 BUILD_MODULES ?= 0
 LOG_BUF_SHIFT ?= 21
 BOOT_IMAGE_SIZE ?= 100663296
+ifeq ($(origin VENDOR_BOOT_BASE),undefined)
+ROM_DIR ?= $(root)/rom-images
+endif
 ifneq ($(strip $(ROM_DIR)),)
 VENDOR_BOOT_BASE ?= $(ROM_DIR)/vendor_boot.img
 ifeq ($(origin INIT_BOOT_BASE),undefined)
@@ -57,7 +60,8 @@ endif
 	@sha256sum $(if $(filter 1,$(split)),"$(out)/vendor_boot.img") "$(out)/boot.img" "$(out)/$(init_boot)"
 
 help:
-	@echo "Use ROM_DIR=/path/to/images for split boot and vendor_boot in a separate OUT_DIR"
+	@echo "Default ROM inputs: $(ROM_DIR); select another with ROM_DIR=/path/to/images"
+	@echo "Standalone boot: ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone"
 	@echo "Device only: make -f build.mk repair-wqhd [ADB=adb.exe]"
 	@echo 'make -f build.mk [-jN] [all|config|kernel|vendor-modules|overlay|image|images]'
 	@echo 'OUT_DIR=$(out) GKI_DDK_COMPAT=$(GKI_DDK_COMPAT) BUILD_MODULES=$(BUILD_MODULES)'
