@@ -89,6 +89,21 @@
 
 	pmic-glink {
 		compatible = "qcom,sm8550-pmic-glink", "qcom,pmic-glink";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		connector@0 {
+			compatible = "usb-c-connector";
+			reg = <0>;
+			power-role = "dual";
+			data-role = "dual";
+
+			port {
+				vermeer_usb_c_hs: endpoint {
+					remote-endpoint = <&vermeer_dwc3_hs>;
+				};
+			};
+		};
 	};
 
 	wcn7850-pmu {
@@ -3908,7 +3923,9 @@
 
 		usb@a600000 {
 			qcom,select-utmi-as-pipe-clk;
-			dr_mode = "peripheral";
+			dr_mode = "otg";
+			usb-role-switch;
+			role-switch-default-mode = "peripheral";
 			maximum-speed = "high-speed";
 			compatible = "qcom,sm8550-dwc3", "qcom,snps-dwc3";
 			reg = <0x00 0xa600000 0x00 0xfc100>;
@@ -3946,7 +3963,8 @@
 				port@0 {
 					reg = <0x00>;
 
-					endpoint {
+					vermeer_dwc3_hs: endpoint {
+						remote-endpoint = <&vermeer_usb_c_hs>;
 					};
 				};
 

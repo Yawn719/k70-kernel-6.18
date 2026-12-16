@@ -86,6 +86,13 @@ LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。
 
 使用 `./build.sh` 构建配套启动镜像。DDK 模式从 `build.config.constants` 读取 KMI 代数，并重编 EROFS 内的 IPA、相机和媒体模块。历史 #270 r4 实机记录和原始校验值适用于该版本的参考镜像。
 
+## zram、OTG 和首次预览
+
+- Vermeer 将 zram 和 zsmalloc 编入内核。系统负责设置容量、写回设备和启用 swap。使用 `cat /proc/swaps` 核对实际启用情况，`cat /sys/block/zram0/comp_algorithm` 中的方括号标出当前算法。不要对正在使用的交换盘执行重置或写入测试。
+- zram 的默认 LZ4 后端使用 [LZ4 v1.11.1](https://github.com/lz4/lz4/releases/tag/v1.11.1) 的独立块编解码器，保留内核其余用户的 LZ4 接口。共享 Zstandard 库由 [Zstandard v1.6.0](https://github.com/facebook/zstd/releases/tag/v1.6.0) 的 `contrib/linux-kernel` 生成，同时用于压缩文件系统。LZO 和 LZO-RLE 沿用内核实现。
+- USB-C 通过 PMIC GLINK UCSI 通知 DWC3 切换角色，保留 USB 2.0 高速模式。改动 `vermeer-assets/vermeer.dts` 后用 `dtc -I dts -O dtb -o vermeer-assets/vermeer.dtb vermeer-assets/vermeer.dts` 更新内嵌设备树。实机检查 U 盘挂载、安全移除和重新接回电脑后的 ADB。
+- [overlay.py](vendor/xiaomi/vermeer/scripts/overlay.py) 在打包时更新 vold 的 USB 路径，并将 CamX 的 `numPCRsBeforeStreamOn` 调为 3。比较相同光照与取景下首次和再次打开原厂相机时 `dumpsys media.camera` 的前五秒预览帧数与最大帧间隔。
+
 ## 休眠与唤醒
 
 Vermeer 暂时默认使用 `s2idle`，以避开实机出现卡死重启的 PSCI `deep` 路径。`cat /sys/power/mem_sleep` 可检查当前模式（方括号表示选中项）；`deep` 仍保留，避免把临时稳定性措施当成深睡根因修复。`s2idle` 的长时待机耗电需另行实测。

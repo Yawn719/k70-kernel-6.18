@@ -1,8 +1,18 @@
 #include <linux/kernel.h>
-#include <linux/lz4.h>
+#include <linux/string.h>
 #include <linux/vmalloc.h>
 
 #include "backend_lz4.h"
+
+/* Keep the freestanding block codec private, without changing lib/lz4 ABI. */
+#define LZ4_FREESTANDING 1
+#define LZ4_memcpy memcpy
+#define LZ4_memmove memmove
+#define LZ4_memset memset
+#define LZ4LIB_VISIBILITY static __maybe_unused
+#define LZ4_PUBLISH_STATIC_FUNCTIONS
+#define LZ4_DISABLE_DEPRECATE_WARNINGS
+#include "lz4/lz4.c"
 
 static void lz4_release_params(struct zcomp_params *params)
 {
@@ -47,9 +57,7 @@ static void lz4_destroy(struct zcomp_ctx *ctx)
 
 static int lz4_create(struct zcomp_params *params, struct zcomp_ctx *ctx)
 {
-	BUILD_BUG_ON(sizeof(LZ4_stream_t) != LZ4_MEM_COMPRESS);
-
-	ctx->context = vmalloc(LZ4_MEM_COMPRESS);
+	ctx->context = vmalloc(sizeof(LZ4_stream_t));
 	if (!ctx->context)
 		return -ENOMEM;
 	return 0;
@@ -61,9 +69,9 @@ static int lz4_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 	int ret;
 
 	if (!params->drv_data) {
-		ret = LZ4_compress_fast(req->src, req->dst, req->src_len,
-					req->dst_len, params->level,
-					ctx->context);
+		ret = LZ4_compress_fast_extState(ctx->context, req->src, req->dst,
+						 req->src_len, req->dst_len,
+						 params->level);
 	} else {
 		/* Cstrm needs to be reset */
 		memcpy(ctx->context, params->drv_data, sizeof(LZ4_stream_t));
@@ -85,7 +93,7 @@ static int lz4_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 	ret = LZ4_decompress_safe_usingDict(req->src, req->dst, req->src_len,
 					    req->dst_len, params->dict,
 					    params->dict_sz);
-	if (ret < 0)
+	if (ret != req->dst_len)
 		return -EINVAL;
 	return 0;
 }

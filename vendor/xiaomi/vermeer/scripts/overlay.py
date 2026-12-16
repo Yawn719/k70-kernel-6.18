@@ -29,9 +29,21 @@ def patch_vendor(root):
     with rc.open("a") as stream:
         stream.write("\n" + (BOARD / "init/restore-wqhd.rc").read_text())
 
+    # This DT exposes the DWC3 directly under soc, without the downstream ssusb bus.
+    fstab = root / "fstab.qcom"
+    old_bus = "/devices/platform/soc/*.ssusb/*.dwc3/"
+    otg, = (line for line in fstab.read_text().splitlines()
+            if line.startswith(old_bus) and "voldmanaged=usbotg:" in line)
+    replace_line(fstab, otg, otg.replace(old_bus, "/devices/platform/soc/a600000.dwc3/"))
+
+    # Prime the 30 fps pipeline before streaming so cold HAL setup has two
+    # buffered frame intervals to finish instead of starving the first request.
+    replace_line(root / "camxoverridesettings.txt", "numPCRsBeforeStreamOn=1",
+                 "numPCRsBeforeStreamOn=3")
+
     persist = "/dev/block/bootdevice/by-name/persist\t/mnt/vendor/persist\text4\t"
     flags = "noatime,nosuid,nodev,barrier=1"
-    replace_line(root / "fstab.qcom", persist + "ro," + flags + ",noload\twait",
+    replace_line(fstab, persist + "ro," + flags + ",noload\twait",
                  persist + flags + "\twait,check")
 
     # Inherit vendor_configs_file and ownership from a sibling policy.
