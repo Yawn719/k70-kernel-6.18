@@ -130,7 +130,11 @@ LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。
 
 Vermeer 暂时默认使用 `s2idle`，以避开实机出现卡死重启的 PSCI `deep` 路径。`cat /sys/power/mem_sleep` 可检查当前模式（方括号表示选中项）；`deep` 仍保留，避免把临时稳定性措施当成深睡根因修复。`s2idle` 的长时待机耗电需另行实测。
 
-电脑通过 USB 建立数据会话后，DWC3 会主动拒绝系统休眠，以免中途断开会话。待机测试应拔掉数据线；休眠时无线 ADB 离线不等于手机卡死，应以唤醒后的启动 ID、休眠计数及日志为准。
+电脑通过 USB 建立数据会话后，Vermeer 在 `s2idle` 中保留已配置的 DWC3 设备端连接、时钟和互连请求，使用控制器中断唤醒系统。若无法配置唤醒，则取消本次休眠。其他系统休眠模式仍保护已连接的会话。保留 USB 供电不等于控制器进入低功耗状态。
+
+当首个唤醒中断是已保留连接的 DWC3 中断时，恢复阶段给用户空间 1 秒处理窗口，不按连接状态周期续期。Vermeer 的内建 FunctionFS 在 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次端点打开进程的直接子进程。存在存活的无控制终端子进程且 USB 仍在线时续期。空读请求和闲置 PTY 不续期。此判据无法区分同一 adbd 的无线命令，也不覆盖静默的 PTY 命令或无子进程的内部服务。
+
+验证时先记录启动 ID、`/sys/power/suspend_stats/` 中的成功和失败计数、`vermeer-usb-session` 的 `event_count` 及 USB 配置状态。熄屏后停止 ADB 轮询，再从电脑发起一次有超时的查询，核对唤醒、休眠计数和 USB 重新绑定日志。另测拔线后的休眠和重插枚举。无线 ADB 离线本身不能判定手机卡死。
 
 保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y`：Vermeer 的 `a9c000.serial` 是 GENI 调试 UART，关闭此选项会导致它无法绑定驱动，使电源域、时钟和互连驱动的 `sync_state()` 无法完成。Vermeer 的 bootloader 已传入 `qcom_geni_serial.con_enabled=0`；驱动据此跳过常规 printk 串口发送，保留 UART 注册、设备电源管理、内核环形日志和 ramoops。Oops/panic 时仍尝试串口输出；未传该参数的设备维持原行为。
 

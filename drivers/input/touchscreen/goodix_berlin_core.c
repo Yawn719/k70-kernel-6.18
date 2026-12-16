@@ -857,7 +857,6 @@ static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
 	int fod_hit = 0;
 	u16 fod_x = 0, fod_y = 0;
 	u16 fod_w = 0;
-	int prev_fod = atomic_read(&cd->fod_press_status);
 
 	for (i = 0; i < n; i++) {
 		t = &touch_data[i];
@@ -919,10 +918,9 @@ static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
 		}
 	}
 
-	if (fod_hit && !prev_fod) {
-		input_report_key(cd->input_dev, GOODIX_BTN_INFO_FOD, 1);
-	} else if (!fod_hit && prev_fod) {
-		input_report_key(cd->input_dev, GOODIX_BTN_INFO_FOD, 0);
+	/* The HAL can write fod_press_status independently of the input key. */
+	input_report_key(cd->input_dev, GOODIX_BTN_INFO_FOD, fod_hit);
+	if (!fod_hit) {
 		input_report_abs(cd->input_dev, ABS_MT_WIDTH_MAJOR, 0);
 		input_report_abs(cd->input_dev, ABS_MT_WIDTH_MINOR, 0);
 	}
@@ -966,6 +964,7 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 
 static int goodix_berlin_request_handle_reset(struct goodix_berlin_core *cd)
 {
+	goodix_berlin_report_state(cd, 0);
 	gpiod_set_value_cansleep(cd->reset_gpio, 1);
 	usleep_range(2000, 2100);
 	gpiod_set_value_cansleep(cd->reset_gpio, 0);
@@ -1138,8 +1137,9 @@ static int goodix_berlin_suspend(struct device *dev)
 {
 	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
 
-	goodix_update_fod_press(cd, 0, 0, 0);
 	disable_irq(cd->irq);
+	/* Drain the threaded handler before dropping all contacts. */
+	goodix_berlin_report_state(cd, 0);
 	goodix_berlin_power_off(cd);
 
 	return 0;

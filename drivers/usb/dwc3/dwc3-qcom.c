@@ -18,6 +18,7 @@
 #include <linux/reset.h>
 #include <linux/iopoll.h>
 #include <linux/power_supply.h>
+#include <linux/suspend.h>
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
 #include <linux/vermeer_diag.h>
@@ -91,6 +92,7 @@ struct dwc3_qcom {
 	enum usb_role		current_role;
 	struct wakeup_source	*session_ws;
 	struct delayed_work	session_check;
+	unsigned int		session_irq;
 };
 
 #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
@@ -784,12 +786,31 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 	pm_runtime_put_noidle(qcom->dev);
 }
 
+static bool dwc3_qcom_vermeer_usb_session(struct dwc3 *dwc);
+
 static int dwc3_qcom_pm_suspend(struct device *dev)
 {
 	struct dwc3 *dwc = dev_get_drvdata(dev);
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 	bool wakeup = device_may_wakeup(dev);
 	int ret;
+
+	/*
+	 * Gadget suspend disconnects the pullup. Retain the live link and
+	 * its ICC votes in s2idle; the core IRQ signals incoming transfers.
+	 * Recheck the role here since it can change after prepare.
+	 */
+	if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	    dwc3_qcom_vermeer_usb_session(dwc)) {
+		if (!pm_runtime_active(dev) || qcom->is_suspended || !dwc->irq_gadget)
+			return -EBUSY;
+		ret = enable_irq_wake(dwc->irq_gadget);
+		if (ret)
+			return dev_err_probe(dev, ret, "cannot arm gadget wake IRQ\n");
+		qcom->session_irq = dwc->irq_gadget;
+		device_set_wakeup_path(dev);
+		return 0;
+	}
 
 	ret = dwc3_pm_suspend(&qcom->dwc);
 	if (ret)
@@ -810,6 +831,18 @@ static int dwc3_qcom_pm_resume(struct device *dev)
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 	bool wakeup = device_may_wakeup(dev);
 	int ret;
+
+	/* Also runs on unwind if another device aborts suspend. */
+	if (qcom->session_irq) {
+		ret = disable_irq_wake(qcom->session_irq);
+#ifdef CONFIG_PM_SLEEP
+		/* Let userspace drain an incoming transfer before autosuspend. */
+		if (qcom->session_ws && pm_wakeup_irq() == qcom->session_irq)
+			__pm_wakeup_event(qcom->session_ws, 1000);
+#endif
+		qcom->session_irq = 0;
+		return ret;
+	}
 
 	ret = dwc3_qcom_resume(qcom, wakeup);
 	if (ret)
@@ -892,11 +925,11 @@ static int dwc3_qcom_prepare(struct device *dev)
 	struct dwc3 *dwc = dev_get_drvdata(dev);
 
 	/*
-	 * System suspend tears down and re-enumerates this gadget.
-	 * Defer it before invoking any device suspend callbacks while a
-	 * configured USB data session is physically connected.
+	 * Only s2idle supports retaining the configured link. Other sleep
+	 * states still need the existing disconnect protection.
 	 */
-	if (dwc3_qcom_vermeer_usb_session(dwc)) {
+	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE &&
+	    dwc3_qcom_vermeer_usb_session(dwc)) {
 		struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 
 		if (qcom->session_ws)
