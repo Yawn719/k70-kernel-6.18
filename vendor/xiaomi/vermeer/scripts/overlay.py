@@ -21,7 +21,7 @@ def replace_line(path, old, new, count=-1):
     path.write_text(text.replace(old + "\n", new + "\n" if new else "", count))
 
 
-def vendor_rc(image):
+def vendor_config(image):
     def read(path):
         return subprocess.check_output(["dump.erofs", "--cat", "--path=" + path, image])
 
@@ -36,7 +36,36 @@ def vendor_rc(image):
     if (not read("/bin/hw/" + name).startswith(b"\x7fELF") or
             b"android.hardware.graphics.composer" not in read("/etc/vintf/manifest/" + name + ".xml")):
         raise ValueError("Missing vendor Composer executable or VINTF declaration")
-    return read("/etc/init/hw/init.qcom.rc").decode()
+    return read("/etc/init/hw/init.qcom.rc").decode(), read("/etc/fstab.qcom").decode()
+
+
+def userdata_policy(text, stock, allow_format):
+    def entry(source):
+        rows = [line for line in source.splitlines()
+                if line.split('#', 1)[0].split()[1:3] == ['/data', 'f2fs']]
+        if len(rows) != 1 or len(rows[0].split()) != 5:
+            raise ValueError("Expected one unambiguous F2FS /data entry")
+        device, _, _, opts, flags = rows[0].split()
+        if not device.endswith('/by-name/userdata') or 'inlinecrypt' not in opts.split(','):
+            raise ValueError("Unsupported userdata device or mount options")
+        return rows[0], flags.split(',')
+
+    line, current = entry(text)
+    _, original = entry(stock)
+    for key in ('fileencryption', 'metadata_encryption', 'keydirectory'):
+        values = [f for f in current if f.startswith(key + '=')]
+        if len(values) != 1 or values != [f for f in original if f.startswith(key + '=')]:
+            raise ValueError(f"Incompatible userdata {key}")
+    # Keep the tested kernel mount options and only import fs_mgr policy.
+    policy = ['check', 'quota', 'checkpoint=fs']
+    if allow_format:
+        policy.append('formattable')
+    if 'formattable' in current or 'checkpoint=block' in current:
+        raise ValueError("Unexpected base userdata policy")
+    if any(original.count(flag) != 1 for flag in policy):
+        raise ValueError("Missing or ambiguous ROM userdata policy")
+    extra = ''.join(',' + flag for flag in policy if flag not in current)
+    return text.replace(line, line.rstrip() + extra, 1)
 
 
 def configure_init(text):
@@ -76,7 +105,7 @@ def configure_init(text):
     return result
 
 
-def patch_vendor(root, composer, vendor_image):
+def patch_vendor(root, composer, vendor_image, allow_userdata_format):
     # System init owns debug.renderengine.*. Select the default before
     # SurfaceFlinger primes image textures, preserving an explicit backend.
     system_rc = root / "hevc-init.rc"
@@ -88,10 +117,17 @@ def patch_vendor(root, composer, vendor_image):
         system_rc.write_text(text + "\n\n" + action)
 
     rc = root / "init.qcom.rc"
-    rc.write_text(configure_init(vendor_rc(vendor_image) if vendor_image else rc.read_text()))
+    fstab = root / "fstab.qcom"
+    if vendor_image:
+        init, stock = vendor_config(vendor_image)
+        fstab.write_text(userdata_policy(fstab.read_text(), stock, allow_userdata_format))
+    else:
+        if allow_userdata_format:
+            raise ValueError("Formatting requires a matching vendor image")
+        init = rc.read_text()
+    rc.write_text(configure_init(init))
 
     # This DT exposes the DWC3 directly under soc, without the downstream ssusb bus.
-    fstab = root / "fstab.qcom"
     old_bus = "/devices/platform/soc/*.ssusb/*.dwc3/"
     otg, = (line for line in fstab.read_text().splitlines()
             if line.startswith(old_bus) and "voldmanaged=usbotg:" in line)
@@ -138,7 +174,7 @@ def install_modules(root, sources, module_dir):
         shutil.copyfile(stripped, target)
 
 
-def main(out, composer, modules, vendor_image):
+def main(out, composer, modules, vendor_image, allow_userdata_format):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
         raise ValueError("Duplicate vendor module names")
@@ -153,7 +189,7 @@ def main(out, composer, modules, vendor_image):
         # fsck.erofs may report success when chown failed.
         if "failed to change ownership" in result.stderr.lower():
             raise RuntimeError("Cannot preserve EROFS ownership")
-        patch_vendor(root, composer, vendor_image)
+        patch_vendor(root, composer, vendor_image, allow_userdata_format)
         install_modules(root, sources, out / "vendor-modules")
         image = root.parent / dest.name
         # A random filesystem UUID invalidates the kernel .incbin on every run.
@@ -170,5 +206,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--composer", type=Path, required=True)
     parser.add_argument("--vendor-image", type=Path)
+    parser.add_argument("--allow-userdata-format", action="store_true",
+                        help="Allow Android to format userdata on mount failure (data loss risk)")
     parser.add_argument("modules", nargs="+")
     main(**vars(parser.parse_args()))

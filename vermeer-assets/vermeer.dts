@@ -530,7 +530,7 @@
 				metadata {
 					status = "ok";
 					fsmgr_flags = "wait,first_stage_mount";
-					mnt_flags = "ro";
+					mnt_flags = "rw,noatime,nosuid,nodev,discard";
 					type = "f2fs";
 					dev = "/dev/block/by-name/metadata";
 					compatible = "android,metadata";
