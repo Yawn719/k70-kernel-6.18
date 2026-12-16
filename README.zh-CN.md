@@ -58,7 +58,7 @@ make -f build.mk repair-wqhd
 
 ## Android 13+ 的分离启动镜像
 
-实测这台 K70 的 `boot_a`、`boot_b` 各为 192 MiB，`vendor_boot` 每槽 96 MiB，`init_boot` 每槽 8 MiB。两份 OS4 移植包提供的 `boot_a.img` 和 `boot_b.img` 文件各为 96 MiB。构建默认将 `boot.img` 补零至 192 MiB、`vendor_boot.img` 补零至 96 MiB，镜像头保留实际载荷长度。如需匹配移植包的 96 MiB boot 文件，构建和验证时均传入 `BOOT_IMAGE_SIZE=100663296`。
+实测这台 K70 的 `boot_a`、`boot_b` 各为 192 MiB，`vendor_boot` 每槽 96 MiB，`init_boot` 每槽 8 MiB。两份 OS4 移植包提供的 `boot_a.img` 和 `boot_b.img` 文件各为 96 MiB。构建默认按 ROM 镜像文件规格补零，`boot.img` 和 `vendor_boot.img` 各为 96 MiB，`init_boot.img` 为 8 MiB。镜像头保留实际载荷长度。自定义 boot 文件大小时，构建和验证需传入相同的 `BOOT_IMAGE_SIZE`（字节）。
 
 ### 按目标 ROM 拆分（实验性）
 

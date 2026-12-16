@@ -10,7 +10,7 @@ JOBS ?= $(shell nproc)
 GKI_DDK_COMPAT ?= 1
 BUILD_MODULES ?= 0
 LOG_BUF_SHIFT ?= 21
-BOOT_IMAGE_SIZE ?= 201326592
+BOOT_IMAGE_SIZE ?= 100663296
 ifneq ($(strip $(ROM_DIR)),)
 VENDOR_BOOT_BASE ?= $(ROM_DIR)/vendor_boot.img
 ifeq ($(origin INIT_BOOT_BASE),undefined)
