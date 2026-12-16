@@ -40,7 +40,7 @@ make -f build.mk -j"$(nproc)"
 
 `./build.sh` 保留原来的调用方式和 `BUILD_LOG` 日志，参数直接传给 Make。直接调用 Make 时日志输出到终端。
 
-产物位于 `out/boot.img` 和 `out/init_boot.img`。默认启用通用 DDK 兼容配置（见下文）；设置 `GKI_DDK_COMPAT=0` 可回到不带 KASAN/CFI 对齐的旧配置。`OUT_DIR` 可以指定独立输出目录，`JOBS` 可以指定并行任务数，`BUILD_MODULES=1` 可同时编译内核树内的模块。通过 Kbuild 生成的设备和签名元数据可能不同，因此新产物的整镜像哈希可能与原实测镜像不同。
+默认从 `rom-images/` 读取目标 ROM，产物位于 `out/boot.img`、`out/vendor_boot.img` 和 `out/init_boot.img`。默认启用通用 DDK 兼容配置（见下文）；设置 `GKI_DDK_COMPAT=0` 可回到不带 KASAN/CFI 对齐的旧配置。`OUT_DIR` 可以指定独立输出目录，`JOBS` 可以指定并行任务数，`BUILD_MODULES=1` 可同时编译内核树内的模块。通过 Kbuild 生成的设备和签名元数据可能不同，因此新产物的整镜像哈希可能与原实测镜像不同。
 
 ### WQHD+ 重启后界面元素偏大
 
@@ -62,7 +62,7 @@ make -f build.mk repair-wqhd
 
 ### 按目标 ROM 拆分（实验性）
 
-将同一 Vermeer ROM 的原始 `vendor_boot.img`、`init_boot.img` 放在输入目录。可同时提供从 super 提取的非稀疏 EROFS `vendor.img`，也可以单独传 `VENDOR_IMAGE=/path/to/vendor.img`。每个 ROM 使用独立输出目录。
+将同一 Vermeer ROM 的原始 `vendor_boot.img`、`init_boot.img` 放在输入目录。默认输入目录为仓库根目录的 `rom-images/`，本地已准备 OS4.0.0.24 的输入。该目录不随 Git 提交，其他环境需自行提供同版本文件。可同时提供从 super 提取的非稀疏 EROFS `vendor.img`，也可以单独传 `VENDOR_IMAGE=/path/to/vendor.img`。每个 ROM 使用独立输出目录。
 
 ```sh
 make -f build.mk -j"$(nproc)" ROM_DIR=/path/to/images OUT_DIR=out/os4
@@ -77,7 +77,7 @@ make -f build.mk verify-boot ROM_DIR=/path/to/images OUT_DIR=out/os4
 
 ### 独立启动
 
-不指定 `ROM_DIR` 或 `VENDOR_BOOT_BASE` 时，默认构建仍将 DTB 和 EROFS 链接进内核，便于保留现有 vendor_boot。使用 `make -f build.mk OUT_DIR=out/standalone`，再用相同参数加 `verify-boot` 检查产物。两种模式均使用 8 MiB 的 init_boot 和 LZ4 legacy 压缩。核验 KernelSU 还需要 readelf、modinfo 和 modprobe。
+使用 `make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone` 构建独立启动版，将 DTB 和 EROFS 链接进内核，再用相同参数加 `verify-boot` 检查产物。两种模式均使用 8 MiB 的 init_boot 和 LZ4 legacy 压缩。核验 KernelSU 还需要 readelf、modinfo 和 modprobe。
 
 内核在使用 Vermeer 设备树时保留 bootloader 的启动参数和 initrd 地址，不在内核命令行固定 `/init` 的替代路径或 `_a` 槽位。原厂 `recovery` 镜像由 bootloader 选入，系统和恢复模式均使用外置 ramdisk。首阶段模块列表默认不加载原厂 5.15 模块，早期硬件驱动继续使用内置的 6.18 版本。
 
