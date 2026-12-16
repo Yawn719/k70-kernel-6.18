@@ -11,6 +11,20 @@ GKI_DDK_COMPAT ?= 1
 BUILD_MODULES ?= 0
 LOG_BUF_SHIFT ?= 21
 BOOT_IMAGE_SIZE ?= 100663296
+ifneq ($(strip $(ROM_ZIP)),)
+$(foreach var,ROM_DIR VENDOR_BOOT_BASE INIT_BOOT_BASE VENDOR_IMAGE,$(if $(filter-out undefined,$(origin $(var))),$(error ROM_ZIP conflicts with $(var))))
+export ROM_ZIP
+ROM_DIR := $(out)/rom-inputs
+VENDOR_IMAGE := $(ROM_DIR)/vendor.img
+.PHONY: extract-rom
+extract-rom:
+	@PYTHONPATH="$(root)" python3 "$(board)/scripts/extract_rom.py" "$$ROM_ZIP" "$(ROM_DIR)"
+config verify-boot $(VENDOR_IMAGE): | extract-rom
+else
+.PHONY: extract-rom
+extract-rom:
+	@echo 'Supply ROM_ZIP=/path/to/vermeer.zip' >&2; exit 1
+endif
 ifeq ($(origin VENDOR_BOOT_BASE),undefined)
 ROM_DIR ?= $(root)/rom-images
 endif
@@ -60,6 +74,7 @@ endif
 	@sha256sum $(if $(filter 1,$(split)),"$(out)/vendor_boot.img") "$(out)/boot.img" "$(out)/$(init_boot)"
 
 help:
+	@echo 'ROM_ZIP=/path/to/vermeer.zip OUT_DIR=out/os4 [extract-rom for inputs only]'
 	@echo "Default ROM inputs: $(ROM_DIR); select another with ROM_DIR=/path/to/images"
 	@echo "Standalone boot: ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone"
 	@echo "Device only: make -f build.mk repair-wqhd [ADB=adb.exe]"
