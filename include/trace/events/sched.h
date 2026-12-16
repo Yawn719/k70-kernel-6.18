@@ -300,14 +300,18 @@ TRACE_EVENT(sched_migrate_task,
 	defined(CONFIG_ANDROID_VENDOR_OEM_DATA)
 TRACE_EVENT(sched_walt_downshift,
 	TP_PROTO(pid_t pid, int prev, int candidate, unsigned long demand,
-		 unsigned long capacity, const char *reason),
-	TP_ARGS(pid, prev, candidate, demand, capacity, reason),
+		 unsigned long capacity, const char *reason, unsigned long prev_delta,
+		 unsigned long best_delta, unsigned int margin),
+	TP_ARGS(pid, prev, candidate, demand, capacity, reason, prev_delta, best_delta, margin),
 	TP_STRUCT__entry(
 		__field(pid_t, pid)
 		__field(int, prev)
 		__field(int, candidate)
 		__field(unsigned long, demand)
 		__field(unsigned long, capacity)
+		__field(unsigned long, prev_delta)
+		__field(unsigned long, best_delta)
+		__field(unsigned int, margin)
 		__string(reason, reason)
 	),
 	TP_fast_assign(
@@ -316,11 +320,15 @@ TRACE_EVENT(sched_walt_downshift,
 		__entry->candidate = candidate;
 		__entry->demand = demand;
 		__entry->capacity = capacity;
+		__entry->prev_delta = prev_delta;
+		__entry->best_delta = best_delta;
+		__entry->margin = margin;
 		__assign_str(reason);
 	),
-	TP_printk("pid=%d prev=%d candidate=%d demand=%lu capacity=%lu reason=%s",
+	TP_printk("pid=%d prev=%d candidate=%d demand=%lu capacity=%lu reason=%s prev_delta=%lu best_delta=%lu margin=%u",
 		  __entry->pid, __entry->prev, __entry->candidate,
-		  __entry->demand, __entry->capacity, __get_str(reason))
+		  __entry->demand, __entry->capacity, __get_str(reason),
+		  __entry->prev_delta, __entry->best_delta, __entry->margin)
 );
 #endif
 
