@@ -14,6 +14,8 @@ endif
 $(warning Android may format /data on mount failure; use only for clean installs)
 userdata_args := --allow-userdata-format
 endif
+WIFI_HAL_LIB ?= $(out)/hal/libwifi-hal.so
+wifi_hal_src := $(board)/hal/wifi/vermeer_wifi_hal.cpp
 header := $(root)/reference/boot-header-v4.bin
 pack := python3 $(root)/pack_boot_v4.py $(header)
 boot_overlay := $(if $(filter 1,$(GKI_DDK_COMPAT)),$(overlay),$(assets)/vendor-overlay.erofs)
@@ -37,14 +39,18 @@ release_files := $(addprefix $(modules)/,$(release_modules))
 $(release_files): vendor-modules
 	@test -f "$@"
 
+$(out)/hal/libwifi-hal.so: $(wifi_hal_src) $(board)/scripts/build_wifi_hal.py | toolchain
+	python3 "$(board)/scripts/build_wifi_hal.py" "$(wifi_hal_src)" "$@"
+
 overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
-$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(VENDOR_IMAGE) \
+$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(WIFI_HAL_LIB) $(VENDOR_IMAGE) \
 		$(board)/scripts/overlay.py $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools
 	python3 "$(board)/scripts/overlay.py" $(userdata_args) --composer "$(COMPOSER3_SERVICE)" \
+		--wifi-hal "$(WIFI_HAL_LIB)" \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
 
 images: image $(if $(filter 11,$(split)$(GKI_DDK_COMPAT)),overlay)
