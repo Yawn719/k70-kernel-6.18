@@ -218,18 +218,11 @@ static bool zram_can_store_page(struct zram *zram)
 	return !zram->limit_pages || alloced_pages <= zram->limit_pages;
 }
 
-#if PAGE_SIZE != 4096
-static inline bool is_partial_io(struct bio_vec *bvec)
+/* A block-aligned direct I/O can still span unaligned user pages. */
+static inline bool is_partial_io(const struct bio_vec *bvec)
 {
 	return bvec->bv_len != PAGE_SIZE;
 }
-#define ZRAM_PARTIAL_IO		1
-#else
-static inline bool is_partial_io(struct bio_vec *bvec)
-{
-	return false;
-}
-#endif
 
 #if defined CONFIG_ZRAM_WRITEBACK || defined CONFIG_ZRAM_MULTI_COMP
 struct zram_pp_slot {
@@ -1855,11 +1848,8 @@ static int read_from_bdev(struct zram *zram, struct page *page, u32 index,
 			  unsigned long blk_idx, struct bio *parent)
 {
 	atomic64_inc(&zram->stats.bd_reads);
-	if (!parent) {
-		if (WARN_ON_ONCE(!IS_ENABLED(ZRAM_PARTIAL_IO)))
-			return -EIO;
+	if (!parent)
 		return read_from_bdev_sync(zram, page, index, blk_idx);
-	}
 	read_from_bdev_async(zram, page, index, blk_idx, parent);
 	return 0;
 }
@@ -3091,15 +3081,16 @@ end_bio:
 	bio_endio(bio);
 }
 
+/* Track bytes, since advancing bi_sector truncates sub-sector fragments. */
 static void zram_bio_read(struct zram *zram, struct bio *bio)
 {
 	unsigned long start_time = bio_start_io_acct(bio);
 	struct bvec_iter iter = bio->bi_iter;
+	u64 pos = (u64)iter.bi_sector << SECTOR_SHIFT;
 
 	do {
-		u32 index = iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
-		u32 offset = (iter.bi_sector & (SECTORS_PER_PAGE - 1)) <<
-				SECTOR_SHIFT;
+		u32 index = pos >> PAGE_SHIFT;
+		u32 offset = offset_in_page(pos);
 		struct bio_vec bv = bio_iter_iovec(bio, iter);
 
 		bv.bv_len = min_t(u32, bv.bv_len, PAGE_SIZE - offset);
@@ -3115,7 +3106,8 @@ static void zram_bio_read(struct zram *zram, struct bio *bio)
 		mark_slot_accessed(zram, index);
 		slot_unlock(zram, index);
 
-		bio_advance_iter_single(bio, &iter, bv.bv_len);
+		pos += bv.bv_len;
+		bvec_iter_advance_single(bio->bi_io_vec, &iter, bv.bv_len);
 	} while (iter.bi_size);
 
 	bio_end_io_acct(bio, start_time);
@@ -3126,11 +3118,11 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
 {
 	unsigned long start_time = bio_start_io_acct(bio);
 	struct bvec_iter iter = bio->bi_iter;
+	u64 pos = (u64)iter.bi_sector << SECTOR_SHIFT;
 
 	do {
-		u32 index = iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
-		u32 offset = (iter.bi_sector & (SECTORS_PER_PAGE - 1)) <<
-				SECTOR_SHIFT;
+		u32 index = pos >> PAGE_SHIFT;
+		u32 offset = offset_in_page(pos);
 		struct bio_vec bv = bio_iter_iovec(bio, iter);
 
 		bv.bv_len = min_t(u32, bv.bv_len, PAGE_SIZE - offset);
@@ -3145,7 +3137,8 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
 		mark_slot_accessed(zram, index);
 		slot_unlock(zram, index);
 
-		bio_advance_iter_single(bio, &iter, bv.bv_len);
+		pos += bv.bv_len;
+		bvec_iter_advance_single(bio->bi_io_vec, &iter, bv.bv_len);
 	} while (iter.bi_size);
 
 	bio_end_io_acct(bio, start_time);
