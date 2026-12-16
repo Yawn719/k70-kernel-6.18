@@ -2638,6 +2638,18 @@ extern const struct sched_class stop_sched_class;
 extern const struct sched_class dl_sched_class;
 extern const struct sched_class rt_sched_class;
 extern const struct sched_class fair_sched_class;
+#if defined(CONFIG_CPU_FREQ_GOV_WALT) && defined(CONFIG_XIAOMI_VERMEER) && \
+	defined(CONFIG_ANDROID_VENDOR_OEM_DATA)
+#define VERMEER_WALT_WAKEUP
+extern unsigned int sysctl_sched_walt_wakeup;
+extern unsigned int sysctl_sched_walt_history;
+unsigned long walt_wakeup_util(struct task_struct *p);
+#else
+static inline unsigned long walt_wakeup_util(struct task_struct *p)
+{
+	return 0;
+}
+#endif
 extern const struct sched_class idle_sched_class;
 
 /*

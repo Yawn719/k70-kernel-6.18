@@ -136,7 +136,17 @@ Vermeer 暂时默认使用 `s2idle`，以避开实机出现卡死重启的 PSCI 
 
 ## SM8550 的 WALT 调频
 
-Vermeer 的默认 CPUFreq governor 由 `CONFIG_CPU_FREQ_DEFAULT_GOV_WALT=y` 选为 `walt`。`qcom-cpufreq-hw` 使用每个 CPU 的 20 ms 执行时间窗口和频率容量换算负载，然后为同一个频率域选取目标频率。该移植覆盖 CPUFreq 里的负载计量和调频策略，任务放置由 Linux 6.18 调度器负责。
+Vermeer 的默认 CPUFreq governor 由 `CONFIG_CPU_FREQ_DEFAULT_GOV_WALT=y` 选为 `walt`。`qcom-cpufreq-hw` 使用每个 CPU 的 20 ms 执行时间窗口和频率容量换算负载，然后为同一个频率域选取目标频率。
+
+Vermeer 上的实验性 `/proc/sys/kernel/sched_walt_wakeup` 默认为 `1`，设为 `0` 可停用任务窗口记账和选核提示，不影响 WALT 调频。普通任务在 WALT 频率域运行时按频率和 CPU 容量折算执行时间，跨核保留当前和上一窗口的负载。EAS 唤醒时用近期负载作为候选 CPU 容量判断的下限，不修改 PELT 或能耗模型。超过两个窗口的旧样本不参与判断。此实现不包含厂商 RTG 和独立迁移策略。
+
+`/proc/sys/kernel/sched_walt_history` 默认 `0`。设为 `1` 并保持 `sched_walt_wakeup=1` 时，在近期负载非零的前提下，用最近五个已结束窗口的平均负载作为额外下限。最近一个完整窗口保留纳秒精度，另外四个各用 8 位量化，空缺按零计。连续两个完整窗口没有运行后不再沿用旧历史。关闭历史预测后仍可使用原来的双窗口提示。
+
+`/proc/sys/kernel/sched_walt_hysteresis` 默认 `0`。设为 `1` 且 `sched_walt_wakeup=1` 时，仅在非同步唤醒、EAS 判定两核均合适、原核在线可用且空闲时考虑推迟降簇。目标核的标称和实际容量都必须明显较低，任务需求经上限约束后至少达到目标实际容量的 2/3，原始需求低于其 80%，且预计节能不超过原核增量能耗的 1/16。升簇、周期负载均衡和 RT 选核不变。这些阈值是实验参数，尚未通过实机调优。
+
+该功能要求 `CONFIG_ANDROID_VENDOR_OEM_DATA`，使用 `task_struct.android_oem_data1[4]` 和 `[5]`。外部模块不得复用这两个槽位。比较开关效果时保持调频器、温度和工作负载一致，记录唤醒目标 CPU、实际运行 CPU、帧时间与功耗。
+
+`sched:sched_walt_downshift` 只记录 EAS 最终比较后选中标称容量明显更低的候选，不包括提前返回、同容量选核或升簇。用 `pid` 过滤被唤醒任务。`prev` 和 `candidate` 是原核和滞回处理前的目标核，`demand` 和 `capacity` 分别是任务需求与候选实际容量。关闭滞回时只报 `disabled`；开启后记录第一个未通过的条件，只有 `keep` 将目标改回原核。实际运行位置需结合 `sched_switch` 判断。
 
 各频率域的参数位于 `/sys/devices/system/cpu/cpufreq/policy*/walt/`。包括升降频限速、`hispeed_*`、`adaptive_*`、`target_load_*` 和 `boost`。`schedutil` 也可通过 `scaling_governor` 选择。
 

@@ -21,6 +21,90 @@ struct walt_rq_load {
 
 static DEFINE_PER_CPU(struct walt_rq_load, walt_rq_load);
 
+#ifdef VERMEER_WALT_WAKEUP
+unsigned int sysctl_sched_walt_wakeup __read_mostly = 1;
+unsigned int sysctl_sched_walt_history __read_mostly;
+
+/* Vermeer owns task OEM words 4 and 5. dup_task_struct() clears them. */
+struct walt_task_load {
+	u32 window_id;
+	u32 history;
+	u32 curr_busy;
+	u32 prev_busy;
+};
+
+static inline struct walt_task_load *walt_task(struct task_struct *p)
+{
+	BUILD_BUG_ON(sizeof(struct walt_task_load) != 2 * sizeof(u64));
+	BUILD_BUG_ON(ARRAY_SIZE(p->android_oem_data1) < 6);
+	return (struct walt_task_load *)&p->android_oem_data1[4];
+}
+
+/* Four older windows in units of 1/256 capacity, newest in the low byte. */
+static u32 walt_push_history(u32 history, u32 busy)
+{
+	return (history << 8) | min_t(u32, 255, busy / (WALT_WINDOW_NS / 256));
+}
+
+/* Keep work in maximum-capacity nanoseconds across CPU migrations. */
+static void walt_account_task(struct task_struct *p, int cpu, u64 start,
+			      u64 curr, u64 prev)
+{
+	struct walt_task_load *load = walt_task(p);
+	unsigned long capacity = arch_scale_cpu_capacity(cpu);
+	u32 id = div_u64(start, WALT_WINDOW_NS);
+	u32 windows = id - load->window_id;
+
+	if (windows) {
+		/* Do not revive old bursts after two whole inactive windows. */
+		if (!READ_ONCE(sysctl_sched_walt_history) || windows > 2) {
+			load->history = 0;
+		} else {
+			load->history = walt_push_history(load->history, load->prev_busy);
+			if (windows == 2)
+				load->history = walt_push_history(load->history, load->curr_busy);
+		}
+		load->prev_busy = windows == 1 ? load->curr_busy : 0;
+		load->curr_busy = 0;
+		load->window_id = id;
+	}
+	load->curr_busy = min_t(u64, WALT_WINDOW_NS,
+				load->curr_busy + cap_scale(curr, capacity));
+	load->prev_busy = min_t(u64, WALT_WINDOW_NS,
+				load->prev_busy + cap_scale(prev, capacity));
+}
+
+/* TTWU has waited for the task to leave its old CPU before selecting a CPU. */
+unsigned long walt_wakeup_util(struct task_struct *p)
+{
+	struct walt_task_load *load = walt_task(p);
+	u32 id, age, busy, history, sum;
+
+	if (!READ_ONCE(sysctl_sched_walt_wakeup) ||
+	    !READ_ONCE(per_cpu(walt_rq_load, task_cpu(p)).enabled))
+		return 0;
+	id = div_u64(sched_clock_cpu(task_cpu(p)), WALT_WINDOW_NS);
+	age = id - load->window_id;
+	if (age >= 2)
+		return 0;
+	busy = load->curr_busy;
+	if (!age)
+		busy = max(busy, load->prev_busy);
+	if (busy && READ_ONCE(sysctl_sched_walt_history)) {
+		/* Simulate a rollover for a sleeping task without mutating it. */
+		history = load->history;
+		if (age)
+			history = walt_push_history(history, load->prev_busy);
+		sum = (history & 255) + ((history >> 8) & 255) +
+		      ((history >> 16) & 255) + (history >> 24);
+		sum = sum * (WALT_WINDOW_NS / 256) +
+		      (age ? load->curr_busy : load->prev_busy);
+		busy = max(busy, sum / 5);
+	}
+	return div_u64((u64)busy * SCHED_CAPACITY_SCALE, WALT_WINDOW_NS);
+}
+#endif
+
 /* The scheduler supplies non-IRQ, non-steal time under the local rq lock. */
 static void walt_account_rq(void *data, struct rq *rq, s64 delta, int *ret)
 {
@@ -62,9 +146,16 @@ static void walt_account_rq(void *data, struct rq *rq, s64 delta, int *ret)
 	/* Charge at most the last two windows, including after a long idle. */
 	curr = min(task_delta, elapsed);
 	prev = min_t(u64, task_delta - curr, WALT_WINDOW_NS);
-	load->curr_busy += cap_scale(curr, scale);
-	load->prev_busy += cap_scale(prev, scale);
+	curr = cap_scale(curr, scale);
+	prev = cap_scale(prev, scale);
+	load->curr_busy += curr;
+	load->prev_busy += prev;
 	write_seqcount_end(&load->seq);
+#ifdef VERMEER_WALT_WAKEUP
+	if (task_delta && rq->curr->sched_class == &fair_sched_class &&
+	    READ_ONCE(sysctl_sched_walt_wakeup))
+		walt_account_task(rq->curr, cpu, load->window_start, curr, prev);
+#endif
 }
 
 static void walt_enable_cpu(int cpu, bool enable)
@@ -86,7 +177,7 @@ static void walt_enable_cpu(int cpu, bool enable)
 		load->curr_busy = 0;
 		write_seqcount_end(&load->seq);
 	}
-	load->enabled = enable;
+	WRITE_ONCE(load->enabled, enable);
 	rq_unlock_irqrestore(rq, &rf);
 }
 

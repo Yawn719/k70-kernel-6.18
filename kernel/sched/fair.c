@@ -158,8 +158,41 @@ static unsigned int sysctl_sched_cfs_bandwidth_slice		= 5000UL;
 static unsigned int sysctl_numa_balancing_promote_rate_limit = 65536;
 #endif
 
+#ifdef VERMEER_WALT_WAKEUP
+static unsigned int sysctl_sched_walt_hysteresis __read_mostly;
+#endif
+
 #ifdef CONFIG_SYSCTL
 static const struct ctl_table sched_fair_sysctls[] = {
+#ifdef VERMEER_WALT_WAKEUP
+	{
+		.procname	= "sched_walt_hysteresis",
+		.data		= &sysctl_sched_walt_hysteresis,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec_minmax,
+		.extra1		= SYSCTL_ZERO,
+		.extra2		= SYSCTL_ONE,
+	},
+	{
+		.procname	= "sched_walt_history",
+		.data		= &sysctl_sched_walt_history,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec_minmax,
+		.extra1		= SYSCTL_ZERO,
+		.extra2		= SYSCTL_ONE,
+	},
+	{
+		.procname	= "sched_walt_wakeup",
+		.data		= &sysctl_sched_walt_wakeup,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec_minmax,
+		.extra1		= SYSCTL_ZERO,
+		.extra2		= SYSCTL_ONE,
+	},
+#endif
 	{
 		.procname       = "sched_child_runs_first",
 		.data           = &sysctl_sched_child_runs_first,
@@ -8687,6 +8720,10 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	struct sched_domain *sd;
 	struct perf_domain *pd;
 	struct energy_env eenv;
+	unsigned long demand;
+#ifdef VERMEER_WALT_WAKEUP
+	bool hysteresis;
+#endif
 
 	sync_entity_load_avg(&p->se);
 
@@ -8695,9 +8732,11 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	if (!pd)
 		goto unlock;
 
+	demand = walt_wakeup_util(p);
 	cpu = smp_processor_id();
 	if (sync && cpu_rq(cpu)->nr_running == 1 &&
 	    cpumask_test_cpu(cpu, p->cpus_ptr) &&
+	    (!demand || util_fits_cpu(demand, p_util_min, p_util_max, cpu) > 0) &&
 	    task_fits_cpu(p, cpu)) {
 		rcu_read_unlock();
 		return cpu;
@@ -8716,7 +8755,7 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	target = prev_cpu;
 
 	sync_entity_load_avg(&p->se);
-	if (!task_util_est(p) && p_util_min == 0)
+	if (!demand && !task_util_est(p) && p_util_min == 0)
 		goto unlock;
 
 	eenv_task_busy_time(&eenv, p, prev_cpu);
@@ -8753,7 +8792,8 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 			if (!cpumask_test_cpu(cpu, p->cpus_ptr))
 				continue;
 
-			util = cpu_util(cpu, p, cpu, 0);
+			/* The projected CPU load already includes p. Never add it twice. */
+			util = max(cpu_util(cpu, p, cpu, 0), demand);
 			cpu_cap = capacity_of(cpu);
 
 			/*
@@ -8861,6 +8901,48 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	    ((best_fits > 0) && (best_delta < prev_delta)) ||
 	    ((best_fits < 0) && (best_actual_cap > prev_actual_cap)))
 		target = best_energy_cpu;
+
+#ifdef VERMEER_WALT_WAKEUP
+	/*
+	 * Keep an idle, fully fitting previous CPU only for a marginal
+	 * downshift. Leave promotions, clamp misfits and sync wakes alone.
+	 * Use the capacities from the EAS pass, including thermal pressure.
+	 */
+	hysteresis = READ_ONCE(sysctl_sched_walt_hysteresis);
+	if (target != prev_cpu &&
+	    ((demand && hysteresis) || trace_sched_walt_downshift_enabled()) &&
+	    capacity_greater(arch_scale_cpu_capacity(prev_cpu),
+			     arch_scale_cpu_capacity(target))) {
+		int candidate = target;
+		const char *reason;
+
+		if (!hysteresis)
+			reason = "disabled";
+		else if (!demand)
+			reason = "no_demand";
+		else if (sync)
+			reason = "sync";
+		else if (prev_fits <= 0 || best_fits <= 0)
+			reason = "misfit";
+		else if (prev_delta == ULONG_MAX || best_delta >= prev_delta ||
+			 prev_delta - best_delta > prev_delta / 16)
+			reason = "energy";
+		else if (!capacity_greater(prev_actual_cap, best_actual_cap))
+			reason = "capacity";
+		else if (min(demand, p_util_max) * 3 < best_actual_cap * 2)
+			reason = "low";
+		else if (!fits_capacity(demand, best_actual_cap))
+			reason = "high";
+		else if (!cpu_active(prev_cpu) || !available_idle_cpu(prev_cpu))
+			reason = "unavailable";
+		else {
+			reason = "keep";
+			target = prev_cpu;
+		}
+		trace_sched_walt_downshift(p->pid, prev_cpu, candidate, demand,
+					   best_actual_cap, reason);
+	}
+#endif
 
 	return target;
 

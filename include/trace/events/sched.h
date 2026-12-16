@@ -296,6 +296,34 @@ TRACE_EVENT(sched_migrate_task,
 		  __entry->orig_cpu, __entry->dest_cpu)
 );
 
+#if defined(CONFIG_CPU_FREQ_GOV_WALT) && defined(CONFIG_XIAOMI_VERMEER) && \
+	defined(CONFIG_ANDROID_VENDOR_OEM_DATA)
+TRACE_EVENT(sched_walt_downshift,
+	TP_PROTO(pid_t pid, int prev, int candidate, unsigned long demand,
+		 unsigned long capacity, const char *reason),
+	TP_ARGS(pid, prev, candidate, demand, capacity, reason),
+	TP_STRUCT__entry(
+		__field(pid_t, pid)
+		__field(int, prev)
+		__field(int, candidate)
+		__field(unsigned long, demand)
+		__field(unsigned long, capacity)
+		__string(reason, reason)
+	),
+	TP_fast_assign(
+		__entry->pid = pid;
+		__entry->prev = prev;
+		__entry->candidate = candidate;
+		__entry->demand = demand;
+		__entry->capacity = capacity;
+		__assign_str(reason);
+	),
+	TP_printk("pid=%d prev=%d candidate=%d demand=%lu capacity=%lu reason=%s",
+		  __entry->pid, __entry->prev, __entry->candidate,
+		  __entry->demand, __entry->capacity, __get_str(reason))
+);
+#endif
+
 DECLARE_EVENT_CLASS(sched_process_template,
 
 	TP_PROTO(struct task_struct *p),
