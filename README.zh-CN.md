@@ -63,7 +63,20 @@ make -f build.mk repair-wqhd
 
 ### 按目标 ROM 拆分（实验性）
 
-将同一 Vermeer ROM 的原始 `vendor_boot.img`、`init_boot.img` 放在输入目录。默认输入目录为仓库根目录的 `rom-images/`，本地已准备 OS4.0.0.24 的输入。该目录不随 Git 提交，其他环境需自行提供同版本文件。可同时提供从 super 提取的非稀疏 EROFS `vendor.img`，也可以单独传 `VENDOR_IMAGE=/path/to/vendor.img`。每个 ROM 使用独立输出目录。
+可以直接传入 Vermeer 线刷 ZIP。每个 ROM 使用独立输出目录，构建会自动准备输入，`extract-rom` 仅提取和校验，不编译内核。
+
+```sh
+ROM=/path/to/vermeer.zip
+make -f build.mk ROM_ZIP="$ROM" OUT_DIR=out/os4 extract-rom
+./build.sh ROM_ZIP="$ROM" OUT_DIR=out/os4
+make -f build.mk ROM_ZIP="$ROM" OUT_DIR=out/os4 verify-boot
+```
+
+ZIP 模式使用 Python 3.14 及以上版本的 `compression.zstd`，并复用打包所需的 `libfdt.so.1` 和 `lz4`。支持 ZIP 中的 `images/init_boot.img`、`images/vendor_boot.img` 和根目录 `super.img.zst`。解压后的 super 须为非稀疏单设备镜像，按 LP 元数据读取 `vendor_a` 或 `vendor` 的线性区段，输出非稀疏 EROFS。不会将完整 super 写入磁盘。OTA `payload.bin`、分卷和 Android sparse super 暂不支持。
+
+提取成功后，三个镜像和 `manifest.json` 位于 `OUT_DIR/rom-inputs/`。首次读取校验 ZIP 成员 CRC、启动镜像结构和 LP 元数据校验和。重复构建比对 ZIP 成员大小、CRC 和缓存文件 SHA-256，输入变化或缓存损坏时停止，请另选 `OUT_DIR`。校验用于发现损坏和混用，不能验证 ROM 来源。`ROM_ZIP` 与 `ROM_DIR`、`INIT_BOOT_BASE`、`VENDOR_BOOT_BASE`、`VENDOR_IMAGE` 互斥。
+
+手动输入时，将同一 Vermeer ROM 的原始 `vendor_boot.img`、`init_boot.img` 放在输入目录。默认目录为仓库根目录的 `rom-images/`，该目录不随 Git 提交。可同时提供从 super 提取的非稀疏 EROFS `vendor.img`，也可以单独传 `VENDOR_IMAGE=/path/to/vendor.img`。
 
 ```sh
 make -f build.mk -j"$(nproc)" ROM_DIR=/path/to/images OUT_DIR=out/os4

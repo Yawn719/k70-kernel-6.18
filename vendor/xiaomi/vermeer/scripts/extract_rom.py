@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Stream the Vermeer fastboot ZIP into an isolated build input directory."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+from zipfile import BadZipFile, ZipFile
+
+from pack_vendor_boot import unpack
+from prepare_init_boot import read_init_boot
+
+BOOT = ('init_boot.img', 'vendor_boot.img')
+SUPER = 'super.img.zst'
+CHUNK = 4 << 20
+
+
+def checked(data, offset):
+    """LP geometry and header checksums cover the structure with a zeroed digest."""
+    digest = data[offset:offset + 32]
+    if hashlib.sha256(data[:offset] + bytes(32) + data[offset + 32:]).digest() != digest:
+        raise ValueError('Invalid LP metadata checksum')
+
+
+def vendor_extents(stream):
+    # Android liblp metadata_format.h: reserved block, two geometry blocks,
+    # then primary slot zero. Only raw, single-device super is supported.
+    prefix = stream.read(12288)
+    if len(prefix) != 12288 or prefix[4096:4100] != b'gDla':
+        raise ValueError('Expected raw super with LP geometry (not Android sparse)')
+    geometry = prefix[4096:4148]
+    checked(geometry, 8)
+    size, slots = struct.unpack_from('<II', geometry, 40)
+    if not 128 <= size <= 16 << 20 or not 1 <= slots <= 32:
+        raise ValueError('Invalid LP metadata dimensions')
+    metadata = stream.read(size)
+    magic, major, minor, header, length = struct.unpack_from('<4sHHI32xI', metadata)
+    if (magic != b'0PLA' or major != 10 or minor > 2 or header not in (128, 256)
+            or header + length > len(metadata)):
+        raise ValueError('Unsupported LP metadata header')
+    checked(metadata[:header], 12)
+    tables = metadata[header:header + length]
+    if hashlib.sha256(tables).digest() != metadata[48:80]:
+        raise ValueError('Invalid LP table checksum')
+
+    def table(index, width):
+        off, count, stride = struct.unpack_from('<III', metadata, 80 + 12 * index)
+        if stride != width or off + count * stride > len(tables):
+            raise ValueError('Invalid LP table descriptor')
+        return tables[off:off + count * stride]
+
+    partitions = struct.iter_unpack('<36sIIII', table(0, 52))
+    extents = table(1, 24)
+    device = table(3, 64)
+    if len(device) != 64:
+        raise ValueError('Expected single-device super')
+    first_sector, capacity = struct.unpack_from('<Q8xQ', device)
+    matches = [(start, count) for name, _, start, count, _ in partitions
+               if name.rstrip(b'\0') in (b'vendor_a', b'vendor') and count]
+    if len(matches) != 1:
+        raise ValueError('Expected one populated vendor_a or vendor partition')
+    start, count = matches[0]
+    if (start + count) * 24 > len(extents):
+        raise ValueError('Invalid vendor extent range')
+    result = []
+    logical = 0
+    for sectors, kind, sector, source in struct.iter_unpack(
+            '<QIQI', extents[start * 24:(start + count) * 24]):
+        if (kind or source or not sectors or sector < first_sector
+                or (sector + sectors) * 512 > capacity or capacity > 64 << 30):
+            raise ValueError('Invalid or unsupported vendor extent')
+        result.append((sector * 512, sectors * 512, logical))
+        logical += sectors * 512
+    return sorted(result)
+
+
+def transfer(stream, length, output=None):
+    while length:
+        data = stream.read(min(length, CHUNK))
+        if not data:
+            raise ValueError('Truncated super image')
+        if output is not None:
+            output.write(data)
+        length -= len(data)
+
+
+def extract_vendor(source, dest):
+    try:
+        from compression import zstd
+    except ImportError:
+        raise ValueError('ROM_ZIP needs Python 3.14+ with compression.zstd') from None
+    with zstd.open(source, 'rb') as stream, dest.open('w+b') as output:
+        for offset, length, logical in vendor_extents(stream):
+            if offset < stream.tell():
+                raise ValueError('Overlapping vendor extents')
+            transfer(stream, offset - stream.tell())
+            output.seek(logical)
+            transfer(stream, length, output)
+        output.seek(1024)
+        if output.read(4) != b'\xe2\xe1\xf5\xe0':
+            raise ValueError('Expected raw EROFS vendor image')
+    # Complete the ZIP member CRC check without inflating unrelated partitions.
+    while source.read(CHUNK):
+        pass
+
+
+def hashes(directory):
+    result = {}
+    for name in (*BOOT, 'vendor.img'):
+        with (directory / name).open('rb') as image:
+            result[name] = hashlib.file_digest(image, 'sha256').hexdigest()
+    return result
+
+
+def extract(archive, dest):
+    with ZipFile(archive) as rom:
+        members = {}
+        for name in ('images/init_boot.img', 'images/vendor_boot.img', SUPER):
+            if rom.namelist().count(name) != 1:
+                raise ValueError(f'Expected exactly one {name}')
+            info = rom.getinfo(name)
+            members[name] = [info.file_size, info.CRC]
+        if dest.exists():
+            manifest = dest / 'manifest.json'
+            if not manifest.is_file() or json.loads(manifest.read_text()) != {
+                    'members': members, 'sha256': hashes(dest)}:
+                raise ValueError(f'Inputs differ in {dest}. Use a separate OUT_DIR')
+            print(f'Verified cached ROM inputs in {dest}')
+            return
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=dest.parent, prefix='.rom-') as tmp:
+            stage = Path(tmp) / 'inputs'
+            stage.mkdir()
+            for name in BOOT:
+                member = 'images/' + name
+                if members[member][0] > 128 << 20:
+                    raise ValueError(f'Oversized {member}')
+                (stage / name).write_bytes(rom.read(member))
+            read_init_boot(stage / 'init_boot.img')
+            unpack((stage / 'vendor_boot.img').read_bytes())
+            with rom.open(SUPER) as source:
+                extract_vendor(source, stage / 'vendor.img')
+            digests = hashes(stage)
+            (stage / 'manifest.json').write_text(json.dumps(
+                {'members': members, 'sha256': digests}, indent=2) + '\n')
+            stage.rename(dest)
+            for name, digest in digests.items():
+                print(digest, dest / name)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('archive', type=Path)
+    parser.add_argument('dest', type=Path)
+    args = parser.parse_args()
+    try:
+        extract(args.archive, args.dest)
+    except (ValueError, OSError, EOFError, struct.error, BadZipFile) as error:
+        parser.error(str(error))
