@@ -105,7 +105,8 @@ def configure_init(text):
     return result
 
 
-def patch_vendor(root, composer, wifi_hal, vendor_image, allow_userdata_format):
+def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, vendor_image,
+                 allow_userdata_format):
     # System init owns debug.renderengine.*. Select the default before
     # SurfaceFlinger primes image textures, preserving an explicit backend.
     system_rc = root / "hevc-init.rc"
@@ -114,7 +115,41 @@ def patch_vendor(root, composer, wifi_hal, vendor_image, allow_userdata_format):
 """
     text = system_rc.read_text()
     if action not in text:
-        system_rc.write_text(text + "\n\n" + action)
+        text = text + "\n\n" + action
+    if bt_shim is not None:
+        hevc_mount = (
+            "    mount overlay overlay /apex/com.android.media.swcodec/lib64 "
+            "ro nodev nosuid lowerdir=/second_stage_resources/vermeer-fstab/mnt/hevc-codec:"
+            "/apex/com.android.media.swcodec/lib64"
+        )
+        bt_mount = (
+            "    mount overlay overlay /apex/com.android.bt/lib64 "
+            "ro nodev nosuid lowerdir=/second_stage_resources/vermeer-fstab/mnt/bt-codec:"
+            "/apex/com.android.bt/lib64"
+        )
+        if bt_mount not in text:
+            if hevc_mount not in text:
+                raise ValueError(f"{system_rc}: missing hevc-codec overlay mount")
+            text = text.replace(hevc_mount + "\n", hevc_mount + "\n" + bt_mount + "\n", 1)
+    system_rc.write_text(text)
+
+    # Software A2DP encoding defaults: mainline 6.18 has no ADSP A2DP offload,
+    # and MIHC/aptX have no software encoder in stock libbluetooth_jni.so.
+    build_prop = root / "build.prop"
+    replace_line(build_prop, "ro.bluetooth.a2dp_offload.supported=true",
+                 "ro.bluetooth.a2dp_offload.supported=false")
+    replace_line(build_prop, "persist.bluetooth.a2dp_offload.disabled=false",
+                 "persist.bluetooth.a2dp_offload.disabled=true")
+    replace_line(build_prop, "vendor.audio.feature.a2dp_offload.enable=true",
+                 "vendor.audio.feature.a2dp_offload.enable=false")
+    prop_text = build_prop.read_text()
+    for extra_prop in (
+        "persist.bluetooth.disable.mihc=true",
+        "bluetooth.a2dp.source.aptx_priority.config=-1",
+    ):
+        if extra_prop not in prop_text:
+            prop_text = prop_text.rstrip("\n") + "\n" + extra_prop + "\n"
+    build_prop.write_text(prop_text)
 
     rc = root / "init.qcom.rc"
     fstab = root / "fstab.qcom"
@@ -172,6 +207,39 @@ def patch_vendor(root, composer, wifi_hal, vendor_image, allow_userdata_format):
         # Preserve original inode, ownership (1000:1000), mode (0644) and security.selinux xattr.
         hal_target.write_bytes(hal_bytes)
 
+    if bt_shim is not None:
+        shim_bytes = bt_shim.read_bytes()
+        if (shim_bytes[:6] != b"\x7fELF\x02\x01" or shim_bytes[16:20] != b"\x03\0\xb7\0" or
+                b"VermeerLHDCv5\0" not in shim_bytes):
+            raise ValueError(f"{bt_shim}: expected an arm64 Android LHDCv5/LDAC BT shim")
+        hevc_dir = root / "hevc-codec"
+        bt_dir = root / "bt-codec"
+        if bt_dir.exists():
+            shutil.rmtree(bt_dir)
+        # Inherit system_file dir label and system_lib_file file label from hevc-codec.
+        subprocess.run(["cp", "-a", hevc_dir, bt_dir], check=True)
+        seed = bt_dir / "libvermeer_hevc.so"
+        shim_target = bt_dir / "vendor.qti.hardware.btconfigstore@1.0.so"
+        seed.rename(shim_target)
+        for leftover in list(bt_dir.iterdir()):
+            if leftover != shim_target:
+                leftover.unlink()
+        shim_target.write_bytes(shim_bytes)
+
+    if btaudio_fix is not None:
+        fix_bytes = btaudio_fix.read_bytes()
+        if (fix_bytes[:6] != b"\x7fELF\x02\x01" or fix_bytes[16:20] != b"\x03\0\xb7\0" or
+                b"VermeerBTAudio\0" not in fix_bytes):
+            raise ValueError(f"{btaudio_fix}: expected an arm64 Android audio.primary.kalama.so wrapper")
+        primary = root / "lib64/hw/audio.primary.kalama.so"
+        core = root / "lib64/hw/audio.primary.kalama.core.so"
+        if not primary.is_file() or primary.is_symlink():
+            raise ValueError("Missing lib64/hw/audio.primary.kalama.so in overlay")
+        if not core.exists():
+            subprocess.run(["cp", "-a", primary, core], check=True)
+        # Preserve original inode, ownership, mode and vendor_file xattr.
+        primary.write_bytes(fix_bytes)
+
 
 def install_modules(root, sources, module_dir):
     for name, source in sources.items():
@@ -185,7 +253,8 @@ def install_modules(root, sources, module_dir):
         shutil.copyfile(stripped, target)
 
 
-def main(out, composer, wifi_hal, modules, vendor_image, allow_userdata_format):
+def main(out, composer, wifi_hal, bt_shim, btaudio_fix, modules, vendor_image,
+         allow_userdata_format):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
         raise ValueError("Duplicate vendor module names")
@@ -200,7 +269,8 @@ def main(out, composer, wifi_hal, modules, vendor_image, allow_userdata_format):
         # fsck.erofs may report success when chown failed.
         if "failed to change ownership" in result.stderr.lower():
             raise RuntimeError("Cannot preserve EROFS ownership")
-        patch_vendor(root, composer, wifi_hal, vendor_image, allow_userdata_format)
+        patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, vendor_image,
+                     allow_userdata_format)
         install_modules(root, sources, out / "vendor-modules")
         image = root.parent / dest.name
         # A random filesystem UUID invalidates the kernel .incbin on every run.
@@ -217,6 +287,8 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--composer", type=Path, required=True)
     parser.add_argument("--wifi-hal", type=Path)
+    parser.add_argument("--bt-shim", type=Path)
+    parser.add_argument("--btaudio-fix", type=Path)
     parser.add_argument("--vendor-image", type=Path)
     parser.add_argument("--allow-userdata-format", action="store_true",
                         help="Allow Android to format userdata on mount failure (data loss risk)")

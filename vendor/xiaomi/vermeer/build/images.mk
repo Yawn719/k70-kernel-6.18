@@ -16,6 +16,13 @@ userdata_args := --allow-userdata-format
 endif
 WIFI_HAL_LIB ?= $(out)/hal/libwifi-hal.so
 wifi_hal_src := $(board)/hal/wifi/vermeer_wifi_hal.cpp
+BT_SHIM_LIB ?= $(out)/hal/vendor.qti.hardware.btconfigstore@1.0.so
+BTAUDIO_FIX_LIB ?= $(out)/hal/audio.primary.kalama.so
+bt_hal_dir := $(board)/hal/bluetooth
+bt_hal_srcs := $(bt_hal_dir)/vermeer_bt_a2dp_shim.cpp \
+	$(bt_hal_dir)/lhdcv5/include/lhdcv5_enc.h \
+	$(wildcard $(bt_hal_dir)/lhdcv5/src/*)
+btaudio_fix_src := $(bt_hal_dir)/vermeer_btaudio_fix.cpp
 header := $(root)/reference/boot-header-v4.bin
 pack := python3 $(root)/pack_boot_v4.py $(header)
 boot_overlay := $(if $(filter 1,$(GKI_DDK_COMPAT)),$(overlay),$(assets)/vendor-overlay.erofs)
@@ -42,15 +49,21 @@ $(release_files): vendor-modules
 $(out)/hal/libwifi-hal.so: $(wifi_hal_src) $(board)/scripts/build_wifi_hal.py | toolchain
 	python3 "$(board)/scripts/build_wifi_hal.py" "$(wifi_hal_src)" "$@"
 
+$(out)/hal/vendor.qti.hardware.btconfigstore@1.0.so: $(bt_hal_srcs) $(board)/scripts/build_bt_hal.py | toolchain
+	python3 "$(board)/scripts/build_bt_hal.py" "$(bt_hal_dir)" --bt-shim "$@"
+
+$(out)/hal/audio.primary.kalama.so: $(btaudio_fix_src) $(board)/scripts/build_bt_hal.py | toolchain
+	python3 "$(board)/scripts/build_bt_hal.py" "$(bt_hal_dir)" --btaudio-fix "$@"
+
 overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
-$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(WIFI_HAL_LIB) $(VENDOR_IMAGE) \
+$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(VENDOR_IMAGE) \
 		$(board)/scripts/overlay.py $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools
 	python3 "$(board)/scripts/overlay.py" $(userdata_args) --composer "$(COMPOSER3_SERVICE)" \
-		--wifi-hal "$(WIFI_HAL_LIB)" \
+		--wifi-hal "$(WIFI_HAL_LIB)" --bt-shim "$(BT_SHIM_LIB)" --btaudio-fix "$(BTAUDIO_FIX_LIB)" \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
 
 images: image $(if $(filter 11,$(split)$(GKI_DDK_COMPAT)),overlay)
