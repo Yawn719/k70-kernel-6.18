@@ -12974,12 +12974,36 @@ ath12k_mac_update_bss_chan_survey(struct ath12k *ar,
 		ath12k_warn(ar->ab, "bss channel survey timed out\n");
 }
 
+/* WMI stores survey samples across all bands supported by this radio. */
+int ath12k_mac_survey_idx(struct ath12k *ar, int freq)
+{
+	struct ieee80211_supported_band *sband;
+	struct ieee80211_hw *hw = ath12k_ar_to_hw(ar);
+	int band, ch, idx = 0;
+
+	for (band = NL80211_BAND_2GHZ; band < NUM_NL80211_BANDS; band++) {
+		if (!ar->mac.sbands[band].channels)
+			continue;
+
+		sband = hw->wiphy->bands[band];
+		if (!sband)
+			continue;
+
+		for (ch = 0; ch < sband->n_channels; ch++, idx++)
+			if (sband->channels[ch].center_freq == freq)
+				return idx;
+	}
+
+	return ARRAY_SIZE(ar->survey);
+}
+
 static int ath12k_mac_op_get_survey(struct ieee80211_hw *hw, int idx,
 				    struct survey_info *survey)
 {
 	struct ath12k *ar;
 	struct ieee80211_supported_band *sband;
 	struct survey_info *ar_survey;
+	int survey_idx;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
@@ -13014,7 +13038,11 @@ static int ath12k_mac_op_get_survey(struct ieee80211_hw *hw, int idx,
 		return -ENOENT;
 	}
 
-	ar_survey = &ar->survey[idx];
+	survey_idx = ath12k_mac_survey_idx(ar, sband->channels[idx].center_freq);
+	if (survey_idx >= ARRAY_SIZE(ar->survey))
+		return -ENOENT;
+
+	ar_survey = &ar->survey[survey_idx];
 
 	ath12k_mac_update_bss_chan_survey(ar, &sband->channels[idx]);
 
