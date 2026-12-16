@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 import subprocess
 
-from pack_vendor_boot import ENTRY, FDT, PAGE, PROP, trees, unpack
+from pack_vendor_boot import ENTRY, FDT, LIMIT, PAGE, PROP, trees, unpack
 from prepare_init_boot import align, decompress, parse_cpio
 
 
@@ -19,6 +19,10 @@ def canonical(blob):
 def verify_vendor(base, result, dtb, overlay):
     original, ramdisk, dtbs, table, config = unpack(base)
     header, new_ramdisk, new_dtbs, new_table, new_config = unpack(result)
+    end = PAGE + sum(align(len(part), PAGE)
+                     for part in (new_ramdisk, new_dtbs, new_table)) + len(new_config)
+    if len(result) != LIMIT or result.count(0, end) != LIMIT - end:
+        raise ValueError("Invalid vendor_boot partition size or padding")
     for pos, length in ((24, 4), (2100, 4), (2112, 8)):
         header[pos:pos + length] = original[pos:pos + length]
     if (header != original or new_config != config or new_table[:-ENTRY.size] != table or
@@ -47,13 +51,15 @@ def main():
     parser.add_argument("dtb", type=Path)
     parser.add_argument("overlay", type=Path)
     parser.add_argument("--base", type=Path)
+    parser.add_argument("--boot-size", type=int, required=True)
     args = parser.parse_args()
     boot = (args.out / "boot.img").read_bytes()
     kernel = (args.out / "arch/arm64/boot/Image").read_bytes()
     if (boot[:8] != b"ANDROID!" or struct.unpack_from("<II", boot, 8) != (len(kernel), 0)
-            or len(boot) != align(len(kernel), PAGE) + PAGE
+            or len(boot) != args.boot_size or len(boot) % PAGE
+            or boot.count(0, PAGE + len(kernel)) != len(boot) - PAGE - len(kernel)
             or boot[PAGE:PAGE + len(kernel)] != kernel):
-        raise ValueError("Expected a page-aligned kernel-only boot payload")
+        raise ValueError("Invalid boot size, kernel payload or zero padding")
     dtb, overlay = args.dtb.read_bytes(), args.overlay.read_bytes()
     if (dtb in kernel, overlay in kernel) != (not args.base, not args.base):
         raise ValueError("Wrong embedded assets for this boot mode")

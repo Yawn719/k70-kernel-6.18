@@ -46,7 +46,7 @@ endif
 		--kernel-release "$$(cat $(out)/include/config/kernel.release)" \
 		--symvers "$(symvers)" --output "$(out)/boot-pack/ramdisk.lz4" $(ksu_args) \
 		$(if $(INIT_BOOT_BASE),--base-init-boot "$(INIT_BOOT_BASE)" $(rom_init))
-	$(pack) --max-size $(BOOT_IMAGE_SIZE) \
+	$(pack) --pad-to $(BOOT_IMAGE_SIZE) \
 		"$(image)" "$(out)/boot-pack/boot.img"
 	$(pack) - "$(out)/boot-pack/init_boot.img" --ramdisk "$(out)/boot-pack/ramdisk.lz4"
 ifeq ($(split),1)
@@ -61,4 +61,4 @@ endif
 .PHONY: verify-boot
 verify-boot:
 	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" \
-		"$(assets)/vermeer.dtb" "$(boot_overlay)" $(if $(VENDOR_BOOT_BASE),--base "$(VENDOR_BOOT_BASE)")
+		--boot-size $(BOOT_IMAGE_SIZE) "$(assets)/vermeer.dtb" "$(boot_overlay)" $(if $(VENDOR_BOOT_BASE),--base "$(VENDOR_BOOT_BASE)")
