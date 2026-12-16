@@ -10,6 +10,9 @@ obj-$(CONFIG_GOODIX_FOD) += goodix_fod.o
 obj-$(CONFIG_XIAOMI_VERMEER_PCIE) += pwrctrl.o
 obj-$(CONFIG_PCIE_QCOM_VERMEER_DRV) += pcie-qcom-vermeer.o
 obj-$(CONFIG_COMMON_CLK) += clock.o
+ifneq ($(CONFIG_CFG80211),)
+obj-y += wifi.o
+endif
 obj-$(CONFIG_SUSPEND) += suspend.o
 ifeq ($(CONFIG_QCOM_STATS),y)
 obj-$(CONFIG_SUSPEND) += lpass.o

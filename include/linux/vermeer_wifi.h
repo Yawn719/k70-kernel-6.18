@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _LINUX_VERMEER_WIFI_H
+#define _LINUX_VERMEER_WIFI_H
+
+#include <linux/kconfig.h>
+#include <linux/types.h>
+
+struct device;
+struct wiphy;
+
+#if defined(CONFIG_XIAOMI_VERMEER) && IS_ENABLED(CONFIG_CFG80211)
+u32 vermeer_wifi_max_sta_ifaces(struct device *dev);
+void vermeer_wifi_setup_wiphy_addrs(struct device *dev, struct wiphy *wiphy,
+				    const u8 *perm_addr);
+bool vermeer_wifi_force_sta_wow_wakeups(struct device *dev);
+#else
+static inline u32 vermeer_wifi_max_sta_ifaces(struct device *dev)
+{
+	return 1;
+}
+
+static inline void vermeer_wifi_setup_wiphy_addrs(struct device *dev,
+						  struct wiphy *wiphy,
+						  const u8 *perm_addr)
+{
+}
+
+static inline bool vermeer_wifi_force_sta_wow_wakeups(struct device *dev)
+{
+	return false;
+}
+#endif
+
+#endif /* _LINUX_VERMEER_WIFI_H */
