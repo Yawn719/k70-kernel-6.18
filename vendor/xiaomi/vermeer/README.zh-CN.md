@@ -17,6 +17,14 @@
 
 ## Composer3 和 ROM 输入
 
+### SurfaceFlinger 启动时的纹理预热
+
+OS4.0.3.0 上，SurfaceFlinger 在 `drawSrcImageLayers` 预热 384×384、格式为 `0x7fa30c06` 的纹理时可能反复退出。DDK 覆盖层在系统 `init` 阶段检查 `ro.hardware.egl=angle`、`ro.hardware.vulkan=freedreno` 和 `ro.hwui.use_vulkan=true`。三个条件同时满足且 `debug.renderengine.backend` 为空时，默认使用 `skiavkthreaded`，保留 Shader Cache 预热。该判断依据启动属性，不探测驱动运行状态。
+
+开机后可用 `adb shell getprop debug.renderengine.backend` 检查配置，并在 `adb logcat -d -s SurfaceFlinger` 中确认 `Threaded RenderEngine with SkiaVk Backend`。若仍出现纹理创建失败，保留崩溃前的 EGL、ANGLE 和分配器日志，用于定位原图形路径的导入问题。
+
+### 服务与输入镜像
+
 [预编译服务](prebuilts/composer3-service) 来自 1e5d987f1 对应的实测 Route-B 覆盖层，保留旧版缩放与 120、90、60 Hz 的二进制修改。仓库没有该 HAL 的 C++ 源码。构建校验 SHA-256 后整文件安装，保留目标 inode 的属主、权限和 SELinux 标签，不再查找指令、改写 ELF 或修改 ROM 的原始文件。
 
 可通过 `COMPOSER3_SERVICE=/path/to/composer3-service` 传入自行构建的 ARM64 Android PIE。需要实现覆盖层清单声明的 AIDL Composer3 v3 IComposer/default，并适配本机 DRM、分配器和刷新率映射。构建只检查 ELF 类型、架构和接口描述符，无法据此判断运行时兼容性。

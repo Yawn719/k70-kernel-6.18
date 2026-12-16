@@ -77,6 +77,16 @@ def configure_init(text):
 
 
 def patch_vendor(root, composer, vendor_image):
+    # System init owns debug.renderengine.*. Select the default before
+    # SurfaceFlinger primes image textures, preserving an explicit backend.
+    system_rc = root / "hevc-init.rc"
+    action = """on init && property:ro.hardware.egl=angle && property:ro.hardware.vulkan=freedreno && property:ro.hwui.use_vulkan=true
+    setprop debug.renderengine.backend ${debug.renderengine.backend:-skiavkthreaded}
+"""
+    text = system_rc.read_text()
+    if action not in text:
+        system_rc.write_text(text + "\n\n" + action)
+
     rc = root / "init.qcom.rc"
     rc.write_text(configure_init(vendor_rc(vendor_image) if vendor_image else rc.read_text()))
 
