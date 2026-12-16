@@ -3912,6 +3912,8 @@ static void ath12k_bss_disassoc(struct ath12k *ar,
 			    arvif->vdev_id, ret);
 
 	arvif->is_up = false;
+	arvif->pairwise_key_done = false;
+	arvif->group_key_valid = false;
 
 	memset(&arvif->rekey_data, 0, sizeof(arvif->rekey_data));
 
@@ -5618,6 +5620,11 @@ static int ath12k_clear_peer_keys(struct ath12k_link_vif *arvif,
 		spin_unlock_bh(&ab->base_lock);
 	}
 
+	if (arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
+		arvif->pairwise_key_done = false;
+		arvif->group_key_valid = false;
+	}
+
 	return first_errno;
 }
 
@@ -5666,6 +5673,12 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
 		/* if the peer doesn't exist there is no key to disable
 		 * anymore
 		 */
+		if (arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
+			if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)
+				arvif->pairwise_key_done = false;
+			else
+				arvif->group_key_valid = false;
+		}
 		return 0;
 	}
 
@@ -5804,8 +5817,9 @@ static int ath12k_mac_op_set_key_inner(struct ieee80211_hw *hw, enum set_key_cmd
 
 	lockdep_assert_wiphy(hw->wiphy);
 
-	/* IGTK needs to be done in host software */
-	if (key->keyidx == 4 || key->keyidx == 5)
+	/* IGTK and BIGTK need to be done in host software */
+	if (key->keyidx == 4 || key->keyidx == 5 ||
+	    key->keyidx == 6 || key->keyidx == 7)
 		return 1;
 
 	if (key->keyidx > WMI_MAX_KEY_INDEX)
@@ -5819,6 +5833,7 @@ static int ath12k_mac_op_set_key_inner(struct ieee80211_hw *hw, enum set_key_cmd
 		 */
 		if (sta->mlo) {
 			links = ahsta->links_map;
+			ret = 0;
 			for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
 				arvif = wiphy_dereference(hw->wiphy,
 							  ahvif->link[link_id]);
@@ -5831,19 +5846,24 @@ static int ath12k_mac_op_set_key_inner(struct ieee80211_hw *hw, enum set_key_cmd
 					 */
 					continue;
 
+				if (!arvif->is_created || !arvif->ar)
+					continue;
+
 				ret = ath12k_mac_set_key(arvif->ar, cmd, arvif,
 							 arsta, key);
 				if (ret)
 					break;
 			}
 
-			return 0;
+			return ret;
 		}
 
 		arsta = &ahsta->deflink;
 		arvif = arsta->arvif;
 		if (WARN_ON(!arvif))
 			return -EINVAL;
+		if (!arvif->is_created || !arvif->ar)
+			return cmd == DISABLE_KEY ? 0 : -EINVAL;
 
 		ret = ath12k_mac_set_key(arvif->ar, cmd, arvif, arsta, key);
 		if (ret)
@@ -10434,6 +10454,8 @@ err_vdev_del:
 
 	/* TODO: recal traffic pause state based on the available vdevs */
 	arvif->is_created = false;
+	arvif->pairwise_key_done = false;
+	arvif->group_key_valid = false;
 	arvif->ar = NULL;
 
 	return ret;
@@ -13376,11 +13398,40 @@ static void ath12k_mac_op_set_rekey_data(struct ieee80211_hw *hw,
 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
 	struct ath12k *ar = ath12k_ah_to_ar(ah, 0);
 	struct ath12k_link_vif *arvif;
+	struct ieee80211_sta *sta;
+	bool mfp = false;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
 	arvif = &ahvif->deflink;
 	rekey_data = &arvif->rekey_data;
+
+	rcu_read_lock();
+	sta = ieee80211_find_sta(vif, vif->cfg.ap_addr);
+	if (sta)
+		mfp = sta->mfp;
+	rcu_read_unlock();
+
+	/* Legacy WMI_GTK_OFFLOAD_CMDID only supports 16-byte SHA-1 KCK/KEK
+	 * and cannot update host-software IGTK/BIGTK or MLO link GTKs.
+	 * Disable firmware offload for WPA3/PMF/MLO/extended-key sessions so
+	 * WoW wakes the host via WOW_EAPOL_RECVD_EVENT to let wpa_supplicant
+	 * process group rekeys cleanly.
+	 */
+	if (ieee80211_vif_is_mld(vif) || mfp ||
+	    data->kck_len != NL80211_KCK_LEN ||
+	    data->kek_len != NL80211_KEK_LEN ||
+	    (data->akm &&
+	     data->akm != WLAN_AKM_SUITE_PSK &&
+	     data->akm != WLAN_AKM_SUITE_8021X)) {
+		memset(rekey_data, 0, sizeof(*rekey_data));
+		ath12k_dbg(ar->ab, ATH12K_DBG_MAC,
+			   "mac disable gtk rekey offload vdev %d akm %#x mfp %d mld %d kck %u kek %u\n",
+			   arvif->vdev_id, data->akm, mfp,
+			   ieee80211_vif_is_mld(vif),
+			   data->kck_len, data->kek_len);
+		return;
+	}
 
 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac set rekey data vdev %d\n",
 		   arvif->vdev_id);
@@ -13398,7 +13449,7 @@ static void ath12k_mac_op_set_rekey_data(struct ieee80211_hw *hw,
 	ath12k_dbg_dump(ar->ab, ATH12K_DBG_MAC, "kck", NULL,
 			rekey_data->kck, NL80211_KCK_LEN);
 	ath12k_dbg_dump(ar->ab, ATH12K_DBG_MAC, "kek", NULL,
-			rekey_data->kck, NL80211_KEK_LEN);
+			rekey_data->kek, NL80211_KEK_LEN);
 	ath12k_dbg_dump(ar->ab, ATH12K_DBG_MAC, "replay ctr", NULL,
 			&rekey_data->replay_ctr, sizeof(rekey_data->replay_ctr));
 }
@@ -13783,14 +13834,14 @@ ath12k_mac_setup_radio_iface_comb(struct ath12k *ar,
 			max_interfaces = 3;
 	} else {
 		n_limits = 1;
-		max_interfaces = 1;
+		max_interfaces = max_sta;
 	}
 
 	limits = kcalloc(n_limits, sizeof(*limits), GFP_KERNEL);
 	if (!limits)
 		return -ENOMEM;
 
-	limits[0].max = 1;
+	limits[0].max = max_sta;
 	limits[0].types |= BIT(NL80211_IFTYPE_STATION);
 
 	if (ap || mesh || p2p)

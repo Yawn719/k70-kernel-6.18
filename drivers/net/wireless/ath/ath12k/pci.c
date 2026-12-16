@@ -1207,13 +1207,18 @@ int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
 	struct ath12k *ar = ab->pdevs[0].ar;
+	int ret;
 
 	/* Snapshot association under the wiphy lock, before PCI late PM. */
 	clear_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
-	if (ath12k_mhi_suspend(ar_pci)) {
+	ret = ath12k_mhi_suspend(ar_pci);
+	if (ret) {
 		set_bit(ATH12K_PCI_FLAG_WOW_MC_FAILED, &ar_pci->flags);
-	} else if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 && ar &&
-		   of_machine_is_compatible("xiaomi,vermeer")) {
+		return ret;
+	}
+
+	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 && ar &&
+	    of_machine_is_compatible("xiaomi,vermeer")) {
 		if (ath12k_pci_wow_sta_associated(ar))
 			set_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
 		else
@@ -1226,12 +1231,14 @@ int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 int ath12k_pci_hif_resume(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
+	int ret;
 
 	clear_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
-	if (ath12k_mhi_resume(ar_pci))
+	ret = ath12k_mhi_resume(ar_pci);
+	if (ret)
 		set_bit(ATH12K_PCI_FLAG_WOW_MC_FAILED, &ar_pci->flags);
 
-	return 0;
+	return ret;
 }
 
 void ath12k_pci_stop(struct ath12k_base *ab)
