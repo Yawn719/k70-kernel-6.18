@@ -4,13 +4,16 @@
 #include <linux/blkdev.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/initrd.h>
 #include <linux/mount.h>
+#include <linux/slab.h>
 #include <linux/namei.h>
 #include <linux/sched.h>
 #include <linux/soc/qcom/vermeer.h>
 #include <linux/soc/qcom/vermeer_mount.h>
 #include <linux/vermeer_diag.h>
 #include <linux/xattr.h>
+#include <linux/magic.h>
 #include <uapi/linux/major.h>
 #include <uapi/linux/mount.h>
 
@@ -22,6 +25,31 @@ EXPORT_SYMBOL_GPL(vermeer_firmware_mnt_ready);
 #define VERMEER_FSTAB_DISK "/dev/.vermeer-ram15"
 #define VERMEER_FSTAB_MOUNT VERMEER_FSTAB_WORK "/mnt"
 
+#ifdef CONFIG_XIAOMI_VERMEER_VENDOR_BOOT
+#define VERMEER_OVERLAY "/vermeer-overlay.erofs"
+static struct file *vermeer_overlay;
+
+/* Pin the unpacked file before Android switches root and removes the ramdisk. */
+static int __init vermeer_open_overlay(void)
+{
+	struct file *file;
+
+	wait_for_initramfs();
+	file = filp_open(VERMEER_OVERLAY, O_RDONLY | O_NOFOLLOW, 0);
+	if (IS_ERR(file)) {
+		pr_err("Vermeer: missing vendor_boot overlay: %pe\n", file);
+		return PTR_ERR(file);
+	}
+	if (!S_ISREG(file_inode(file)->i_mode)) {
+		fput(file);
+		return -EINVAL;
+	}
+	vermeer_overlay = file;
+	vermeer_unlink(VERMEER_OVERLAY);
+	return 0;
+}
+late_initcall_sync(vermeer_open_overlay);
+#else
 extern const u8 vermeer_fstab_start[], vermeer_fstab_end[];
 asm(".pushsection .rodata\n"
     ".balign 4096\n"
@@ -29,6 +57,7 @@ asm(".pushsection .rodata\n"
     ".incbin \"" VERMEER_FSTAB_IMAGE "\"\n"
     "vermeer_fstab_end:\n"
     ".popsection\n");
+#endif
 
 static int vermeer_fstab_mount(const char *source, const char *target,
 			       const char *type, unsigned long flags)
@@ -271,12 +300,29 @@ static int vermeer_bind_vendor_fstab(void)
 	struct path parent;
 	struct dentry *dentry;
 	loff_t pos = 0;
-	u8 magic[4];
+	__le32 magic;
+#ifdef CONFIG_XIAOMI_VERMEER_VENDOR_BOOT
+	struct file *source __free(fput) = xchg(&vermeer_overlay, NULL);
+	void *buffer __free(kvfree) = NULL;
+	loff_t offset = 0;
+	size_t size;
+#else
 	size_t size = vermeer_fstab_end - vermeer_fstab_start;
+#endif
 	size_t written = 0;
 	ssize_t len;
 	int ret, i, bind_ok = 0, prop_ok = 0;
 
+#ifdef CONFIG_XIAOMI_VERMEER_VENDOR_BOOT
+	if (!source)
+		return -ENOENT;
+	size = i_size_read(file_inode(source));
+	if (size < SZ_4K || size > SZ_32M || !IS_ALIGNED(size, SZ_4K))
+		return -EINVAL;
+	buffer = kvmalloc(SZ_1M, GFP_KERNEL);
+	if (!buffer)
+		return -ENOMEM;
+#endif
 	/* Stage Route-B EROFS onto /dev/ram15 (RAMDISK_MAJOR, minor 15),
 	 * mark ram15 read-only, and mount EROFS via standard get_tree_bdev_flags().
 	 * Block-backed EROFS uses submit_bio() -> brd_submit_bio() with native
@@ -308,7 +354,17 @@ static int vermeer_bind_vendor_fstab(void)
 	while (written < size) {
 		size_t chunk = min_t(size_t, size - written, 1024 * 1024);
 
+#ifdef CONFIG_XIAOMI_VERMEER_VENDOR_BOOT
+		offset = written;
+		len = kernel_read(source, buffer, chunk, &offset);
+		if (len != chunk) {
+			ret = len < 0 ? len : -EIO;
+			break;
+		}
+		len = kernel_write(image, buffer, chunk, &pos);
+#else
 		len = kernel_write(image, vermeer_fstab_start + written, chunk, &pos);
+#endif
 		if (len <= 0) {
 			ret = len < 0 ? len : -EIO;
 			break;
@@ -319,8 +375,9 @@ static int vermeer_bind_vendor_fstab(void)
 		ret = vfs_fsync(image, 0);
 		if (!ret) {
 			pos = 1024;
-			len = kernel_read(image, magic, sizeof(magic), &pos);
-			ret = len == sizeof(magic) && !memcmp(magic, vermeer_fstab_start + 1024, sizeof(magic)) ? 0 : -EIO;
+			len = kernel_read(image, &magic, sizeof(magic), &pos);
+			if (len != sizeof(magic) || le32_to_cpu(magic) != EROFS_SUPER_MAGIC_V1)
+				ret = -EIO;
 		}
 	} else if (!ret) {
 		ret = -EIO;

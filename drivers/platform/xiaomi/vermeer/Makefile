@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 obj-y += boot.o mount.o display.o
+ifneq ($(CONFIG_XIAOMI_VERMEER_VENDOR_BOOT),y)
 $(obj)/mount.o: $(objtree)/vermeer-assets/vendor-overlay.erofs
 $(obj)/boot.o: $(objtree)/vermeer-assets/vermeer.dtb
+endif
 
 obj-$(CONFIG_QCOM_SMCINVOKE) += smcinvoke/
 obj-$(CONFIG_GOODIX_FOD) += goodix_fod.o

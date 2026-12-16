@@ -8,6 +8,13 @@ menuconfig XIAOMI_VERMEER
 
 if XIAOMI_VERMEER
 
+config XIAOMI_VERMEER_VENDOR_BOOT
+	bool "Load Vermeer DTB and vendor overlay from vendor_boot"
+	depends on BLK_DEV_INITRD && RD_LZ4
+	help
+	  Requires a matching Vermeer vendor_boot v4 image. Leave disabled
+	  for standalone temporary boots with the original vendor_boot.
+
 source "drivers/platform/xiaomi/vermeer/smcinvoke/Kconfig"
 
 config GOODIX_FOD

@@ -11,6 +11,7 @@ parser.add_argument('header', type=Path)
 parser.add_argument('kernel', help='Path to Image, or - for init_boot')
 parser.add_argument('output', type=Path)
 parser.add_argument('--ramdisk', type=Path)
+parser.add_argument('--max-size', type=int, help='maximum boot image length including header')
 parser.add_argument('--pad-to', type=int, default=0, help='pad boot image to this size in bytes')
 args = parser.parse_args()
 
@@ -41,6 +42,9 @@ else:
             parser.error(f'Kernel exceeds the {args.pad_to} byte boot image size')
     else:
         padding = -len(kernel) % PAGE_SIZE
+
+    if args.max_size is not None and PAGE_SIZE + len(kernel) + padding > args.max_size:
+        parser.error(f'Boot image exceeds {args.max_size} bytes')
 
 struct.pack_into('<II', header, 8, len(kernel), len(ramdisk))
 with args.output.open('wb') as output:

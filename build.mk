@@ -11,6 +11,14 @@ GKI_DDK_COMPAT ?= 1
 BUILD_MODULES ?= 0
 LOG_BUF_SHIFT ?= 21
 BOOT_IMAGE_SIZE ?= 100663296
+ifneq ($(strip $(ROM_DIR)),)
+VENDOR_BOOT_BASE ?= $(ROM_DIR)/vendor_boot.img
+ifeq ($(origin INIT_BOOT_BASE),undefined)
+INIT_BOOT_BASE := $(ROM_DIR)/init_boot.img
+rom_init := --stock-init
+endif
+endif
+split := $(if $(strip $(VENDOR_BOOT_BASE)),1,0)
 
 include $(root)/build.config.constants
 export KBUILD_BUILD_VERSION ?= 300
@@ -46,9 +54,10 @@ all: images
 ifeq ($(BUILD_MODULES),1)
 	+$(kbuild) INSTALL_MOD_PATH="$(out)/modules" INSTALL_MOD_STRIP=1 modules_install
 endif
-	@sha256sum "$(out)/boot.img" "$(out)/$(init_boot)"
+	@sha256sum $(if $(filter 1,$(split)),"$(out)/vendor_boot.img") "$(out)/boot.img" "$(out)/$(init_boot)"
 
 help:
+	@echo "Use ROM_DIR=/path/to/images for split boot and vendor_boot in a separate OUT_DIR"
 	@echo "Device only: make -f build.mk repair-wqhd [ADB=adb.exe]"
 	@echo 'make -f build.mk [-jN] [all|config|kernel|vendor-modules|overlay|image|images]'
 	@echo 'OUT_DIR=$(out) GKI_DDK_COMPAT=$(GKI_DDK_COMPAT) BUILD_MODULES=$(BUILD_MODULES)'
@@ -58,12 +67,21 @@ help:
 initial_assets = $(if $(and $(filter 1,$(GKI_DDK_COMPAT)),$(wildcard $(overlay))),$(variant),$(assets))
 config: toolchain
 	@mkdir -p "$(out)"
+	@test ! -e "$(out)/vendor_boot.img" || test "$(split)" = 1 || \
+		{ echo "Use a separate OUT_DIR for a standalone boot" >&2; exit 1; }
+	@for base in "$(INIT_BOOT_BASE)" "$(VENDOR_BOOT_BASE)"; do \
+		test -n "$$base" || continue; test -f "$$base" && \
+		test "$$(dirname "$$(realpath -m "$$base")")" != "$$(realpath "$(out)")" || \
+			{ echo "Use existing ROM inputs outside OUT_DIR: $$base" >&2; exit 1; }; \
+	done
+ifeq ($(split),0)
 	@test ! -e "$(out)/vermeer-assets" || test -L "$(out)/vermeer-assets" || \
 		{ echo 'Refusing to overwrite non-symlink vermeer-assets' >&2; exit 1; }
 	@if [ "$$(readlink "$(out)/vermeer-assets")" != "$(initial_assets)" ]; then \
 		ln -sfnT "$(initial_assets)" "$(out)/vermeer-assets" && \
 		rm -f "$(out)/drivers/platform/xiaomi/vermeer/mount.o"; \
 	fi
+endif
 	@cat $(config_dir)/vermeer_defconfig $(fragments) > "$(config)"
 ifeq ($(GKI_DDK_COMPAT),1)
 	@$(configure) -e KASAN -e KASAN_HW_TAGS -e CFI_ICALL_NORMALIZE_INTEGERS \
@@ -71,7 +89,11 @@ ifeq ($(GKI_DDK_COMPAT),1)
 	@cmdline=$$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$$/\1/p' "$(config)"); \
 		case "$$cmdline" in *kasan=off*) ;; *) $(configure) --set-str CMDLINE "$$cmdline kasan=off";; esac
 endif
+	@$(configure) $(if $(filter 1,$(split)),-e,-d) XIAOMI_VERMEER_VENDOR_BOOT
 	+$(kbuild) -s olddefconfig
+ifeq ($(split),1)
+	@grep -qx 'CONFIG_XIAOMI_VERMEER_VENDOR_BOOT=y' "$(config)"
+endif
 ifeq ($(GKI_DDK_COMPAT),1)
 	@grep -qx 'CONFIG_KASAN_HW_TAGS=y' "$(config)"
 	@grep -qx 'CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y' "$(config)"
@@ -85,7 +107,7 @@ ifeq ($(GKI_DDK_COMPAT)$(BUILD_MODULES),10)
 	@cmp -s "$(symvers)" "$(out)/Module.symvers" || cp "$(symvers)" "$(out)/Module.symvers"
 endif
 
-ifeq ($(GKI_DDK_COMPAT),1)
+ifeq ($(GKI_DDK_COMPAT)$(split),10)
 image: overlay
 	@ln -sfnT "$(variant)" "$(out)/vermeer-assets"
 	+$(kbuild) Image

@@ -15,9 +15,13 @@
 
 两份 IPA 快照都能生成整套 IPA 模块。打包时按表选取所需文件，以保留实测组合。November 快照中的五个模块与发布版字节一致。December 快照的 ipam 去除调试段后字节一致，gsim 和 rmnet_core 去除调试段及 ELF build ID 后字节一致。其上游输入是 LineageOS/android_kernel_xiaomi_sm8550-modules 的 92a9fde479d3262da080cfd28bab0775b0da500a，以及 MiCode/Xiaomi_Kernel_OpenSource 的 53ef33eacdc4f7ac737451e4cfc91963d59e3956。相机组取自 #267 的实际构建源码，各模块执行 llvm-strip-22 --strip-debug 后均与发布版字节一致。
 
-## 显示补丁
+## Composer3 和 ROM 输入
 
-[build/images.mk](build/images.mk) 将 [scripts/display](scripts/display/) 下的两个脚本列为 EROFS 的必需依赖。[overlay.py](scripts/overlay.py) 在临时目录内先应用缩放补丁，再应用刷新率补丁。缩放脚本校验原始 `composer3-service` 的 SHA-256，因此顺序不能调换。配置 ID 0、1、2 分别对应 120、90、60 Hz。
+[预编译服务](prebuilts/composer3-service) 来自 1e5d987f1 对应的实测 Route-B 覆盖层，保留旧版缩放与 120、90、60 Hz 的二进制修改。仓库没有该 HAL 的 C++ 源码。构建校验 SHA-256 后整文件安装，保留目标 inode 的属主、权限和 SELinux 标签，不再查找指令、改写 ELF 或修改 ROM 的原始文件。
+
+可通过 `COMPOSER3_SERVICE=/path/to/composer3-service` 传入自行构建的 ARM64 Android PIE。需要实现覆盖层清单声明的 AIDL Composer3 v3 IComposer/default，并适配本机 DRM、分配器和刷新率映射。构建只检查 ELF 类型、架构和接口描述符，无法据此判断运行时兼容性。
+
+DDK 模式提供 `VENDOR_IMAGE` 时，构建用 dump.erofs 检查目标 ROM 的服务路径、声明和 VINTF 文件，从该 ROM 的 init.qcom.rc 生成启动配置，保留其余厂商规则。省略时使用基础 EROFS 的配置。OS4.0.0.24 和 OS4.0.3.0 两份移植包的 vendor 分别为 OS3.0.303.0 和 OS3.0.307.0，两者都使用同一路径的原厂 HIDL 2.4 显示服务。其他 ROM 仍需检查 SELinux 标签、HAL 依赖和实际显示效果。
 
 ## 构建顺序和 ABI
 
@@ -28,12 +32,12 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$PWD/out/vermeer"
 ```
 
 - `build/modules.mk` 用 Kbuild 的 `M=` 指向源码，`MO=` 指向 `$OUT_DIR/vendor-modules/<模块目录>`。相机的 `cam_generated_h` 也在输出目录生成。
-- `build/images.mk` 依赖 `vendor-modules` 目标，调用 `scripts/overlay.py`，按 `reference/release-modules.tsv` 选取模块并替换基础 EROFS 中的对应文件，保留标签和属主。构建环境需支持 EROFS 解包时恢复文件属主和扩展属性。
-- `$OUT_DIR/gki-ddk-assets/vendor-overlay.erofs` 由第二次 Image 链接嵌入。设置 `GKI_DDK_COMPAT=0` 会跳过外部模块重建并使用基础 EROFS。
+- `build/images.mk` 依赖 `vendor-modules` 目标，调用 `scripts/overlay.py`，按 `build/modules.mk` 的 `release_modules` 选取模块并替换基础 EROFS 中的对应文件，保留标签和属主。构建环境需支持 EROFS 解包时恢复文件属主和扩展属性。
+- `$OUT_DIR/gki-ddk-assets/vendor-overlay.erofs` 在独立模式由第二次 Image 链接嵌入，拆分模式放入 vendor_boot。设置 `GKI_DDK_COMPAT=0` 会跳过外部模块重建并使用基础 EROFS。
 
 先编译 Synx、MMRM 和 CameraLog，然后编译 Camera、EVA 和 Video。前三个依赖模块各自的 Module.symvers 由本次构建生成。Camera、EVA 和 Video 通过 KBUILD_EXTRA_SYMBOLS 读取本次 MMRM 和 Synx 的符号表。Camera 指定 CAMERA_KERNEL_ROOT，并使用 CONFIG_ARCH_KALAMA=y、BOARD_PLATFORM=kalama 和项目的 compat 头文件。EVA 指定 EVA_ROOT 和 SYNX_ROOT。Video 指定 VIDEO_ROOT 和 BOARD_PLATFORM=kalama。原构建的相机模块使用 UBSAN_SANITIZE=n；Camera、EVA 还使用 -fstrict-flex-arrays=0，并关闭 array-bounds 和 local-bounds sanitizer。相机和媒体各目录保留了原始 Kbuild 与平台配置。
 
-reference/release-modules.tsv 列出实测加载顺序、vermagic、模块依赖和发布模块的 SHA-256。重新构建时使用当次生成的 Module.symvers 和 modules.order。发布配置启用了 CONFIG_MODVERSIONS 和 CONFIG_MODULE_SIG，未强制模块签名。
+重新构建时使用当次生成的 Module.symvers 和 modules.order。发布配置启用了 CONFIG_MODVERSIONS 和 CONFIG_MODULE_SIG，未强制模块签名。
 
 `build/images.mk` 在 `GKI_DDK_COMPAT=1` 时由根目录 `build.mk` 引入，用当次内核的 `vmlinux.symvers` 重建 15 个发布模块并重新打包 EROFS。相机模块需要先生成 `cam_generated_h`，并用 `-DCAM_VERMEER_ONLY` 和 `compat/uapi` 包含路径构建；相机、EVA、Video 沿用原构建的 `-fstrict-flex-arrays=0` 等 ABI 参数。较新的内核把 `-Wmissing-prototypes`、`-Wstrict-prototypes` 和 `-Wformat` 视为错误，脚本为外部模块统一加 `-Wno-error`，不改变生成的代码。
 

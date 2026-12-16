@@ -8,6 +8,10 @@
 #include <asm/memory.h>
 #include <asm/setup.h>
 
+#ifdef CONFIG_XIAOMI_VERMEER_VENDOR_BOOT
+/* The selected FDT must outlive init memory. */
+static u8 vermeer_ufs_fdt[SZ_256K] __aligned(8);
+#else
 asm(".pushsection .data..ro_after_init,\"aw\"\n"
     ".balign 8\n"
     ".global vermeer_ufs_fdt\n"
@@ -17,6 +21,7 @@ asm(".pushsection .data..ro_after_init,\"aw\"\n"
     "vermeer_ufs_fdt_end:\n"
     ".popsection\n");
 extern char vermeer_ufs_fdt[], vermeer_ufs_fdt_end[];
+#endif
 
 static bool __init vermeer_abl_performance_governor(const char *arg, size_t len)
 {
@@ -150,10 +155,28 @@ static int __init vermeer_merge_boot_params(void *target, int capacity, const vo
 
 static bool __init vermeer_select_ufs_fdt(const void *abl)
 {
-	int capacity = (unsigned long)vermeer_ufs_fdt_end - (unsigned long)vermeer_ufs_fdt;
 	int ret;
+#ifdef CONFIG_XIAOMI_VERMEER_VENDOR_BOOT
+	const int capacity = sizeof(vermeer_ufs_fdt);
+	const void *dtb;
+	int len;
+#else
+	int capacity = (unsigned long)vermeer_ufs_fdt_end - (unsigned long)vermeer_ufs_fdt;
+#endif
 
-	if (!abl || fdt_check_header(abl) || fdt_check_header(vermeer_ufs_fdt))
+	if (!abl || fdt_check_header(abl))
+		return false;
+#ifdef CONFIG_XIAOMI_VERMEER_VENDOR_BOOT
+	/* ABL selects and applies stock DTBOs to the outer board tree. */
+	dtb = fdt_getprop(abl, 0, "xiaomi,vermeer-kernel-dtb", &len);
+	if (!dtb || len < (int)sizeof(struct fdt_header) || len > capacity - SZ_16K)
+		return false;
+	memcpy(vermeer_ufs_fdt, dtb, len);
+	if (fdt_totalsize(vermeer_ufs_fdt) != len)
+		return false;
+#endif
+	if (fdt_check_header(vermeer_ufs_fdt) ||
+	    fdt_node_check_compatible(vermeer_ufs_fdt, 0, "xiaomi,vermeer"))
 		return false;
 
 	ret = vermeer_merge_boot_params(vermeer_ufs_fdt, capacity, abl);
@@ -165,12 +188,12 @@ static bool __init vermeer_select_ufs_fdt(const void *abl)
 bool __init arm64_override_fdt(void **virt, phys_addr_t *phys)
 {
 	if (!vermeer_select_ufs_fdt(*virt)) {
-		pr_warn("Vermeer: embedded DTB rejected, using ABL DTB\n");
+		pr_warn("Vermeer: board DTB rejected, using ABL DTB\n");
 		return false;
 	}
 
 	*virt = vermeer_ufs_fdt;
 	*phys = __pa_symbol(vermeer_ufs_fdt);
-	pr_info("Vermeer: using embedded DTB\n");
+	pr_info("Vermeer: using Vermeer board DTB\n");
 	return true;
 }

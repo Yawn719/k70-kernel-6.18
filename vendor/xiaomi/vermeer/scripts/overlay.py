@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Update the Vermeer EROFS in place in a temporary tree, preserving metadata."""
-import csv
+import argparse
 import filecmp
+import hashlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,14 +21,64 @@ def replace_line(path, old, new, count=-1):
     path.write_text(text.replace(old + "\n", new + "\n" if new else "", count))
 
 
-def patch_vendor(root):
+def vendor_rc(image):
+    def read(path):
+        return subprocess.check_output(["dump.erofs", "--cat", "--path=" + path, image])
+
+    # Route-B binds a service, its init declaration and its VINTF fragment.
+    # Stop before packaging if the vendor layout doesn't match those paths.
+    name = "vendor.qti.hardware.display.composer-service"
+    binary = "/vendor/bin/hw/" + name
+    service = read("/etc/init/" + name + ".rc").decode()
+    if not any(line.split()[:3] == ["service", "vendor.qti.hardware.display.composer", binary]
+               for line in service.splitlines()):
+        raise ValueError("Unsupported vendor Composer service declaration")
+    if (not read("/bin/hw/" + name).startswith(b"\x7fELF") or
+            b"android.hardware.graphics.composer" not in read("/etc/vintf/manifest/" + name + ".xml")):
+        raise ValueError("Missing vendor Composer executable or VINTF declaration")
+    return read("/etc/init/hw/init.qcom.rc").decode()
+
+
+def configure_init(text):
+    oneshot = {"vendor.ss_ramdump", "vendor.msm_irqbalance", "time_daemon"}
+    lines = text.splitlines()
+    output = []
+    scaling = False
+    for i, line in enumerate(lines):
+        fields = line.split("#", 1)[0].split()
+        if fields == ["setprop", "persist.bluetooth.a2dp_offload.disabled", "false"]:
+            continue
+        if fields[:2] == ["setprop", "vendor.display.enable_fb_scaling"]:
+            continue
+        output.append(line)
+        if not scaling and fields[:2] == ["setprop", "vendor.display.mixer_resolution"]:
+            output.append("    setprop vendor.display.enable_fb_scaling 0")
+            scaling = True
+        if len(fields) >= 2 and fields[0] == "service" and fields[1] in oneshot:
+            for option in lines[i + 1:]:
+                tokens = option.split("#", 1)[0].split()
+                if tokens and tokens[0] in ("service", "on", "import"):
+                    break
+                if tokens == ["oneshot"]:
+                    break
+            else:
+                tokens = []
+            if tokens != ["oneshot"]:
+                output.append("    oneshot")
+    if not scaling:
+        raise ValueError("No vendor.display.mixer_resolution action in init.qcom.rc")
+    if "on property:sys.millet.monitor=2" not in output:
+        output.extend(["", "on property:sys.millet.monitor=2", "    stop millet_monitor"])
+    restore = (BOARD / "init/restore-wqhd.rc").read_text().strip()
+    result = "\n".join(output) + "\n"
+    if restore not in result:
+        result += "\n" + restore + "\n"
+    return result
+
+
+def patch_vendor(root, composer, vendor_image):
     rc = root / "init.qcom.rc"
-    mixer = "    setprop vendor.display.mixer_resolution ${persist.sys.miui_resolution}"
-    if "enable_fb_scaling 0" not in rc.read_text():
-        replace_line(rc, mixer, mixer + "\n    setprop vendor.display.enable_fb_scaling 0", count=1)
-    replace_line(rc, "    setprop persist.bluetooth.a2dp_offload.disabled false", "")
-    with rc.open("a") as stream:
-        stream.write("\n" + (BOARD / "init/restore-wqhd.rc").read_text())
+    rc.write_text(configure_init(vendor_rc(vendor_image) if vendor_image else rc.read_text()))
 
     # This DT exposes the DWC3 directly under soc, without the downstream ssusb bus.
     fstab = root / "fstab.qcom"
@@ -50,27 +101,34 @@ def patch_vendor(root):
     policy = root / "audio_policy_configuration.xml"
     subprocess.run(["cp", "-a", root / "audio_effects.xml", policy], check=True)
     shutil.copyfile(ASSETS / policy.name, policy)
-    for name in ("patch_composer3_scale.py", "patch_composer3_rates.py"):
-        patch = BOARD / "scripts" / "display" / name
-        subprocess.run([sys.executable, patch, root / "composer3-service"], check=True)
+    # Keep the overlay inode, ownership and security.selinux xattr.
+    service = composer.read_bytes()
+    if (service[:6] != b"\x7fELF\x02\x01" or service[16:20] != b"\x03\0\xb7\0" or
+            b"android.hardware.graphics.composer3.IComposer\0" not in service):
+        raise ValueError(f"{composer}: expected an arm64 Android Composer3 PIE")
+    if composer.resolve() == BOARD / "prebuilts/composer3-service":
+        digest = hashlib.sha256(service).hexdigest()
+        if digest != "13e6ee48dd3a96c833b8cce4c5ded3fd6f4f8e4685cc6bc3d3b426bd1ef41026":
+            raise ValueError("Unexpected bundled Composer3 digest")
+    target = root / "composer3-service"
+    if not target.is_file() or target.is_symlink():
+        raise ValueError("Missing Composer3 service in overlay")
+    target.write_bytes(service)
 
 
-def install_modules(root, sources):
-    with (BOARD / "reference/release-modules.tsv").open() as manifest:
-        for row in csv.DictReader(manifest, delimiter="\t"):
-            name = row["module"]
-            target = root / row["group"] / name
-            if not target.is_file():
-                raise FileNotFoundError(target)
-            stripped = root.parent / "module.ko"
-            subprocess.run(["llvm-strip", "--strip-debug", "-o", stripped,
-                            sources.pop(name)], check=True)
-            shutil.copyfile(stripped, target)
-    if sources:
-        raise ValueError(f"Unlisted modules: {list(sources)}")
+def install_modules(root, sources, module_dir):
+    for name, source in sources.items():
+        family = source.relative_to(module_dir).parts[0]
+        group = "ipa_modules" if family.startswith("ipa-") else "camera_modules"
+        target = root / group / name
+        if not target.is_file():
+            raise FileNotFoundError(target)
+        stripped = root.parent / "module.ko"
+        subprocess.run(["llvm-strip", "--strip-debug", "-o", stripped, source], check=True)
+        shutil.copyfile(stripped, target)
 
 
-def main(out, modules):
+def main(out, composer, modules, vendor_image):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
         raise ValueError("Duplicate vendor module names")
@@ -85,8 +143,8 @@ def main(out, modules):
         # fsck.erofs may report success when chown failed.
         if "failed to change ownership" in result.stderr.lower():
             raise RuntimeError("Cannot preserve EROFS ownership")
-        patch_vendor(root)
-        install_modules(root, sources)
+        patch_vendor(root, composer, vendor_image)
+        install_modules(root, sources, out / "vendor-modules")
         image = root.parent / dest.name
         # A random filesystem UUID invalidates the kernel .incbin on every run.
         fsid = uuid.uuid5(uuid.NAMESPACE_URL, "android://xiaomi/vermeer/vendor-overlay")
@@ -98,4 +156,9 @@ def main(out, modules):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), sys.argv[2:])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--composer", type=Path, required=True)
+    parser.add_argument("--vendor-image", type=Path)
+    parser.add_argument("modules", nargs="+")
+    main(**vars(parser.parse_args()))
