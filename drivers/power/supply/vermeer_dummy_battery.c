@@ -1425,10 +1425,36 @@ static int vermeer_usb_get_prop(struct power_supply *psy,
 	}
 }
 
+/* DWC3 runs this in process context. Never trust the early boot fallback
+ * or a previous cable's cached type when programming the charger.
+ */
+static int vermeer_sdp_draw(struct vermeer_batt_dev *bc, int ua)
+{
+	u32 online, type, limit;
+	int ret;
+
+	if (ua < 0 || ua > 500000)
+		return -EINVAL;
+	ret = vermeer_read_prop_u32(bc, BC_USB_STATUS_GET, USB_ONLINE, &online);
+	if (ret || !online)
+		return ret;
+	ret = vermeer_read_prop_u32(bc, BC_USB_STATUS_GET, USB_CURR_MAX, &limit);
+	if (ret || !limit || limit > INT_MAX)
+		return ret ?: -ENODATA;
+	ret = vermeer_read_prop_u32(bc, BC_USB_STATUS_GET, USB_REAL_TYPE, &type);
+	if (ret || type != 1) /* Standard downstream port only */
+		return ret;
+
+	return vermeer_write_prop_u32(bc, BC_USB_STATUS_SET, USB_INPUT_CURR_LIMIT,
+				      min_t(u32, ua, limit));
+}
+
 static int vermeer_usb_set_prop(struct power_supply *psy,
 				enum power_supply_property psp,
 				const union power_supply_propval *val)
 {
+	if (psp == POWER_SUPPLY_PROP_CURRENT_MAX)
+		return vermeer_sdp_draw(&g_bc, val->intval);
 	if (psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT && READ_ONCE(g_bc.glink_ready))
 		return vermeer_write_prop_u32(&g_bc, BC_USB_STATUS_SET,
 					      USB_INPUT_CURR_LIMIT, (u32)val->intval);

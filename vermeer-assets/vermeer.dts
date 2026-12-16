@@ -3922,6 +3922,7 @@
 		};
 
 		usb@a600000 {
+			usb-psy-name = "usb";
 			qcom,select-utmi-as-pipe-clk;
 			dr_mode = "otg";
 			usb-role-switch;

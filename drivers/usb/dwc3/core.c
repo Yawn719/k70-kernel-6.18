@@ -2171,12 +2171,16 @@ static void dwc3_vbus_draw_work(struct work_struct *work)
 	union power_supply_propval val = {0};
 	int ret;
 
-	val.intval = 1000 * (dwc->current_limit);
-	ret = power_supply_set_property(dwc->usb_psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &val);
+	val.intval = 1000 * READ_ONCE(dwc->current_limit);
+	/* Vermeer distinguishes USB enumeration from charger policy votes. */
+	ret = power_supply_set_property(dwc->usb_psy,
+			of_machine_is_compatible("xiaomi,vermeer") ?
+			POWER_SUPPLY_PROP_CURRENT_MAX : POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+			&val);
 
 	if (ret < 0)
 		dev_dbg(dwc->dev, "Error (%d) setting vbus draw (%d mA)\n",
-			ret, dwc->current_limit);
+			ret, val.intval / 1000);
 }
 
 static struct power_supply *dwc3_get_usb_power_supply(struct dwc3 *dwc)

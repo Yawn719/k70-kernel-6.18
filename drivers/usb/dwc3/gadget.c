@@ -3176,7 +3176,7 @@ static int dwc3_gadget_vbus_draw(struct usb_gadget *g, unsigned int mA)
 	if (!dwc->usb_psy)
 		return -EOPNOTSUPP;
 
-	dwc->current_limit = mA;
+	WRITE_ONCE(dwc->current_limit, mA);
 	schedule_work(&dwc->vbus_draw_work);
 
 	return 0;
