@@ -105,7 +105,7 @@ def pack(base, dtb, overlay):
                       for part in (header, ramdisk, dtbs, table, config))
     if len(result) > LIMIT:
         raise ValueError("vendor_boot exceeds 96 MiB")
-    return result
+    return result.ljust(LIMIT, b"\0")
 
 
 if __name__ == "__main__":

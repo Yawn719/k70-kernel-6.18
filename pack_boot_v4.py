@@ -37,6 +37,8 @@ if args.ramdisk:
     header[44:1580] = bytes(1536)
 else:
     if args.pad_to:
+        if args.pad_to % PAGE_SIZE:
+            parser.error('Boot image size must be page-aligned')
         padding = args.pad_to - PAGE_SIZE - len(kernel)
         if padding < 0:
             parser.error(f'Kernel exceeds the {args.pad_to} byte boot image size')
