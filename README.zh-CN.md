@@ -4,8 +4,8 @@
 
 | 位置 | 内容 |
 | --- | --- |
-| [drivers/platform/xiaomi/vermeer](drivers/platform/xiaomi/vermeer/) | 内嵌 DTB 与 ABL 参数、挂载策略、XO 诊断、面板与 DPU 刷新率同步、休眠回调、LPASS、PCIe 交接与 WLAN 上电、指纹、SMCInvoke 和 NFC |
-| [vendor/xiaomi/vermeer](vendor/xiaomi/vermeer/README.zh-CN.md) | 媒体与网络模块源码、加载清单、模块构建、Composer3 补丁和 EROFS 打包脚本 |
+| [drivers/platform/xiaomi/vermeer](drivers/platform/xiaomi/vermeer/) | 板级 DTB 与 ABL 参数、挂载策略、XO 诊断、面板与 DPU 刷新率同步、休眠回调、LPASS、PCIe 交接与 WLAN 上电、指纹、SMCInvoke 和 NFC |
+| [vendor/xiaomi/vermeer](vendor/xiaomi/vermeer/README.zh-CN.md) | 媒体与网络模块源码、加载清单、模块构建、Composer3 服务和 EROFS 打包脚本 |
 | [fs/vermeer_mount.c](fs/vermeer_mount.c) | 封装挂载、创建目录、删除临时节点等 VFS 内部接口 |
 | [vermeer-assets](vermeer-assets/) | 设备树、initramfs、基础 EROFS 和音频策略 |
 
@@ -13,7 +13,7 @@ WALT 通过 `android_rvh_update_rq_clock_pelt` 读取未缩放的任务时钟增
 
 ### 平台与内核的接口
 
-- ARM64 在扫描 FDT 前调用弱符号 `arm64_override_fdt()`。默认保留引导程序传入的设备树。Vermeer 的 [boot.c](drivers/platform/xiaomi/vermeer/boot.c) 合并 ABL 参数，成功后使用内嵌 DTB 并跳过原 fixmap 的只读重映射。
+- ARM64 在扫描 FDT 前调用弱符号 `arm64_override_fdt()`。默认保留引导程序传入的设备树。Vermeer 的 [boot.c](drivers/platform/xiaomi/vermeer/boot.c) 合并 ABL 参数，成功后使用 Vermeer DTB 并跳过原 fixmap 的只读重映射。
 - [mount.c](drivers/platform/xiaomi/vermeer/mount.c) 负责首阶段挂载、标签校验和固件就绪通知。VFS 在 `do_mount()` 返回后同步调用 `vermeer_mount_complete()`，传递原始返回值。这里可能再次挂载，不能在持有挂载锁的 tracepoint 内执行。
 - [pwrctrl.c](drivers/platform/xiaomi/vermeer/pwrctrl.c) 只匹配 Vermeer 上 SM8550 控制器的 WCN7850。首次扫描期间电源驱动返回 `-EPROBE_DEFER`，高通控制器在 `post_init` 发布就绪状态，控制器绑定成功后由驱动核心重试。重新扫描时仅允许调整 WLAN 所在的空桥，使用 PCI 原有的扫描锁。该路径依赖内建的 `PCIE_QCOM` 和 `PCI_PWRCTRL_PWRSEQ`。
 - [clock.c](drivers/platform/xiaomi/vermeer/clock.c) 通过 `clk_snapshot_prepared()` 读取 XO 子树。回调在时钟准备锁下只复制快照，不能重入时钟框架。拿不到锁时跳过采样，唤醒后检查 `K70XO` 的 `incomplete` 字段。
@@ -36,7 +36,7 @@ WALT 通过 `android_rvh_update_rq_clock_pelt` 读取未缩放的任务时钟增
 make -f build.mk -j"$(nproc)"
 ```
 
-[build.mk](build.mk) 为设备构建入口，仓库根目录的 Makefile 继续供 Kbuild 使用。可按需指定 `config`、`kernel`、`vendor-modules`、`overlay`、`image`、`images` 目标。默认目标 `all` 还会输出 SHA-256。DDK 模式下，`kernel` 只做第一轮链接，`image` 在重建外部模块与 EROFS 后完成最终链接。
+[build.mk](build.mk) 为设备构建入口，仓库根目录的 Makefile 继续供 Kbuild 使用。可按需指定 `config`、`kernel`、`vendor-modules`、`overlay`、`image`、`images` 目标。默认目标 `all` 还会输出 SHA-256。独立启动的 DDK 模式下，`kernel` 只做第一轮链接，`image` 在重建外部模块与 EROFS 后完成最终链接。
 
 `./build.sh` 保留原来的调用方式和 `BUILD_LOG` 日志，参数直接传给 Make。直接调用 Make 时日志输出到终端。
 
@@ -58,9 +58,28 @@ make -f build.mk repair-wqhd
 
 ## Android 13+ 的分离启动镜像
 
-运行 `./build.sh` 生成同一次构建的 `out/boot.img` 和 `out/init_boot.img`。`boot.img` 按原厂 96 MiB（100,663,296 字节）boot 分区大小补零；内核超过该容量时打包会直接报错。`boot.img` 只有 ARM64 内核，`init_boot.img` 包含 Android `/init` 和 Vermeer 的首阶段 fstab，采用原厂使用的 LZ4 legacy 压缩。镜像补零至 Vermeer 的 8 MiB （8,388,608 字节）init_boot 分区容量，头部保留实际 ramdisk 字节数。构建还需要 `lz4`、Python 3，以及核验 KernelSU 时使用的 `readelf`、`modinfo` 和 `modprobe`（`kmod`）。
+实测这台 K70 的 `boot_a`、`boot_b` 各为 192 MiB，`vendor_boot` 每槽 96 MiB，`init_boot` 每槽 8 MiB。两份 OS4 移植包提供的 `boot_a.img` 和 `boot_b.img` 文件各为 96 MiB。构建沿用 96 MiB 作为保守的文件上限（`BOOT_IMAGE_SIZE`，单位为字节），只补齐到 4096 字节边界。读取整个分区得到的备份包含尾部空间。
 
-内核在使用内置 Vermeer 设备树时保留 bootloader 的启动参数和 initrd 地址，不在内核命令行固定 `/init` 的替代路径或 `_a` 槽位。原厂 `recovery` 镜像由 bootloader 选入，系统和恢复模式均使用外置 ramdisk。首阶段模块列表默认不加载原厂 5.15 模块，早期硬件驱动继续使用内置的 6.18 版本。
+### 按目标 ROM 拆分（实验性）
+
+将同一 Vermeer ROM 的原始 `vendor_boot.img`、`init_boot.img` 放在输入目录。可同时提供从 super 提取的非稀疏 EROFS `vendor.img`，也可以单独传 `VENDOR_IMAGE=/path/to/vendor.img`。每个 ROM 使用独立输出目录。
+
+```sh
+make -f build.mk -j"$(nproc)" ROM_DIR=/path/to/images OUT_DIR=out/os4
+make -f build.mk verify-boot ROM_DIR=/path/to/images OUT_DIR=out/os4
+```
+
+- `boot.img` 只包含 v4 头和 ARM64 Image。拆分模式只链接一次，不嵌入设备树或 EROFS。
+- `vendor_boot.img` 保留原 Kalama 选板树、ramdisk、表项和 bootconfig。每棵选板树通过 `xiaomi,vermeer-kernel-dtb` 属性携带 6.18 设备树，保留 ABL 原有 DTBO 目标。早期启动将板级树复制到内核缓冲区并合并 ABL 参数。新增的 LZ4 platform ramdisk 携带 EROFS，内核在切根前打开它，挂载 vendor 时复制到 ram15。
+- `init_boot.img` 保留 ROM 的 Android init、snapuserd 等文件，加入首阶段 fstab。自动导入遇到 KernelSU 包装时恢复 `init.real`，移除包内旧模块和配置。若需 KernelSU，另行提供匹配 6.18 的构建产物。显式传入 `INIT_BOOT_BASE` 会保留原模块并检查版本。
+
+也可以只传 `VENDOR_BOOT_BASE=/path/to/vendor_boot.img` 来拆分并使用仓库的默认 init。打包需要 Python 3.10+、libfdt.so.1、lz4，验证需要 dtc。目标是带 Kalama DTB 串和 legacy LZ4 ramdisk 的 Android vendor_boot v4。输出未签名，不复制已失效的 AVB 尾部。需要配套的 vendor_boot，原厂 vendor_boot 无法提供拆分版内核需要的资产。单独临时启动 boot 无法验证这条路径。尚未验证 ABL 对新增片段的加载、实机开机及恢复模式。
+
+### 独立启动
+
+不指定 `ROM_DIR` 或 `VENDOR_BOOT_BASE` 时，默认构建仍将 DTB 和 EROFS 链接进内核，便于保留现有 vendor_boot。使用 `make -f build.mk OUT_DIR=out/standalone`，再用相同参数加 `verify-boot` 检查产物。两种模式均使用 8 MiB 的 init_boot 和 LZ4 legacy 压缩。核验 KernelSU 还需要 readelf、modinfo 和 modprobe。
+
+内核在使用 Vermeer 设备树时保留 bootloader 的启动参数和 initrd 地址，不在内核命令行固定 `/init` 的替代路径或 `_a` 槽位。原厂 `recovery` 镜像由 bootloader 选入，系统和恢复模式均使用外置 ramdisk。首阶段模块列表默认不加载原厂 5.15 模块，早期硬件驱动继续使用内置的 6.18 版本。
 
 默认生成原厂 Android `init` 版本。可以通过 `INIT_BOOT_BASE=/path/to/init_boot.img` 保留一个现成外置镜像的 `/init`，或者用同一套 KernelSU 构建产物生成 LKM 版：
 
@@ -90,7 +109,7 @@ LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。
 
 - Vermeer 将 zram 和 zsmalloc 编入内核。系统负责设置容量、写回设备和启用 swap。使用 `cat /proc/swaps` 核对实际启用情况，`cat /sys/block/zram0/comp_algorithm` 中的方括号标出当前算法。不要对正在使用的交换盘执行重置或写入测试。
 - zram 的默认 LZ4 后端使用 [LZ4 v1.11.1](https://github.com/lz4/lz4/releases/tag/v1.11.1) 的独立块编解码器，保留内核其余用户的 LZ4 接口。共享 Zstandard 库由 [Zstandard v1.6.0](https://github.com/facebook/zstd/releases/tag/v1.6.0) 的 `contrib/linux-kernel` 生成，同时用于压缩文件系统。LZO 和 LZO-RLE 沿用内核实现。
-- USB-C 通过 PMIC GLINK UCSI 通知 DWC3 切换角色，保留 USB 2.0 高速模式。改动 `vermeer-assets/vermeer.dts` 后用 `dtc -I dts -O dtb -o vermeer-assets/vermeer.dtb vermeer-assets/vermeer.dts` 更新内嵌设备树。实机检查 U 盘挂载、安全移除和重新接回电脑后的 ADB。
+- USB-C 通过 PMIC GLINK UCSI 通知 DWC3 切换角色，保留 USB 2.0 高速模式。改动 `vermeer-assets/vermeer.dts` 后用 `dtc -I dts -O dtb -o vermeer-assets/vermeer.dtb vermeer-assets/vermeer.dts` 更新板级设备树。实机检查 U 盘挂载、安全移除和重新接回电脑后的 ADB。
 - [overlay.py](vendor/xiaomi/vermeer/scripts/overlay.py) 在打包时更新 vold 的 USB 路径，并将 CamX 的 `numPCRsBeforeStreamOn` 调为 3。比较相同光照与取景下首次和再次打开原厂相机时 `dumpsys media.camera` 的前五秒预览帧数与最大帧间隔。
 
 ## 休眠与唤醒

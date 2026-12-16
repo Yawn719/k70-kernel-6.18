@@ -164,6 +164,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--legacy', type=Path, required=True)
     parser.add_argument('--base-init-boot', type=Path)
+    parser.add_argument('--stock-init', action='store_true',
+                        help='restore Android init from a ROM with a KernelSU wrapper')
     parser.add_argument('--ksu-init', type=Path)
     parser.add_argument('--ksu-module', type=Path)
     parser.add_argument('--skip-ksu-symbol-check', action='store_true',
@@ -181,6 +183,12 @@ def main():
     legacy_init = require_init(legacy, b'init.real')
     if args.base_init_boot:
         entries, trailer = read_init_boot(args.base_init_boot)
+        if args.stock_init and b'kernelsu.ko' in entries:
+            android_init = require_init(entries, b'init.real')
+            entries[b'init'] = replace(android_init, name=b'init')
+            del entries[b'init.real'], entries[b'kernelsu.ko']
+            entries.pop(b'ksu_config', None)
+            print('Restored ROM init.real without the bundled KernelSU module')
         for name in FIRST_STAGE:
             if name == b'first_stage_ramdisk' and name in entries:
                 if not stat.S_ISDIR(entries[name].fields[1]):

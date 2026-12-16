@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
+ifneq ($(strip $(ROM_DIR)),)
+VENDOR_IMAGE ?= $(wildcard $(ROM_DIR)/vendor.img)
+endif
+COMPOSER3_SERVICE ?= $(board)/prebuilts/composer3-service
 header := $(root)/reference/boot-header-v4.bin
 pack := python3 $(root)/pack_boot_v4.py $(header)
+boot_overlay := $(if $(filter 1,$(GKI_DDK_COMPAT)),$(overlay),$(assets)/vendor-overlay.erofs)
 init_boot := init_boot.img
 ifeq ($(strip $(KSU_INIT)$(KSU_MODULE)),)
 ifneq ($(and $(wildcard $(root)/ksu/ksuinit),$(wildcard $(root)/ksu/kernelsu.ko)),)
@@ -13,7 +18,9 @@ init_boot := init_boot-kernelsu.img
 ksu_args := --ksu-init "$(KSU_INIT)" --ksu-module "$(KSU_MODULE)" --skip-ksu-symbol-check
 endif
 
-.PHONY: overlay images
+.PHONY: overlay images $(overlay)
+# A selected ROM or Composer can be older than an existing overlay.
+# overlay.py preserves the image timestamp when its content is unchanged.
 # Kbuild tracks each module's inputs. Recheck its outputs after it finishes.
 release_files := $(addprefix $(modules)/,$(release_modules))
 $(release_files): vendor-modules
@@ -21,16 +28,15 @@ $(release_files): vendor-modules
 
 overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
-$(overlay): $(release_files) $(board)/reference/release-modules.tsv \
+$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(VENDOR_IMAGE) \
 		$(board)/scripts/overlay.py $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
-		$(board)/scripts/display/patch_composer3_scale.py \
-		$(board)/scripts/display/patch_composer3_rates.py \
 		$(assets) | erofs-tools
-	python3 "$(board)/scripts/overlay.py" "$(out)" $(release_modules)
+	python3 "$(board)/scripts/overlay.py" --composer "$(COMPOSER3_SERVICE)" \
+		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
 
-images: image
+images: image $(if $(filter 11,$(split)$(GKI_DDK_COMPAT)),overlay)
 ifneq ($(ksu_args),)
 	@test -n "$(KSU_INIT)" && test -n "$(KSU_MODULE)" || \
 		{ echo 'Set both KSU_INIT and KSU_MODULE' >&2; exit 1; }
@@ -39,9 +45,20 @@ endif
 	python3 "$(root)/prepare_init_boot.py" --legacy "$(assets)/initramfs.cpio.gz" \
 		--kernel-release "$$(cat $(out)/include/config/kernel.release)" \
 		--symvers "$(symvers)" --output "$(out)/boot-pack/ramdisk.lz4" $(ksu_args) \
-		$(if $(INIT_BOOT_BASE),--base-init-boot "$(INIT_BOOT_BASE)")
-	$(pack) $(if $(filter 1,$(GKI_DDK_COMPAT)),--pad-to $(BOOT_IMAGE_SIZE)) \
+		$(if $(INIT_BOOT_BASE),--base-init-boot "$(INIT_BOOT_BASE)" $(rom_init))
+	$(pack) --max-size $(BOOT_IMAGE_SIZE) \
 		"$(image)" "$(out)/boot-pack/boot.img"
 	$(pack) - "$(out)/boot-pack/init_boot.img" --ramdisk "$(out)/boot-pack/ramdisk.lz4"
+ifeq ($(split),1)
+	python3 "$(root)/pack_vendor_boot.py" "$(VENDOR_BOOT_BASE)" "$(assets)/vermeer.dtb" \
+		"$(boot_overlay)" \
+		"$(out)/boot-pack/vendor_boot.img"
+	@mv "$(out)/boot-pack/vendor_boot.img" "$(out)/vendor_boot.img"
+endif
 	@mv "$(out)/boot-pack/boot.img" "$(out)/boot.img"
 	@mv "$(out)/boot-pack/init_boot.img" "$(out)/$(init_boot)"
+
+.PHONY: verify-boot
+verify-boot:
+	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" \
+		"$(assets)/vermeer.dtb" "$(boot_overlay)" $(if $(VENDOR_BOOT_BASE),--base "$(VENDOR_BOOT_BASE)")
