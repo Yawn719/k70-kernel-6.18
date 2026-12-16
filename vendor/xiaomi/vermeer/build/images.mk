@@ -3,6 +3,17 @@ ifneq ($(strip $(ROM_DIR)),)
 VENDOR_IMAGE ?= $(wildcard $(ROM_DIR)/vendor.img)
 endif
 COMPOSER3_SERVICE ?= $(board)/prebuilts/composer3-service
+ALLOW_USERDATA_FORMAT ?= 0
+ifeq ($(ALLOW_USERDATA_FORMAT),1)
+ifneq ($(origin ALLOW_USERDATA_FORMAT),command line)
+$(error ALLOW_USERDATA_FORMAT=1 must be explicitly passed to make)
+endif
+ifneq ($(GKI_DDK_COMPAT),1)
+$(error ALLOW_USERDATA_FORMAT requires the DDK overlay)
+endif
+$(warning Android may format /data on mount failure; use only for clean installs)
+userdata_args := --allow-userdata-format
+endif
 header := $(root)/reference/boot-header-v4.bin
 pack := python3 $(root)/pack_boot_v4.py $(header)
 boot_overlay := $(if $(filter 1,$(GKI_DDK_COMPAT)),$(overlay),$(assets)/vendor-overlay.erofs)
@@ -33,7 +44,7 @@ $(overlay): $(release_files) $(COMPOSER3_SERVICE) $(VENDOR_IMAGE) \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools
-	python3 "$(board)/scripts/overlay.py" --composer "$(COMPOSER3_SERVICE)" \
+	python3 "$(board)/scripts/overlay.py" $(userdata_args) --composer "$(COMPOSER3_SERVICE)" \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
 
 images: image $(if $(filter 11,$(split)$(GKI_DDK_COMPAT)),overlay)

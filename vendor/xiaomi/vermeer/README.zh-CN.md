@@ -17,6 +17,12 @@
 
 ## Composer3 和 ROM 输入
 
+### F2FS 用户数据策略
+
+提供 `VENDOR_IMAGE` 时，DDK 打包检查 ROM 与覆盖层的 `/data` 加密算法、密钥目录和 inlinecrypt 是否匹配，并从 ROM 恢复 `check`、`quota` 和 `checkpoint=fs`。没有 vendor 镜像时沿用基础覆盖层。板级设备树单独指定首阶段 `/metadata` 为 `rw,noatime,nosuid,nodev,discard`，供 vold 写入加密元数据。没有改动首阶段 ramdisk。启动后检查 `/proc/mounts` 中 `/metadata` 和 `/data` 是否均为 `rw`。
+
+仅在允许丢失全部用户数据的清刷环境下，才可在 make 命令行显式指定 `ALLOW_USERDATA_FORMAT=1`，将 ROM 的 `formattable` 加入后续挂载配置。该选项随镜像持续生效，不是一次性开关；挂载失败时 Android 可能格式化 `/data`。默认构建不向覆盖层添加该标志，不代表其他启动阶段无法格式化。
+
 ### SurfaceFlinger 启动时的纹理预热
 
 OS4.0.3.0 上，SurfaceFlinger 在 `drawSrcImageLayers` 预热 384×384、格式为 `0x7fa30c06` 的纹理时可能反复退出。DDK 覆盖层在系统 `init` 阶段检查 `ro.hardware.egl=angle`、`ro.hardware.vulkan=freedreno` 和 `ro.hwui.use_vulkan=true`。三个条件同时满足且 `debug.renderengine.backend` 为空时，默认使用 `skiavkthreaded`，保留 Shader Cache 预热。该判断依据启动属性，不探测驱动运行状态。
