@@ -3121,6 +3121,7 @@ static bool vermeer_acs_channel_usable(struct wiphy *wiphy,
 /* Association and BSS pointers are protected by the wiphy mutex. */
 static struct ieee80211_channel *vermeer_acs_upstream(struct wiphy *wiphy)
 {
+	struct ieee80211_channel *upstream = NULL;
 	struct wireless_dev *sta;
 	unsigned int link;
 
@@ -3132,11 +3133,15 @@ static struct ieee80211_channel *vermeer_acs_upstream(struct wiphy *wiphy)
 		for_each_valid_link(sta, link) {
 			struct cfg80211_internal_bss *bss = sta->links[link].client.current_bss;
 
-			if (bss && vermeer_acs_channel_usable(wiphy, bss->pub.channel))
-				return bss->pub.channel;
+			if (!bss || !bss->pub.channel)
+				continue;
+			upstream = bss->pub.channel;
+			if (vermeer_acs_channel_usable(wiphy, upstream))
+				return upstream;
 		}
 	}
-	return NULL;
+	/* Even a passive-only STA channel needs ACS on another band. */
+	return upstream;
 }
 
 static bool vermeer_acs_request_allows(struct ieee80211_channel *channel,
@@ -3173,7 +3178,8 @@ static struct ieee80211_channel *vermeer_acs_select(struct wiphy *wiphy,
 	struct ieee80211_channel *channel = vermeer_acs_upstream(wiphy);
 	enum nl80211_band band;
 
-	if (channel && vermeer_acs_request_allows(channel, attrs))
+	if (channel && vermeer_acs_channel_usable(wiphy, channel) &&
+	    vermeer_acs_request_allows(channel, attrs))
 		return channel;
 	/* Respect a user-selected band or restricted list even if it excludes STA. */
 	for (band = NL80211_BAND_2GHZ; band <= NL80211_BAND_5GHZ; band++) {
@@ -3682,7 +3688,7 @@ static int nl80211_send_wiphy(struct cfg80211_registered_device *rdev,
 				   vermeer_acs_upstream(&rdev->wiphy);
 
 		if (vermeer_acs)
-			pr_info("vermeer-acs: advertised SCC selection to hostapd\n");
+			pr_info("vermeer-acs: advertised channel selection to hostapd\n");
 
 
 		if (rdev->wiphy.n_vendor_commands || vermeer_acs) {
