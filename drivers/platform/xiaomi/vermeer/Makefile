@@ -14,6 +14,9 @@ ifneq ($(CONFIG_CFG80211),)
 obj-y += wifi.o
 endif
 obj-$(CONFIG_SUSPEND) += suspend.o
+ifeq ($(CONFIG_USB_F_FS),y)
+obj-$(CONFIG_SUSPEND) += adb.o
+endif
 ifeq ($(CONFIG_QCOM_STATS),y)
 obj-$(CONFIG_SUSPEND) += lpass.o
 endif

@@ -3621,6 +3621,9 @@ static int gcc_sm8550_probe(struct platform_device *pdev)
 
 	gcc_vermeer_pcie0_handoff(pdev->dev.of_node);
 	gcc_vermeer_usb_phy_handoff();
+	/* Keep the controller powered only on an in-band USB wake path. */
+	if (of_machine_is_compatible("xiaomi,vermeer"))
+		usb30_prim_gdsc.pd.flags |= GENPD_FLAG_ACTIVE_WAKEUP;
 	gcc_vermeer_dwc3_handoff(pdev->dev.of_node);
 	gcc_vermeer_uart_handoff(pdev->dev.of_node);
 	gcc_vermeer_ufs_handoff(pdev->dev.of_node);

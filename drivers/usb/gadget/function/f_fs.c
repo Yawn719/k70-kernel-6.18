@@ -27,6 +27,7 @@
 #include <linux/scatterlist.h>
 #include <linux/sched/signal.h>
 #include <linux/uio.h>
+#include <linux/vermeer_adb.h>
 #include <linux/vmalloc.h>
 #include <linux/unaligned.h>
 
@@ -50,6 +51,17 @@
 #define DMABUF_ENQUEUE_TIMEOUT_MS 5000
 
 MODULE_IMPORT_NS("DMA_BUF");
+
+/* Keep board state private to the mount, outside the exported FFS types. */
+struct ffs_mount_data {
+	struct ffs_data data;
+	struct vermeer_adb_pm *adb_pm;
+};
+
+static struct ffs_mount_data *ffs_mount_data(struct ffs_data *ffs)
+{
+	return container_of(ffs, struct ffs_mount_data, data);
+}
 
 /* Reference counter handling */
 static void ffs_data_get(struct ffs_data *ffs);
@@ -754,6 +766,8 @@ static void ffs_epfile_io_complete(struct usb_ep *_ep, struct usb_request *req)
 	else
 		io_data->status = req->actual;
 
+	if (io_data->status > 0)
+		vermeer_adb_activity(ffs_mount_data(io_data->ffs)->adb_pm);
 	complete(&io_data->done);
 }
 
@@ -901,6 +915,8 @@ static void ffs_epfile_async_io_complete(struct usb_ep *_ep,
 
 	io_data->status = req->status ? req->status : req->actual;
 
+	if (io_data->status > 0)
+		vermeer_adb_activity(ffs_mount_data(ffs)->adb_pm);
 	INIT_WORK(&io_data->work, ffs_user_copy_worker);
 	queue_work(ffs->io_completion_wq, &io_data->work);
 }
@@ -1136,6 +1152,7 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
 
 		io_data->buf = data;
 
+		io_data->ffs = epfile->ffs;
 		init_completion(&io_data->done);
 		req->context  = io_data;
 		req->complete = ffs_epfile_io_complete;
@@ -1238,6 +1255,7 @@ ffs_epfile_open(struct inode *inode, struct file *file)
 
 	file->private_data = epfile;
 	ffs_data_opened(epfile->ffs);
+	vermeer_adb_open(ffs_mount_data(epfile->ffs)->adb_pm);
 
 	return stream_open(inode, file);
 }
@@ -2227,8 +2245,9 @@ static void ffs_data_put(struct ffs_data *ffs)
 		       swait_active(&ffs->ep0req_completion.wait) ||
 		       waitqueue_active(&ffs->wait));
 		destroy_workqueue(ffs->io_completion_wq);
+		vermeer_adb_destroy(ffs_mount_data(ffs)->adb_pm);
 		kfree(ffs->dev_name);
-		kfree(ffs);
+		kfree(ffs_mount_data(ffs));
 	}
 }
 
@@ -2261,13 +2280,17 @@ static void ffs_data_closed(struct ffs_data *ffs)
 
 static struct ffs_data *ffs_data_new(const char *dev_name)
 {
-	struct ffs_data *ffs = kzalloc(sizeof *ffs, GFP_KERNEL);
-	if (!ffs)
+	struct ffs_mount_data *mount;
+	struct ffs_data *ffs;
+
+	mount = kzalloc(sizeof(*mount), GFP_KERNEL);
+	if (!mount)
 		return NULL;
+	ffs = &mount->data;
 
 	ffs->io_completion_wq = alloc_ordered_workqueue("%s", 0, dev_name);
 	if (!ffs->io_completion_wq) {
-		kfree(ffs);
+		kfree(mount);
 		return NULL;
 	}
 
@@ -2280,6 +2303,7 @@ static struct ffs_data *ffs_data_new(const char *dev_name)
 	init_waitqueue_head(&ffs->wait);
 	init_completion(&ffs->ep0req_completion);
 	INIT_WORK(&ffs->reset_work, ffs_reset_work);
+	mount->adb_pm = vermeer_adb_create(dev_name);
 
 	/* XXX REVISIT need to update it in some places, or do we? */
 	ffs->ev.can_stall = 1;
@@ -2503,6 +2527,7 @@ static void ffs_func_eps_disable(struct ffs_function *func)
 			++epfile;
 		}
 	}
+	vermeer_adb_disconnect(ffs_mount_data(func->ffs)->adb_pm);
 	spin_unlock_irqrestore(&func->ffs->eps_lock, flags);
 }
 
