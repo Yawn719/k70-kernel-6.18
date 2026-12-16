@@ -160,11 +160,58 @@ static unsigned int sysctl_numa_balancing_promote_rate_limit = 65536;
 
 #ifdef VERMEER_WALT_WAKEUP
 static unsigned int sysctl_sched_walt_hysteresis __read_mostly;
+static unsigned int sysctl_sched_walt_adaptive __read_mostly;
+static unsigned int sysctl_sched_walt_margin __read_mostly = 16;
+#define WALT_MARGIN_MAX 64U
+#ifdef CONFIG_SYSCTL
+static unsigned int walt_margin_max __ro_after_init = WALT_MARGIN_MAX;
+#endif
+
+/*
+ * Units of 1/256. Ramp from 1x to 2x between 2/3 and 4/5 utilization,
+ * then discount the budget for pressure on the previous CPU.
+ */
+static unsigned int walt_downshift_margin(unsigned int base, unsigned long util,
+					 unsigned long cap, unsigned long prev_cap,
+					 unsigned long nominal)
+{
+	unsigned long ramp;
+
+	if (!cap || !nominal || !prev_cap)
+		return 0;
+	ramp = clamp(util * 15, cap * 10, cap * 12) - cap * 10;
+	base += base * ramp / (2 * cap);
+	return min(base, WALT_MARGIN_MAX) * min(prev_cap, nominal) / nominal;
+}
+
+static unsigned long walt_energy_budget(unsigned long delta, unsigned int margin)
+{
+	/* Split the product to avoid overflow even near ULONG_MAX. */
+	return (delta >> 8) * margin + (((delta & 255) * margin) >> 8);
+}
 #endif
 
 #ifdef CONFIG_SYSCTL
 static const struct ctl_table sched_fair_sysctls[] = {
 #ifdef VERMEER_WALT_WAKEUP
+	{
+		.procname	= "sched_walt_margin",
+		.data		= &sysctl_sched_walt_margin,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec_minmax,
+		.extra1		= SYSCTL_ZERO,
+		.extra2		= &walt_margin_max,
+	},
+	{
+		.procname	= "sched_walt_adaptive",
+		.data		= &sysctl_sched_walt_adaptive,
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= proc_douintvec_minmax,
+		.extra1		= SYSCTL_ZERO,
+		.extra2		= SYSCTL_ONE,
+	},
 	{
 		.procname	= "sched_walt_hysteresis",
 		.data		= &sysctl_sched_walt_hysteresis,
@@ -8914,7 +8961,14 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	    capacity_greater(arch_scale_cpu_capacity(prev_cpu),
 			     arch_scale_cpu_capacity(target))) {
 		int candidate = target;
+		unsigned int margin = READ_ONCE(sysctl_sched_walt_margin);
+		unsigned long util = min(demand, p_util_max);
 		const char *reason;
+
+		if (READ_ONCE(sysctl_sched_walt_adaptive))
+			margin = walt_downshift_margin(margin, util, best_actual_cap,
+						       prev_actual_cap,
+						       arch_scale_cpu_capacity(prev_cpu));
 
 		if (!hysteresis)
 			reason = "disabled";
@@ -8924,12 +8978,15 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 			reason = "sync";
 		else if (prev_fits <= 0 || best_fits <= 0)
 			reason = "misfit";
-		else if (prev_delta == ULONG_MAX || best_delta >= prev_delta ||
-			 prev_delta - best_delta > prev_delta / 16)
-			reason = "energy";
+		else if (prev_delta == ULONG_MAX || best_delta == ULONG_MAX)
+			reason = "missing_energy";
+		else if (best_delta >= prev_delta)
+			reason = "no_saving";
+		else if (prev_delta - best_delta > walt_energy_budget(prev_delta, margin))
+			reason = "over_budget";
 		else if (!capacity_greater(prev_actual_cap, best_actual_cap))
 			reason = "capacity";
-		else if (min(demand, p_util_max) * 3 < best_actual_cap * 2)
+		else if (util * 3 < best_actual_cap * 2)
 			reason = "low";
 		else if (!fits_capacity(demand, best_actual_cap))
 			reason = "high";
@@ -8940,7 +8997,8 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 			target = prev_cpu;
 		}
 		trace_sched_walt_downshift(p->pid, prev_cpu, candidate, demand,
-					   best_actual_cap, reason);
+					   best_actual_cap, reason, prev_delta,
+					   best_delta, margin);
 	}
 #endif
 

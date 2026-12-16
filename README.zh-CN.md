@@ -142,7 +142,11 @@ Vermeer 上的实验性 `/proc/sys/kernel/sched_walt_wakeup` 默认为 `1`，设
 
 `/proc/sys/kernel/sched_walt_history` 默认 `0`。设为 `1` 并保持 `sched_walt_wakeup=1` 时，在近期负载非零的前提下，用最近五个已结束窗口的平均负载作为额外下限。最近一个完整窗口保留纳秒精度，另外四个各用 8 位量化，空缺按零计。连续两个完整窗口没有运行后不再沿用旧历史。关闭历史预测后仍可使用原来的双窗口提示。
 
-`/proc/sys/kernel/sched_walt_hysteresis` 默认 `0`。设为 `1` 且 `sched_walt_wakeup=1` 时，仅在非同步唤醒、EAS 判定两核均合适、原核在线可用且空闲时考虑推迟降簇。目标核的标称和实际容量都必须明显较低，任务需求经上限约束后至少达到目标实际容量的 2/3，原始需求低于其 80%，且预计节能不超过原核增量能耗的 1/16。升簇、周期负载均衡和 RT 选核不变。这些阈值是实验参数，尚未通过实机调优。
+`/proc/sys/kernel/sched_walt_hysteresis` 默认 `0`。设为 `1` 且 `sched_walt_wakeup=1` 时，仅在非同步唤醒、EAS 判定两核均合适、原核在线可用且空闲时考虑推迟降簇。目标核的标称和实际容量都必须明显较低，任务需求经上限约束后至少达到目标实际容量的 2/3，原始需求低于其 80%，且预计节能不超过预算。升簇、周期负载均衡和 RT 选核不变。
+
+`/proc/sys/kernel/sched_walt_margin` 范围 0–64，单位为原核增量能耗的 1/256，默认 16（6.25%），0 不保留原核。`/proc/sys/kernel/sched_walt_adaptive` 默认 0（固定预算）；设为 1 时，经上限约束的需求从目标实际容量的 2/3 增到 4/5，预算系数从基础值线性增至两倍，上限 64，再按原核实际容量与标称容量之比折减。实际容量沿用 EAS 对硬件负载、限频压力的估计，不是温度读数。这些参数尚待实机调优。
+
+追踪中的 `prev_delta`、`best_delta` 是 EAS 增量能耗，`margin` 是有效预算系数。原 `energy` 原因细分为 `missing_energy`（缺值，ULONG_MAX）、`no_saving`（无正节能）和 `over_budget`（节能超过预算）。在仓库根运行 `bash vendor/xiaomi/vermeer/scripts/test_walt_margin.sh` 可在主机验证整数边界。
 
 该功能要求 `CONFIG_ANDROID_VENDOR_OEM_DATA`，使用 `task_struct.android_oem_data1[4]` 和 `[5]`。外部模块不得复用这两个槽位。比较开关效果时保持调频器、温度和工作负载一致，记录唤醒目标 CPU、实际运行 CPU、帧时间与功耗。
 
