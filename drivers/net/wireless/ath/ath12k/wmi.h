@@ -5564,6 +5564,7 @@ struct wmi_wow_ev_pg_fault_param {
 } __packed;
 
 struct wmi_wow_ev_arg {
+	u32 vdev_id;
 	enum wmi_wow_wake_reason wake_reason;
 };
 

@@ -9020,9 +9020,11 @@ static int ath12k_wmi_wow_wakeup_host_parse(struct ath12k_base *ab,
 	switch (tag) {
 	case WMI_TAG_WOW_EVENT_INFO:
 		param = ptr;
+		arg->vdev_id = le32_to_cpu(param->vdev_id);
 		arg->wake_reason = le32_to_cpu(param->wake_reason);
-		ath12k_dbg(ab, ATH12K_DBG_WMI, "wow wakeup host reason %d %s\n",
-			   arg->wake_reason, wow_reason(arg->wake_reason));
+		ath12k_dbg(ab, ATH12K_DBG_WMI, "wow wakeup host vdev %u reason %d %s\n",
+			   arg->vdev_id, arg->wake_reason,
+			   wow_reason(arg->wake_reason));
 		break;
 
 	case WMI_TAG_ARRAY_BYTE:
@@ -9053,7 +9055,10 @@ static int ath12k_wmi_wow_wakeup_host_parse(struct ath12k_base *ab,
 
 static void ath12k_wmi_event_wow_wakeup_host(struct ath12k_base *ab, struct sk_buff *skb)
 {
-	struct wmi_wow_ev_arg arg = { };
+	struct wmi_wow_ev_arg arg = {
+		.wake_reason = WOW_REASON_UNSPECIFIED,
+	};
+	struct ath12k_link_vif *arvif;
 	int ret;
 
 	ret = ath12k_wmi_tlv_iter(ab, skb->data, skb->len,
@@ -9066,6 +9071,26 @@ static void ath12k_wmi_event_wow_wakeup_host(struct ath12k_base *ab, struct sk_b
 	}
 
 	complete(&ab->wow.wakeup_completed);
+
+	switch (arg.wake_reason) {
+	case WOW_REASON_AP_ASSOC_LOST:
+	case WOW_REASON_DEAUTH_RECVD:
+	case WOW_REASON_DISASSOC_RECVD:
+	case WOW_REASON_GTK_HS_ERR:
+		ath12k_info(ab, "wow wakeup vdev %u reason %d (%s), reporting connection loss\n",
+			    arg.vdev_id, arg.wake_reason,
+			    wow_reason(arg.wake_reason));
+		rcu_read_lock();
+		arvif = ath12k_mac_get_arvif_by_vdev_id(ab, arg.vdev_id);
+		if (arvif && arvif->is_created && arvif->is_up &&
+		    arvif->ahvif &&
+		    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA)
+			ieee80211_connection_loss(ath12k_ahvif_to_vif(arvif->ahvif));
+		rcu_read_unlock();
+		break;
+	default:
+		break;
+	}
 }
 
 static void ath12k_wmi_gtk_offload_status_event(struct ath12k_base *ab,

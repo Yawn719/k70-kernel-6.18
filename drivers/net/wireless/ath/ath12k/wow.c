@@ -6,6 +6,7 @@
 
 #include <linux/delay.h>
 #include <linux/inetdevice.h>
+#include <linux/vermeer_wifi.h>
 #include <net/addrconf.h>
 #include <net/if_inet6.h>
 #include <net/ipv6.h>
@@ -379,12 +380,27 @@ static int ath12k_wow_vif_set_wakeups(struct ath12k_link_vif *arvif,
 		__set_bit(WOW_HTT_EVENT, &wow_mask);
 		__set_bit(WOW_RA_MATCH_EVENT, &wow_mask);
 		break;
-	case WMI_VDEV_TYPE_STA:
-		if (wowlan->disconnect) {
+	case WMI_VDEV_TYPE_STA: {
+		bool force_sta_wakeups =
+			arvif->is_up &&
+			vermeer_wifi_force_sta_wow_wakeups(ar->ab->dev);
+
+		if (wowlan->disconnect || force_sta_wakeups) {
 			__set_bit(WOW_DEAUTH_RECVD_EVENT, &wow_mask);
 			__set_bit(WOW_DISASSOC_RECVD_EVENT, &wow_mask);
 			__set_bit(WOW_BMISS_EVENT, &wow_mask);
 			__set_bit(WOW_CSA_IE_EVENT, &wow_mask);
+		}
+
+		if (arvif->is_up) {
+			if (arvif->rekey_data.enable_offload) {
+				if (wowlan->gtk_rekey_failure ||
+				    force_sta_wakeups)
+					__set_bit(WOW_GTK_ERR_EVENT, &wow_mask);
+			} else if (wowlan->gtk_rekey_failure ||
+				   wowlan->disconnect || force_sta_wakeups) {
+				__set_bit(WOW_EAPOL_RECVD_EVENT, &wow_mask);
+			}
 		}
 
 		if (wowlan->magic_pkt)
@@ -410,6 +426,7 @@ static int ath12k_wow_vif_set_wakeups(struct ath12k_link_vif *arvif,
 			__set_bit(WOW_NLO_DETECTED_EVENT, &wow_mask);
 		}
 		break;
+	}
 	default:
 		break;
 	}
@@ -570,6 +587,12 @@ static int ath12k_wow_set_hw_filter(struct ath12k *ar)
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif != &arvif->ahvif->deflink)
+			continue;
+
+		if (ath12k_wow_is_p2p_vdev(arvif->ahvif))
+			continue;
+
 		if (arvif->ahvif->vdev_type != WMI_VDEV_TYPE_STA)
 			continue;
 
@@ -596,6 +619,12 @@ static int ath12k_wow_clear_hw_filter(struct ath12k *ar)
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif != &arvif->ahvif->deflink)
+			continue;
+
+		if (ath12k_wow_is_p2p_vdev(arvif->ahvif))
+			continue;
+
 		if (arvif->ahvif->vdev_type != WMI_VDEV_TYPE_STA)
 			continue;
 
@@ -849,6 +878,12 @@ static int ath12k_wow_set_keepalive(struct ath12k *ar,
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif != &arvif->ahvif->deflink)
+			continue;
+
+		if (ath12k_wow_is_p2p_vdev(arvif->ahvif))
+			continue;
+
 		ret = ath12k_mac_vif_set_keepalive(arvif, method, interval);
 		if (ret)
 			return ret;
@@ -890,14 +925,14 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 	ret = ath12k_mac_wait_tx_complete(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to wait tx complete: %d\n", ret);
-		goto cleanup;
+		goto unwind_protocol_offload;
 	}
 
 	ret = ath12k_wow_set_hw_filter(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to set hw filter: %d\n",
 			    ret);
-		goto cleanup;
+		goto unwind_protocol_offload;
 	}
 
 	ret = ath12k_wow_set_keepalive(ar,
@@ -905,13 +940,13 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 				       WMI_STA_KEEPALIVE_INTERVAL_DEFAULT);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to enable wow keepalive: %d\n", ret);
-		goto cleanup;
+		goto unwind_hw_filter;
 	}
 
 	ret = ath12k_wow_enable(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to start wow: %d\n", ret);
-		goto cleanup;
+		goto unwind_keepalive;
 	}
 
 	ath12k_hif_irq_disable(ar->ab);
@@ -926,7 +961,25 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 	goto exit;
 
 wakeup:
-	ath12k_wow_wakeup(ar);
+	ath12k_hif_ce_irq_enable(ar->ab);
+	ath12k_hif_irq_enable(ar->ab);
+	if (ath12k_wow_wakeup(ar)) {
+		if (!test_bit(ATH12K_FLAG_UNREGISTERING, &ar->ab->dev_flags) &&
+		    !test_and_set_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags))
+			queue_work(ar->ab->workqueue_aux, &ar->ab->reset_work);
+		goto exit;
+	}
+
+unwind_keepalive:
+	ath12k_wow_set_keepalive(ar,
+				 WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
+				 WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
+
+unwind_hw_filter:
+	ath12k_wow_clear_hw_filter(ar);
+
+unwind_protocol_offload:
+	ath12k_wow_protocol_offload(ar, false);
 
 cleanup:
 	ath12k_wow_cleanup(ar);
@@ -949,40 +1002,40 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 {
 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
 	struct ath12k *ar = ath12k_ah_to_ar(ah, 0);
+	struct ath12k_base *ab = ar->ab;
 	int ret;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
-	ret = ath12k_hif_resume(ar->ab);
+	ret = ath12k_hif_resume(ab);
+	ath12k_hif_ce_irq_enable(ab);
+	ath12k_hif_irq_enable(ab);
 	if (ret) {
-		ath12k_warn(ar->ab, "failed to resume hif: %d\n", ret);
+		ath12k_warn(ab, "failed to resume hif: %d\n", ret);
 		goto exit;
 	}
 
-	ath12k_hif_ce_irq_enable(ar->ab);
-	ath12k_hif_irq_enable(ar->ab);
-
 	ret = ath12k_wow_wakeup(ar);
 	if (ret) {
-		ath12k_warn(ar->ab, "failed to wakeup from wow: %d\n", ret);
+		ath12k_warn(ab, "failed to wakeup from wow: %d\n", ret);
 		goto exit;
 	}
 
 	ret = ath12k_wow_nlo_cleanup(ar);
 	if (ret) {
-		ath12k_warn(ar->ab, "failed to cleanup nlo: %d\n", ret);
+		ath12k_warn(ab, "failed to cleanup nlo: %d\n", ret);
 		goto exit;
 	}
 
 	ret = ath12k_wow_clear_hw_filter(ar);
 	if (ret) {
-		ath12k_warn(ar->ab, "failed to clear hw filter: %d\n", ret);
+		ath12k_warn(ab, "failed to clear hw filter: %d\n", ret);
 		goto exit;
 	}
 
 	ret = ath12k_wow_protocol_offload(ar, false);
 	if (ret) {
-		ath12k_warn(ar->ab, "failed to clear wow protocol offload events: %d\n",
+		ath12k_warn(ab, "failed to clear wow protocol offload events: %d\n",
 			    ret);
 		goto exit;
 	}
@@ -991,7 +1044,7 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 				       WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
 				       WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
 	if (ret) {
-		ath12k_warn(ar->ab, "failed to disable wow keepalive: %d\n", ret);
+		ath12k_warn(ab, "failed to disable wow keepalive: %d\n", ret);
 		goto exit;
 	}
 
@@ -999,15 +1052,26 @@ exit:
 	if (ret) {
 		switch (ah->state) {
 		case ATH12K_HW_STATE_ON:
-			ah->state = ATH12K_HW_STATE_RESTARTING;
-			ret = 1;
+			/* Firmware or MHI failed to wake cleanly. Trigger an
+			 * asynchronous hardware/firmware reset so WCN7850 is
+			 * power-cycled before ieee80211_restart_hw(), rather
+			 * than returning 1 and letting ieee80211_reconfig()
+			 * fail drv_start() against unresponsive firmware.
+			 */
+			if (!test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags) &&
+			    !test_and_set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags)) {
+				ath12k_warn(ab, "wow resume failed (%d), requesting firmware recovery\n",
+					    ret);
+				queue_work(ab->workqueue_aux, &ab->reset_work);
+			}
+			ret = 0;
 			break;
 		case ATH12K_HW_STATE_OFF:
 		case ATH12K_HW_STATE_RESTARTING:
 		case ATH12K_HW_STATE_RESTARTED:
 		case ATH12K_HW_STATE_WEDGED:
 		case ATH12K_HW_STATE_TM:
-			ath12k_warn(ar->ab, "encountered unexpected device state %d on resume, cannot recover\n",
+			ath12k_warn(ab, "encountered unexpected device state %d on resume, cannot recover\n",
 				    ah->state);
 			ret = -EIO;
 			break;
