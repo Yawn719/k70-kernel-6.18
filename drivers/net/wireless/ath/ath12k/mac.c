@@ -7,6 +7,7 @@
 #include <net/mac80211.h>
 #include <net/cfg80211.h>
 #include <linux/etherdevice.h>
+#include <linux/vermeer_wifi.h>
 
 #include "mac.h"
 #include "core.h"
@@ -9754,6 +9755,20 @@ static bool ath12k_mac_vif_ap_active_any(struct ath12k_base *ab)
 	return false;
 }
 
+static bool ath12k_mac_vif_sta_active_any(struct ath12k *ar)
+{
+	struct ath12k_link_vif *arvif;
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif->is_up &&
+		    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
+		    arvif->ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_NONE)
+			return true;
+	}
+
+	return false;
+}
+
 void ath12k_mac_11d_scan_start(struct ath12k *ar, u32 vdev_id)
 {
 	struct wmi_11d_scan_start_arg arg;
@@ -9770,7 +9785,8 @@ void ath12k_mac_11d_scan_start(struct ath12k *ar, u32 vdev_id)
 	if (!test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ar->ab->wmi_ab.svc_map))
 		goto fin;
 
-	if (ath12k_mac_vif_ap_active_any(ar->ab))
+	if (ath12k_mac_vif_ap_active_any(ar->ab) ||
+	    ath12k_mac_vif_sta_active_any(ar))
 		goto fin;
 
 	arg.vdev_id = vdev_id;
@@ -11822,6 +11838,7 @@ ath12k_mac_op_unassign_vif_chanctx(struct ieee80211_hw *hw,
 	if (test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ab->wmi_ab.svc_map) &&
 	    ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
 	    ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_NONE &&
+	    !ath12k_mac_vif_sta_active_any(ar) &&
 	    ar->state_11d != ATH12K_11D_PREPARING) {
 		reinit_completion(&ar->completed_11d_scan);
 		ar->state_11d = ATH12K_11D_PREPARING;
@@ -13744,10 +13761,13 @@ ath12k_mac_setup_radio_iface_comb(struct ath12k *ar,
 	u16 interface_modes = ar->ab->hw_params->interface_modes;
 	struct ieee80211_iface_limit *limits;
 	int n_limits, max_interfaces;
+	u32 max_sta;
 	bool ap, mesh, p2p;
 
 	ap = interface_modes & BIT(NL80211_IFTYPE_AP);
 	p2p = interface_modes & BIT(NL80211_IFTYPE_P2P_DEVICE);
+	max_sta = ar->ab->hw_params->single_pdev_only ?
+		  vermeer_wifi_max_sta_ifaces(ar->ab->dev) : 1;
 
 	mesh = IS_ENABLED(CONFIG_MAC80211_MESH) &&
 	       (interface_modes & BIT(NL80211_IFTYPE_MESH_POINT));
@@ -14166,6 +14186,8 @@ static int ath12k_mac_hw_register(struct ath12k_hw *ah)
 	wiphy->available_antennas_tx = antennas_tx;
 
 	SET_IEEE80211_PERM_ADDR(hw, mac_addr);
+	if (ah->num_radio == 1 && ah->radio[0].ab->hw_params->single_pdev_only)
+		vermeer_wifi_setup_wiphy_addrs(ab->dev, wiphy, mac_addr);
 	SET_IEEE80211_DEV(hw, ab->dev);
 
 	ret = ath12k_mac_setup_iface_combinations(ah);
