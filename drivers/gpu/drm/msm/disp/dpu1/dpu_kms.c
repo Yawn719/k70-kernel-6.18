@@ -31,6 +31,7 @@
 #include "dpu_crtc.h"
 #include "dpu_encoder.h"
 #include "dpu_formats.h"
+#include "dpu_hw_dspp.h"
 #include "dpu_hw_vbif.h"
 #include "dpu_kms.h"
 #include "dpu_plane.h"
@@ -1467,6 +1468,14 @@ static int __maybe_unused dpu_runtime_suspend(struct device *dev)
 	struct platform_device *pdev = to_platform_device(dev);
 	struct msm_drm_private *priv = platform_get_drvdata(pdev);
 	struct dpu_kms *dpu_kms = to_dpu_kms(priv->kms);
+
+	/* Replay color state with the next atomic flush after power collapse. */
+	for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.dspp_blks); i++) {
+		struct dpu_hw_blk *blk = dpu_kms->rm.dspp_blks[i];
+
+		if (blk)
+			to_dpu_hw_dspp(blk)->color_dirty = true;
+	}
 
 	clk_bulk_disable_unprepare(dpu_kms->num_clocks, dpu_kms->clocks);
 
