@@ -48,6 +48,16 @@ void vermeer_wifi_load_mac(void)
 	ether_addr_copy(vermeer_wifi_mac, addr);
 }
 
+/* HyperOS uses p2p_no_group_iface and changes the MAC on p2p0 itself.
+ * A separate P2P_DEVICE has no netdev for that operation.
+ */
+bool vermeer_wifi_legacy_p2p(struct device *dev)
+{
+	return dev && of_machine_is_compatible("xiaomi,vermeer") &&
+	       !strcmp(dev_driver_string(dev), "ath12k_pci");
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_legacy_p2p);
+
 u32 vermeer_wifi_max_sta_ifaces(struct device *dev)
 {
 	if (!of_machine_is_compatible("xiaomi,vermeer"))
@@ -140,7 +150,8 @@ static int vermeer_softap_event(struct notifier_block *nb, unsigned long event,
 	for_each_netdev(&init_net, iter) {
 		struct wireless_dev *wdev = iter->ieee80211_ptr;
 
-		if (wdev && wdev->iftype == NL80211_IFTYPE_AP &&
+		if (wdev && (wdev->iftype == NL80211_IFTYPE_AP ||
+			     wdev->iftype == NL80211_IFTYPE_P2P_GO) &&
 		    netif_running(iter) && netif_carrier_ok(iter)) {
 			__pm_stay_awake(vermeer_softap_ws);
 			return NOTIFY_OK;
