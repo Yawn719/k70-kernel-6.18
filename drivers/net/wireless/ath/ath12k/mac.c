@@ -13891,6 +13891,8 @@ ath12k_mac_setup_radio_iface_comb(struct ath12k *ar,
 
 	comb[0].limits = limits;
 	comb[0].n_limits = n_limits;
+	if (p2p && vermeer_wifi_legacy_p2p(ar->ab->dev))
+		comb[0].n_limits--;
 	comb[0].max_interfaces = max_interfaces;
 	comb[0].beacon_int_infra_match = true;
 	comb[0].beacon_int_min_gcd = 100;
@@ -14277,6 +14279,8 @@ static int ath12k_mac_hw_register(struct ath12k_hw *ah)
 	}
 
 	wiphy->interface_modes = ath12k_mac_get_ifmodes(ah);
+	if (vermeer_wifi_legacy_p2p(ab->dev))
+		wiphy->interface_modes &= ~BIT(NL80211_IFTYPE_P2P_DEVICE);
 
 	if (ah->num_radio == 1 &&
 	    wiphy->bands[NL80211_BAND_2GHZ] &&
