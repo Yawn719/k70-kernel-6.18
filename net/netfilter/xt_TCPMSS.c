@@ -7,6 +7,7 @@
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/skbuff.h>
 #include <linux/ip.h>
 #include <linux/gfp.h>
@@ -110,6 +111,16 @@ tcpmss_mangle_packet(struct sk_buff *skb,
 			return -1;
 		}
 		newmss = min_mtu - minlen;
+
+		/* Vermeer PAN can stop draining its TAP queue after a fragmented
+		 * ACL transfer. Keep replies within the 1024-byte ACL payload
+		 * with room for BNEP, L2CAP and TCP/IP headers.
+		 */
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && family == NFPROTO_IPV4 &&
+		    xt_hooknum(par) == NF_INET_FORWARD && xt_in(par) &&
+		    !strcmp(xt_in(par)->name, "bt-pan") &&
+		    of_machine_is_compatible("xiaomi,vermeer"))
+			newmss = min_t(u16, newmss, 880);
 	} else
 		newmss = info->mss;
 
