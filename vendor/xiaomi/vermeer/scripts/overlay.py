@@ -105,7 +105,7 @@ def configure_init(text):
     return result
 
 
-def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, vendor_image,
+def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
                  allow_userdata_format):
     # System init owns debug.renderengine.*. Select the default before
     # SurfaceFlinger primes image textures, preserving an explicit backend.
@@ -196,6 +196,20 @@ def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, vendor_image,
         raise ValueError("Missing Composer3 service in overlay")
     target.write_bytes(service)
 
+    # Route-B gralloc supplies linear NV12. Keep both the plugin registry and
+    # the encoder preprocessing chain on the same QC2 plugin handle.
+    specs = root / "video_system_specs.json"
+    text = specs.read_text()
+    features = '"Features": {'
+    plugin = '"libqcodec2_imgtxrfilter.so"'
+    if text.count(features) != 1 or text.count(plugin) != 2 or '"platform_disable_ubwc"' in text:
+        raise ValueError("Unsupported Kalama video configuration")
+    text = text.replace(features, features + '\n            "platform_disable_ubwc": true,')
+    specs.write_text(text.replace(plugin, '"libvermeer_qc2.so"'))
+    target = root / "lib64/libvermeer_qc2.so"
+    subprocess.run(["cp", "-a", root / "lib64/libwifi-hal.so", target], check=True)
+    target.write_bytes(qc2.read_bytes())
+
     if wifi_hal is not None:
         hal_bytes = wifi_hal.read_bytes()
         if (hal_bytes[:6] != b"\x7fELF\x02\x01" or hal_bytes[16:20] != b"\x03\0\xb7\0" or
@@ -253,7 +267,7 @@ def install_modules(root, sources, module_dir):
         shutil.copyfile(stripped, target)
 
 
-def main(out, composer, wifi_hal, bt_shim, btaudio_fix, modules, vendor_image,
+def main(out, composer, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
          allow_userdata_format):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
@@ -269,7 +283,7 @@ def main(out, composer, wifi_hal, bt_shim, btaudio_fix, modules, vendor_image,
         # fsck.erofs may report success when chown failed.
         if "failed to change ownership" in result.stderr.lower():
             raise RuntimeError("Cannot preserve EROFS ownership")
-        patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, vendor_image,
+        patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
                      allow_userdata_format)
         install_modules(root, sources, out / "vendor-modules")
         image = root.parent / dest.name
@@ -289,6 +303,7 @@ if __name__ == "__main__":
     parser.add_argument("--wifi-hal", type=Path)
     parser.add_argument("--bt-shim", type=Path)
     parser.add_argument("--btaudio-fix", type=Path)
+    parser.add_argument("--qc2", type=Path, required=True)
     parser.add_argument("--vendor-image", type=Path)
     parser.add_argument("--allow-userdata-format", action="store_true",
                         help="Allow Android to format userdata on mount failure (data loss risk)")
