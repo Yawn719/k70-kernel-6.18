@@ -855,17 +855,14 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 	struct dpu_hw_gc_lut *gc_lut;
 	struct dpu_hw_ctl *ctl;
 	struct dpu_hw_dspp *dspp;
+	bool changed = state->color_mgmt_changed || drm_atomic_crtc_needs_modeset(state);
 	int i;
-
-
-	if (!state->color_mgmt_changed && !drm_atomic_crtc_needs_modeset(state))
-		return;
 
 	for (i = 0; i < cstate->num_mixers; i++) {
 		ctl = mixer[i].lm_ctl;
 		dspp = mixer[i].hw_dspp;
 
-		if (!dspp)
+		if (!dspp || (!changed && !dspp->color_dirty))
 			continue;
 
 		if (dspp->ops.setup_pcc) {
@@ -886,8 +883,10 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 				dspp->ops.setup_gc(dspp, NULL);
 			} else {
 				gc_lut = kzalloc(sizeof(*gc_lut), GFP_KERNEL);
-				if (!gc_lut)
+				if (!gc_lut) {
+					dspp->color_dirty = true;
 					continue;
+				}
 				_dpu_crtc_get_gc_lut(state, gc_lut);
 				dspp->ops.setup_gc(dspp, gc_lut);
 				kfree(gc_lut);
@@ -897,6 +896,7 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 			ctl->ops.update_pending_flush_dspp(ctl,
 				mixer[i].hw_dspp->idx, DPU_DSPP_GC);
 		}
+		dspp->color_dirty = false;
 	}
 }
 

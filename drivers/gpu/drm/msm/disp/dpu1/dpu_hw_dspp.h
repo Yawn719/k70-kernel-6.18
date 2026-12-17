@@ -79,6 +79,7 @@ struct dpu_hw_dspp_ops {
  * @hw: Block hardware details
  * @idx: DSPP index
  * @cap: Pointer to layer_cfg
+ * @color_dirty: Color registers may have been lost during power collapse
  * @ops: Pointer to operations possible for this DSPP
  */
 struct dpu_hw_dspp {
@@ -88,6 +89,7 @@ struct dpu_hw_dspp {
 	/* dspp */
 	int idx;
 	const struct dpu_dspp_cfg *cap;
+	bool color_dirty;
 
 	/* Ops */
 	struct dpu_hw_dspp_ops ops;
