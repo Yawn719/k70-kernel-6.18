@@ -15,6 +15,7 @@ $(warning Android may format /data on mount failure; use only for clean installs
 userdata_args := --allow-userdata-format
 endif
 WIFI_HAL_LIB ?= $(out)/hal/libwifi-hal.so
+qc2_lib := $(out)/hal/libvermeer_qc2.so
 wifi_hal_src := $(board)/hal/wifi/vermeer_wifi_hal.cpp
 BT_SHIM_LIB ?= $(out)/hal/vendor.qti.hardware.btconfigstore@1.0.so
 BTAUDIO_FIX_LIB ?= $(out)/hal/audio.primary.kalama.so
@@ -55,15 +56,19 @@ $(out)/hal/vendor.qti.hardware.btconfigstore@1.0.so: $(bt_hal_srcs) $(board)/scr
 $(out)/hal/audio.primary.kalama.so: $(btaudio_fix_src) $(board)/scripts/build_bt_hal.py | toolchain
 	python3 "$(board)/scripts/build_bt_hal.py" "$(bt_hal_dir)" --btaudio-fix "$@"
 
+# The Vermeer kernel exports the arm64 DMA-BUF UAPI during prepare.
+$(qc2_lib): $(board)/hal/video/qc2.cpp $(board)/scripts/build_qc2.py $(board)/scripts/build_bt_hal.py | kernel
+	python3 "$(board)/scripts/build_qc2.py" "$<" "$@" "$(out)/usr/include"
+
 overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
-$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(VENDOR_IMAGE) \
+$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(VENDOR_IMAGE) \
 		$(board)/scripts/overlay.py $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools
 	python3 "$(board)/scripts/overlay.py" $(userdata_args) --composer "$(COMPOSER3_SERVICE)" \
-		--wifi-hal "$(WIFI_HAL_LIB)" --bt-shim "$(BT_SHIM_LIB)" --btaudio-fix "$(BTAUDIO_FIX_LIB)" \
+		--qc2 "$(qc2_lib)" --wifi-hal "$(WIFI_HAL_LIB)" --bt-shim "$(BT_SHIM_LIB)" --btaudio-fix "$(BTAUDIO_FIX_LIB)" \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
 
 images: image $(if $(filter 11,$(split)$(GKI_DDK_COMPAT)),overlay)
