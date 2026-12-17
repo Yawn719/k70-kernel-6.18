@@ -6,6 +6,7 @@
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/of.h>
+#include <linux/pm_wakeup.h>
 #include <linux/vermeer_wifi.h>
 #include <net/cfg80211.h>
 
@@ -109,3 +110,64 @@ bool vermeer_wifi_force_sta_wow_wakeups(struct device *dev)
 	return of_machine_is_compatible("xiaomi,vermeer");
 }
 EXPORT_SYMBOL_GPL(vermeer_wifi_force_sta_wow_wakeups);
+
+/* WCN7850 rejects WoWLAN with a beaconing AP. The subsequent cfg80211
+ * fallback tears down both the hotspot and the upstream association.
+ * mac80211 raises carrier on the first beacon and drops it on the last.
+ */
+static struct wakeup_source *vermeer_softap_ws;
+
+static int vermeer_softap_event(struct notifier_block *nb, unsigned long event,
+				void *data)
+{
+	struct net_device *dev = netdev_notifier_info_to_dev(data);
+	struct net_device *iter;
+
+	if (!dev->ieee80211_ptr || !net_eq(dev_net(dev), &init_net))
+		return NOTIFY_DONE;
+
+	switch (event) {
+	case NETDEV_UP:
+	case NETDEV_CHANGE:
+	case NETDEV_DOWN:
+	case NETDEV_UNREGISTER:
+		break;
+	default:
+		return NOTIFY_DONE;
+	}
+
+	/* Recompute under RTNL so a second AP cannot release the first. */
+	for_each_netdev(&init_net, iter) {
+		struct wireless_dev *wdev = iter->ieee80211_ptr;
+
+		if (wdev && wdev->iftype == NL80211_IFTYPE_AP &&
+		    netif_running(iter) && netif_carrier_ok(iter)) {
+			__pm_stay_awake(vermeer_softap_ws);
+			return NOTIFY_OK;
+		}
+	}
+	__pm_relax(vermeer_softap_ws);
+	return NOTIFY_OK;
+}
+
+static struct notifier_block vermeer_softap_nb = {
+	.notifier_call = vermeer_softap_event,
+};
+
+static int __init vermeer_softap_init(void)
+{
+	int ret;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return 0;
+
+	vermeer_softap_ws = wakeup_source_register(NULL, "vermeer-softap");
+	if (!vermeer_softap_ws)
+		return -ENOMEM;
+
+	ret = register_netdevice_notifier(&vermeer_softap_nb);
+	if (ret)
+		wakeup_source_unregister(vermeer_softap_ws);
+	return ret;
+}
+late_initcall(vermeer_softap_init);
