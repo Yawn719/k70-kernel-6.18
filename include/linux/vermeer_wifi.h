@@ -9,11 +9,14 @@ struct device;
 struct wiphy;
 
 #if defined(CONFIG_XIAOMI_VERMEER) && IS_ENABLED(CONFIG_CFG80211)
+void vermeer_wifi_load_mac(void);
 u32 vermeer_wifi_max_sta_ifaces(struct device *dev);
 void vermeer_wifi_setup_wiphy_addrs(struct device *dev, struct wiphy *wiphy,
-				    const u8 *perm_addr);
+				    u8 *perm_addr);
 bool vermeer_wifi_force_sta_wow_wakeups(struct device *dev);
 #else
+static inline void vermeer_wifi_load_mac(void) {}
+
 static inline u32 vermeer_wifi_max_sta_ifaces(struct device *dev)
 {
 	return 1;
@@ -21,7 +24,7 @@ static inline u32 vermeer_wifi_max_sta_ifaces(struct device *dev)
 
 static inline void vermeer_wifi_setup_wiphy_addrs(struct device *dev,
 						  struct wiphy *wiphy,
-						  const u8 *perm_addr)
+						  u8 *perm_addr)
 {
 }
 

@@ -14265,9 +14265,9 @@ static int ath12k_mac_hw_register(struct ath12k_hw *ah)
 	wiphy->available_antennas_rx = antennas_rx;
 	wiphy->available_antennas_tx = antennas_tx;
 
-	SET_IEEE80211_PERM_ADDR(hw, mac_addr);
 	if (ah->num_radio == 1 && ah->radio[0].ab->hw_params->single_pdev_only)
 		vermeer_wifi_setup_wiphy_addrs(ab->dev, wiphy, mac_addr);
+	SET_IEEE80211_PERM_ADDR(hw, mac_addr);
 	SET_IEEE80211_DEV(hw, ab->dev);
 
 	ret = ath12k_mac_setup_iface_combinations(ah);
