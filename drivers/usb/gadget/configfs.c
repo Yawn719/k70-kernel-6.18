@@ -13,6 +13,7 @@
 #include "configfs.h"
 #include "u_os_desc.h"
 #include "android_configfs_uevent.h"
+#include "vermeer_rndis.h"
 
 static int check_user_usb_string(const char *name,
 		struct usb_gadget_strings *stringtab_dev)
@@ -634,6 +635,8 @@ static struct config_group *function_make(
 	instance_name++;
 
 	fi = usb_get_function_instance(func_name);
+	if (IS_ERR(fi) && PTR_ERR(fi) == -ENOENT && !strcmp(name, "gsi.rndis"))
+		fi = vermeer_rndis_instance();
 	if (IS_ERR(fi))
 		return ERR_CAST(fi);
 
