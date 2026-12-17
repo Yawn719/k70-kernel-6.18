@@ -3069,11 +3069,15 @@ enum vermeer_acs_attr {
 	VERMEER_ACS_PRIMARY_CHAN = 1,
 	VERMEER_ACS_SECONDARY_CHAN = 2,
 	VERMEER_ACS_HW_MODE = 3,
+	VERMEER_ACS_HT40 = 5,
+	VERMEER_ACS_VHT = 6,
 	VERMEER_ACS_WIDTH = 7,
 	VERMEER_ACS_CHAN_LIST = 8,
+	VERMEER_ACS_SEG0 = 9,
 	VERMEER_ACS_FREQ_LIST = 11,
 	VERMEER_ACS_PRIMARY_FREQ = 12,
 	VERMEER_ACS_SECONDARY_FREQ = 13,
+	VERMEER_ACS_SEG0_FREQ = 14,
 	VERMEER_ACS_EDMG_ENABLED = 16,
 	VERMEER_ACS_EDMG_CHANNEL = 17,
 	VERMEER_ACS_PUNCTURE_BITMAP = 18,
@@ -3198,14 +3202,65 @@ static struct ieee80211_channel *vermeer_acs_select(struct wiphy *wiphy,
 	return NULL;
 }
 
+/* Match the primary portion of the concurrent STA's channel. Never
+ * extend an AP onto passive or radar subchannels used by the STA.
+ */
+static void vermeer_acs_chandef(struct cfg80211_registered_device *rdev,
+				struct ieee80211_channel *chan, struct nlattr **attrs,
+				struct cfg80211_chan_def *ap)
+{
+	static const enum nl80211_chan_width widths[] = {
+		NL80211_CHAN_WIDTH_160, NL80211_CHAN_WIDTH_80, NL80211_CHAN_WIDTH_40,
+	};
+	struct cfg80211_chan_def sta = {}, candidate = { .chan = chan };
+	struct wireless_dev *wdev;
+	unsigned int link, i;
+	u16 limit;
+
+	cfg80211_chandef_create(ap, chan, NL80211_CHAN_HT20);
+	if (chan->band != NL80211_BAND_5GHZ || !rdev->ops->get_channel)
+		return;
+
+	limit = nla_get_u16_default(attrs[VERMEER_ACS_WIDTH],
+				    attrs[VERMEER_ACS_VHT] ? 80 :
+				    attrs[VERMEER_ACS_HT40] ? 40 : 20);
+	list_for_each_entry(wdev, &rdev->wiphy.wdev_list, list) {
+		if (wdev->iftype != NL80211_IFTYPE_STATION || !wdev->connected ||
+		    !wdev->netdev || strcmp(wdev->netdev->name, "wlan0"))
+			continue;
+		for_each_valid_link(wdev, link) {
+			if (!rdev_get_channel(rdev, wdev, link, &sta) && sta.chan == chan)
+				goto found;
+		}
+	}
+	return;
+
+found:
+	for (i = 0; i < ARRAY_SIZE(widths); i++) {
+		int mhz = nl80211_chan_width_to_mhz(widths[i]);
+
+		if (mhz > limit || mhz > cfg80211_chandef_get_width(&sta))
+			continue;
+		candidate.width = widths[i];
+		candidate.center_freq1 = cfg80211_chandef_primary(&sta, widths[i], NULL);
+		if (cfg80211_chandef_valid(&candidate) &&
+		    cfg80211_chandef_usable(&rdev->wiphy, &candidate,
+					    IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_NO_IR |
+					    IEEE80211_CHAN_RADAR)) {
+			*ap = candidate;
+			return;
+		}
+	}
+}
+
 static int vermeer_acs_cmd(struct cfg80211_registered_device *rdev,
 			   struct wireless_dev *wdev, struct nlattr *data)
 {
 	static const struct nla_policy policy[VERMEER_ACS_LINK_ID + 1] = {
 		[VERMEER_ACS_HW_MODE] = { .type = NLA_U8 },
 		[4] = { .type = NLA_FLAG },
-		[5] = { .type = NLA_FLAG },
-		[6] = { .type = NLA_FLAG },
+		[VERMEER_ACS_HT40] = { .type = NLA_FLAG },
+		[VERMEER_ACS_VHT] = { .type = NLA_FLAG },
 		[VERMEER_ACS_WIDTH] = { .type = NLA_U16 },
 		[VERMEER_ACS_CHAN_LIST] = { .type = NLA_BINARY, .len = 256 },
 		[VERMEER_ACS_FREQ_LIST] = { .type = NLA_BINARY, .len = 1024 },
@@ -3218,6 +3273,9 @@ static int vermeer_acs_cmd(struct cfg80211_registered_device *rdev,
 	};
 	struct nlattr *attrs[ARRAY_SIZE(policy)];
 	struct ieee80211_channel *channel;
+	struct cfg80211_chan_def ap;
+	u32 secondary = 0, center = 0;
+	u16 width;
 	struct sk_buff *event;
 	u8 mode;
 	int err;
@@ -3246,22 +3304,35 @@ static int vermeer_acs_cmd(struct cfg80211_registered_device *rdev,
 		mode = channel->band == NL80211_BAND_2GHZ ?
 		       VERMEER_ACS_MODE_G : VERMEER_ACS_MODE_A;
 
-	event = __cfg80211_alloc_vendor_skb(rdev, wdev, 64, 0, 0, NL80211_CMD_VENDOR,
-					  NL80211_ATTR_VENDOR_DATA, &vermeer_acs_info, GFP_KERNEL);
+	vermeer_acs_chandef(rdev, channel, attrs, &ap);
+	width = cfg80211_chandef_get_width(&ap);
+	if (width >= 40)
+		secondary = 2 * cfg80211_chandef_primary(&ap, NL80211_CHAN_WIDTH_40,
+							 NULL) - channel->center_freq;
+	if (width >= 80)
+		center = ap.center_freq1;
+
+	event = __cfg80211_alloc_vendor_skb(rdev, wdev, 96, 0, 0, NL80211_CMD_VENDOR,
+					    NL80211_ATTR_VENDOR_DATA, &vermeer_acs_info,
+					    GFP_KERNEL);
 	if (!event)
 		return -ENOMEM;
 	if (nla_put_u8(event, VERMEER_ACS_PRIMARY_CHAN, channel->hw_value) ||
-	    nla_put_u8(event, VERMEER_ACS_SECONDARY_CHAN, 0) ||
+	    nla_put_u8(event, VERMEER_ACS_SECONDARY_CHAN,
+		       secondary ? ieee80211_frequency_to_channel(secondary) : 0) ||
 	    nla_put_u8(event, VERMEER_ACS_HW_MODE, mode) ||
-	    nla_put_u16(event, VERMEER_ACS_WIDTH, 20) ||
+	    nla_put_u16(event, VERMEER_ACS_WIDTH, width) ||
 	    nla_put_u32(event, VERMEER_ACS_PRIMARY_FREQ, channel->center_freq) ||
-	    nla_put_u32(event, VERMEER_ACS_SECONDARY_FREQ, 0)) {
+	    nla_put_u32(event, VERMEER_ACS_SECONDARY_FREQ, secondary) ||
+	    nla_put_u8(event, VERMEER_ACS_SEG0,
+		       center ? ieee80211_frequency_to_channel(center) : 0) ||
+	    nla_put_u32(event, VERMEER_ACS_SEG0_FREQ, center)) {
 		kfree_skb(event);
 		return -EMSGSIZE;
 	}
 	__cfg80211_send_event_skb(event, GFP_KERNEL);
-	pr_info("vermeer-acs: selected %u MHz for %s\n",
-		channel->center_freq, wdev->netdev->name);
+	pr_info("vermeer-acs: selected %u MHz width %u MHz for %s\n",
+		channel->center_freq, width, wdev->netdev->name);
 	return 0;
 }
 
