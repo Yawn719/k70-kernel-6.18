@@ -7,8 +7,12 @@
 
 struct device;
 struct wiphy;
+struct net_device;
+struct ifreq;
 
 #if defined(CONFIG_XIAOMI_VERMEER) && IS_ENABLED(CONFIG_CFG80211)
+int vermeer_wifi_private_cmd(struct net_device *dev, struct ifreq *ifr,
+			     void __user *data, int cmd);
 bool vermeer_wifi_legacy_p2p(struct device *dev);
 void vermeer_wifi_load_mac(void);
 u32 vermeer_wifi_max_sta_ifaces(struct device *dev);
