@@ -4228,6 +4228,8 @@ static int ath12k_mac_fils_discovery(struct ath12k_link_vif *arvif,
 	return ret;
 }
 
+static void ath12k_mac_vif_setup_ps(struct ath12k_link_vif *arvif);
+
 static void ath12k_mac_op_vif_cfg_changed(struct ieee80211_hw *hw,
 					  struct ieee80211_vif *vif,
 					  u64 changed)
@@ -4295,6 +4297,22 @@ static void ath12k_mac_op_vif_cfg_changed(struct ieee80211_hw *hw,
 			} else {
 				ath12k_bss_disassoc(ar, arvif);
 			}
+		}
+	}
+
+	/* PS is a vif notification. Association handling may have removed
+	 * the primary link from the local iteration mask above.
+	 */
+	if (changed & BSS_CHANGED_PS && vif->type == NL80211_IFTYPE_STATION) {
+		ahvif->ps = vif->cfg.ps;
+		links = ahvif->links_map;
+		for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+			arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
+			if (!arvif || !arvif->is_created || !arvif->ar ||
+			    !arvif->ar->ab->hw_params->supports_sta_ps)
+				continue;
+
+			ath12k_mac_vif_setup_ps(arvif);
 		}
 	}
 }
@@ -4373,7 +4391,6 @@ static void ath12k_mac_bss_info_changed(struct ath12k *ar,
 {
 	struct ath12k_vif *ahvif = arvif->ahvif;
 	struct ieee80211_vif *vif = ath12k_ahvif_to_vif(ahvif);
-	struct ieee80211_vif_cfg *vif_cfg = &vif->cfg;
 	struct cfg80211_chan_def def;
 	u32 param_id, param_value;
 	enum nl80211_band band;
@@ -4660,12 +4677,6 @@ static void ath12k_mac_bss_info_changed(struct ath12k *ar,
 	}
 
 	ath12k_mac_fils_discovery(arvif, info);
-
-	if (changed & BSS_CHANGED_PS &&
-	    ar->ab->hw_params->supports_sta_ps) {
-		ahvif->ps = vif_cfg->ps;
-		ath12k_mac_vif_setup_ps(arvif);
-	}
 }
 
 static struct ath12k_vif_cache *ath12k_ahvif_get_link_cache(struct ath12k_vif *ahvif,

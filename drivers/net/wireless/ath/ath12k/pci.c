@@ -1185,12 +1185,19 @@ void ath12k_pci_ext_irq_disable(struct ath12k_base *ab)
 	ath12k_pci_sync_ext_irqs(ab);
 }
 
-/* WoWLAN can also run during disconnect or background scanning. */
-static bool ath12k_pci_wow_sta_associated(struct ath12k *ar)
+/* A disconnected station can sit in WoWLAN for hours. Only extend the
+ * M3 path to idle radios, never to an active scan or another running role.
+ */
+static bool ath12k_pci_wow_mc_ready(struct ath12k *ar)
 {
 	struct ath12k_link_vif *arvif;
+	bool idle = !ar->nlo_enabled;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+
+	spin_lock_bh(&ar->data_lock);
+	idle = idle && ar->scan.state == ATH12K_SCAN_IDLE;
+	spin_unlock_bh(&ar->data_lock);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
 		struct ieee80211_vif *vif = ath12k_ahvif_to_vif(arvif->ahvif);
@@ -1198,9 +1205,12 @@ static bool ath12k_pci_wow_sta_associated(struct ath12k *ar)
 		if (vif->type == NL80211_IFTYPE_STATION && !vif->p2p &&
 		    arvif->is_started && arvif->is_up && vif->cfg.assoc)
 			return true;
+
+		if (arvif->is_up || arvif->is_started)
+			idle = false;
 	}
 
-	return false;
+	return idle;
 }
 
 int ath12k_pci_hif_suspend(struct ath12k_base *ab)
@@ -1219,10 +1229,10 @@ int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 
 	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 && ar &&
 	    of_machine_is_compatible("xiaomi,vermeer")) {
-		if (ath12k_pci_wow_sta_associated(ar))
+		if (ath12k_pci_wow_mc_ready(ar))
 			set_bit(ATH12K_PCI_FLAG_WOW_M3, &ar_pci->flags);
 		else
-			ath12k_info(ab, "WoWLAN without associated STA, keeping MC0 floor\n");
+			ath12k_info(ab, "WoWLAN busy without associated STA, keeping MC0 floor\n");
 	}
 
 	return 0;
