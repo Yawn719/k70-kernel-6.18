@@ -3,6 +3,7 @@
 #include <linux/export.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
+#include <linux/namei.h>
 #include <linux/of.h>
 #include <linux/pm_runtime.h>
 #include <linux/vermeer_display.h>
@@ -15,6 +16,31 @@ static const struct kparam_string vermeer_panel_param = {
 };
 __module_param_call("msm_drm.", dsi_display0, &param_ops_string,
 		    .str = &vermeer_panel_param, 0444, -1, 0);
+
+/*
+ * Vermeer DTBO entry 53, N11 timing@1. The four 1.2 Gbit/s lanes carry
+ * RGB888 on the DSI host side. Keep the DRM scan mode independent of this
+ * command-mode transfer clock. Panel attach precedes the late initcall.
+ */
+const struct vermeer_dsi_link *vermeer_dsi_link(struct device *panel)
+{
+	static const struct vermeer_dsi_link n11 = {
+		.pixel_rate = 200000000,
+		.timing = { 0x00, 0x27, 0x0a, 0x0a, 0x1b, 0x25, 0x0a,
+			    0x0b, 0x0a, 0x02, 0x04, 0x00, 0x20, 0x0f },
+	};
+	struct path path;
+	bool skyward;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer") ||
+	    !of_device_is_compatible(panel->of_node, "xiaomi,vermeer-n11-42-02-0a") ||
+	    kern_path("/skyward/device.toml", LOOKUP_NO_SYMLINKS, &path))
+		return NULL;
+	skyward = S_ISREG(d_inode(path.dentry)->i_mode);
+	path_put(&path);
+	return skyward ? &n11 : NULL;
+}
+EXPORT_SYMBOL_GPL(vermeer_dsi_link);
 
 static DEFINE_MUTEX(tearcheck_lock);
 static struct dpu_encoder_phys *dsi0;

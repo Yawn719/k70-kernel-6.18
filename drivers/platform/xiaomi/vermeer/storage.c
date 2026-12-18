@@ -28,7 +28,17 @@ static bool __init vermeer_ramdisk_file(const char *name, umode_t required)
 
 bool vermeer_skyward __ro_after_init;
 
-static bool vermeer_recovery_userdata __ro_after_init;
+static bool vermeer_skyward_verified __ro_after_init;
+
+/*
+ * During sideload, ueventd can still be removing the old dm-N node when
+ * the next COW image is mapped. Avoid immediate reuse of dynamic minors
+ * in this recovery, without sleeping under the DM minor lock.
+ */
+bool vermeer_cycle_dm_minors(void)
+{
+	return READ_ONCE(vermeer_skyward_verified);
+}
 
 static bool __init vermeer_ramdisk_matches(const char *name, const char *hash)
 {
@@ -65,7 +75,7 @@ static void __init vermeer_setup_skyward(void)
 	 * before F2FS can issue recovery writes through dm-default-key.
 	 */
 	if (vermeer_ramdisk_matches("/system/etc/recovery.fstab", fstab)) {
-		WRITE_ONCE(vermeer_recovery_userdata, true);
+		WRITE_ONCE(vermeer_skyward_verified, true);
 		pr_info("Vermeer: Skyward fstab verified, userdata partition writable\n");
 	} else {
 		pr_warn("Vermeer: unknown Skyward fstab, keeping userdata protected\n");
@@ -100,7 +110,7 @@ void vermeer_protect_userdata(struct block_device *bdev)
 		return;
 	bdev_set_flag(bdev, BD_VERMEER_USERDATA);
 	vermeer_ice_note("userdata_part(%pg); ", bdev);
-	if (!READ_ONCE(vermeer_recovery_userdata))
+	if (!READ_ONCE(vermeer_skyward_verified))
 		pr_info("Vermeer: %pg protected until fstab is verified\n", bdev);
 }
 
@@ -149,15 +159,21 @@ static bool bio_writes_vermeer_protected_partition(struct bio *bio)
 		return false;
 	if (bdev_is_partition(bdev)) {
 		/* Keep whole-disk access guarded even in the verified recovery. */
-		if (unlikely(READ_ONCE(vermeer_recovery_userdata)) &&
+		if (unlikely(READ_ONCE(vermeer_skyward_verified)) &&
 		    bdev_test_flag(bdev, BD_VERMEER_USERDATA))
 			return false;
-		/* The 2 KiB bootloader message shares one 4 KiB UFS block. */
 		if (unlikely(READ_ONCE(vermeer_recovery)) &&
-		    bio_op(bio) == REQ_OP_WRITE && !sector &&
-		    bio->bi_iter.bi_size <= SZ_4K && bdev->bd_meta_info &&
-		    !strcmp(bdev->bd_meta_info->volname, "misc"))
-			return false;
+		    bio_op(bio) == REQ_OP_WRITE && bdev->bd_meta_info &&
+		    !strcmp(bdev->bd_meta_info->volname, "misc")) {
+			/* The bootloader message shares the first UFS block. */
+			if (!sector && bio->bi_iter.bi_size <= SZ_4K)
+				return false;
+			/* Virtual A/B merge status starts at misc system space. */
+			if (READ_ONCE(vermeer_skyward_verified) &&
+			    sector == (SZ_32K >> SECTOR_SHIFT) &&
+			    bio->bi_iter.bi_size == SZ_4K)
+				return false;
+		}
 		return vermeer_protected_partition(bdev);
 	}
 

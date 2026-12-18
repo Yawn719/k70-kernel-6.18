@@ -19,6 +19,8 @@ if grep -E '^CONFIG_(.*VERMEER.*|CPU_FREQ_(DEFAULT_)?GOV_WALT|GOODIX_FOD|QCOM_SM
 fi
 objects=(
     arch/arm64/kernel/setup.o fs/namespace.o kernel/sys.o
+    drivers/md/dm.o drivers/gpu/drm/msm/dsi/dsi_host.o
+    drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.o
     block/blk-core.o block/partitions/core.o drivers/block/brd.o
     drivers/input/touchscreen/goodix_berlin_core.o
     drivers/media/platform/qcom/camss/camss-csid-gen3.o

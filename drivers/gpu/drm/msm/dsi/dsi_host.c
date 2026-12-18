@@ -17,6 +17,7 @@
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/spinlock.h>
+#include <linux/vermeer_display.h>
 
 #include <video/mipi_display.h>
 
@@ -128,6 +129,7 @@ struct msm_dsi_host {
 	struct clk *dsi_pll_byte_clk;
 	struct clk *dsi_pll_pixel_clk;
 
+	const struct vermeer_dsi_link *fixed_link;
 	unsigned long byte_clk_rate;
 	bool byte_intf_clk_div_2;
 	unsigned long pixel_clk_rate;
@@ -653,13 +655,21 @@ static unsigned long dsi_get_pclk_rate(const struct drm_display_mode *mode,
 	return pclk_rate;
 }
 
+static unsigned long dsi_link_pclk(struct msm_dsi_host *host,
+				    const struct drm_display_mode *mode, bool bonded)
+{
+	if (host->fixed_link && !bonded)
+		return host->fixed_link->pixel_rate;
+	return dsi_get_pclk_rate(mode, host->dsc, host->format, bonded);
+}
+
 unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_dsi,
 				    const struct drm_display_mode *mode)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	u8 lanes = msm_host->lanes;
 	u32 bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
-	unsigned long pclk_rate = dsi_get_pclk_rate(mode, msm_host->dsc, msm_host->format, is_bonded_dsi);
+	unsigned long pclk_rate = dsi_link_pclk(msm_host, mode, is_bonded_dsi);
 	unsigned long pclk_bpp;
 
 	if (lanes == 0) {
@@ -678,7 +688,7 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 
 static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 {
-	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode, msm_host->dsc, msm_host->format, is_bonded_dsi);
+	msm_host->pixel_clk_rate = dsi_link_pclk(msm_host, msm_host->mode, is_bonded_dsi);
 	msm_host->byte_clk_rate = dsi_byte_clk_get_rate(&msm_host->base, is_bonded_dsi,
 							msm_host->mode);
 
@@ -1739,6 +1749,10 @@ static int dsi_host_attach(struct mipi_dsi_host *host,
 			return -EINVAL;
 	}
 
+	msm_host->fixed_link = NULL;
+	if (dsi->lanes == 4 && dsi->format == MIPI_DSI_FMT_RGB888 &&
+	    !(dsi->mode_flags & MIPI_DSI_MODE_VIDEO) && dsi->dsc && !msm_host->cphy_mode)
+		msm_host->fixed_link = vermeer_dsi_link(&dsi->dev);
 	msm_host->dsc_slices_per_packet = slices_per_packet;
 	msm_host->channel = dsi->channel;
 	msm_host->lanes = dsi->lanes;
@@ -2414,6 +2428,8 @@ void msm_dsi_host_get_phy_clk_req(struct mipi_dsi_host *host,
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
 	int ret;
 
+	clk_req->dphy_timing = msm_host->fixed_link && !is_bonded_dsi ?
+		msm_host->fixed_link->timing : NULL;
 	ret = cfg_hnd->ops->calc_clk_rate(msm_host, is_bonded_dsi);
 	if (ret) {
 		pr_err("%s: unable to calc clk rate, %d\n", __func__, ret);

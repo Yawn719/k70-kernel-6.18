@@ -134,6 +134,7 @@ struct msm_dsi_phy_shared_timings {
 };
 
 struct msm_dsi_phy_clk_request {
+	const u8 *dphy_timing;
 	unsigned long bitclk_rate;
 	unsigned long escclk_rate;
 };

@@ -987,6 +987,21 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 		return -EINVAL;
 	}
 
+	if (!phy->cphy_mode && clk_req->dphy_timing) {
+		const u8 *t = clk_req->dphy_timing;
+
+		timing->clk_zero = t[1];
+		timing->clk_prepare = t[2];
+		timing->clk_trail = t[3];
+		timing->hs_exit = t[4];
+		timing->hs_zero = t[5];
+		timing->hs_prepare = t[6];
+		timing->hs_trail = t[7];
+		timing->hs_rqst = t[8];
+		timing->shared_timings.clk_pre = t[12];
+		timing->shared_timings.clk_post = t[13];
+	}
+
 	if (dsi_phy_hw_v4_0_is_pll_on(phy))
 		pr_warn("PLL turned on before configuring PHY\n");
 

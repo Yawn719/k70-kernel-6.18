@@ -106,8 +106,13 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 
 - Skyward 挂载系统、厂商分区及 VNDK v33 后，`pd-mapper` 为电池驱动提供服务发现，`qseecomd` 注册监听器。`vendor.sys.listeners.registered=true` 后启动 KeyMint。依赖文件最多等待 20 秒。可用 `getprop init.svc.vermeer-keymint` 查看进程状态。在 Skyward 打开「解密」页，按原有流程验证凭据。服务注册成功并不保证数据已挂载。
 - Recovery 从只读 EROFS 获取 WCN7850 固件，在内存中的设备配置里跳过旧版 Goodix 和 WLAN 模块及 CNSS 写入。Wi-Fi 使用内建 ath12k 和 Skyward 自带的 supplicant 启动流程。
+- Skyward 在 ZIP 脚本完成后通过 Boot Control 查询下次启动槽。`vermeer-hwmanager` 将当前 ROM 的 `hwservicemanager`、高通 Boot Control 1.2 服务及缺少的依赖复制到内存，补齐 Recovery 的 HIDL 声明和服务上下文。管理器就绪后启动 `vermeer-boot-hal`，使用 Recovery 自带的高通实现。可检查 `getprop hwservicemanager.ready` 和 Skyward CLI 的 `slot` 输出。当前槽与下次启动槽可能不同，查询失败时不要根据当前槽推断回刷目标。该服务不自动刷写分区。
+- 安装官方 OTA 前，Skyward 会移开固件子挂载并卸载 `/vendor`。为避免 `Device or resource busy`，启动脚本从当前 ROM 将 `pd-mapper`、`qseecomd`、KeyMint、`wpa_supplicant` 及所需库复制到 `/skyward` 内存目录，校验链接依赖后再启动。Wi-Fi 仍由 Skyward 管理。若更换 ROM，需核对 `qseecomd` 动态加载的监听库，并检查这些进程的 `/proc/<pid>/maps` 不再引用 `/vendor`、VNDK 或 `/mnt/system`。安装脚本不会强制卸载分区。
+- 四个程序就绪后，`vermeer-vndk` 检查 `/apex/com.android.vndk.v33` 是否由 `system_ext` 上的只读 APEX 支撑。它按原偏移和长度另建只读内存副本，比较文件和 `libbase.so` 后正常卸载旧挂载并切换到副本，释放 `/mnt/system_ext`。OS4.0.2.0 下共额外占用约 55 MiB 内存。
+- 仅在 Skyward 配置和 fstab 均通过校验时，另允许从 `misc` 分区偏移 32 KiB 开始、长度恰为 4 KiB 的普通写请求，用于 Virtual A/B 快照合并状态。该位置的丢弃、跨块和整盘写入仍受保护。若出现 `Engine(7)`，检查 `/skyward/run/update_engine.log` 和快照状态，不要手工清除快照或切换到安装未完成的目标槽。
+- 安装日志显示 `product_a-cow-img` 复用刚释放的 `dm-0` 时，打开设备节点返回 `ENOENT`。为避免旧节点的删除事件与新映射冲突，仅在 Skyward 配置和 fstab 均通过校验时，device-mapper 循环分配动态次设备号。显式指定的设备号和普通 Android 启动时的分配策略保持原样。此措施仍需实际 OTA 验证。
 - Skyward 自行挂载 vendor，无法触发 Android 首阶段的 fstab 校验回调。内核在用户空间启动前同时核对设备配置和 `/system/etc/recovery.fstab` 的 SHA-256。两者匹配才允许通过 `userdata` 分区节点写入和丢弃块，保留整盘写保护，避免 F2FS 挂载后因写回失败停止。此路径不自动清除或格式化。若出现 `unknown Skyward fstab`，请停止对数据分区的操作。
-- Skyward 保留 N11 原生 120 Hz 扫描，不再在启动时强制切换至 60 Hz。降频未解决局部闪线。
+- Skyward 保留 N11 原生 120 Hz 扫描，不再在启动时强制切换至 60 Hz。降频未解决局部闪线。检测到 Skyward 配置文件时，N11 四通道命令模式使用原厂 DTBO 条目 53 的 `timing@1` 链路参数。调试版可在 `K70DISP` 日志中核对每通道 1.2 Gbit/s 和 PHY 时序 `[00 27 0a 0a 1b 25 0a 0b 0a 02 04 00 20 0f]`。对静止画面闪线的影响尚待实机确认。
 - `CONFIG_RTC_DRV_PM8XXX=y` 配合 PMK8550 的 `rtc@6100` 提供 `/sys/class/rtc/rtc0/since_epoch`。Skyward 可读取硬件计数并结合 `persist` 上的 `time/ats_2` 偏移校时。设备树不启用 `allow-set-time`。验证时比较 `date +%s` 与可信时钟，硬件计数与校正后的系统时间可能不同。 若偏移已过期，即使 `rtc0` 注册成功也可能显示错误日期。可用 `since_epoch`（秒）加 `ats_2`（小端 64 位毫秒偏移）除以 1000 后的值复核。安装包不会修改 `persist` 或 `/data/vendor/time`。
 - N11 驱动在探测到 `/skyward/device.toml` 时使用初始亮度 200，减小启动时与界面亮度的差值。其他环境仍为 2048。
 

@@ -7,6 +7,12 @@
 struct bio;
 struct block_device;
 
+#if defined(CONFIG_XIAOMI_VERMEER) && !defined(MODULE)
+bool vermeer_cycle_dm_minors(void);
+#else
+static inline bool vermeer_cycle_dm_minors(void) { return false; }
+#endif
+
 #ifdef CONFIG_XIAOMI_VERMEER
 void vermeer_protect_userdata(struct block_device *bdev);
 void vermeer_enable_writable_userdata(void);
