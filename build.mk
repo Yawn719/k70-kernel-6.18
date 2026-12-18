@@ -82,11 +82,15 @@ ifeq ($(BUILD_MODULES),1)
 endif
 	@sha256sum $(if $(filter 1,$(split)),"$(out)/vendor_boot.img") "$(out)/boot.img" "$(out)/$(init_boot)"
 
-.PHONY: debug-report
+.PHONY: debug-status su adb-root adb-unroot debug-report
+debug-status su adb-root adb-unroot:
+	@python3 "$(board)/scripts/android_debug.py" "$@" --adb "$(ADB)"
+
 debug-report:
 	@$(ADB) shell -T sh < "$(board)/scripts/debug-report.sh"
 
 help:
+	@echo 'Device only: debug-status | su | adb-root | adb-unroot [ADB=adb.exe] (native Android debug builds)'
 	@echo 'Boot diagnostics: VERMEER_DEBUG=1 for builds, debug-report [ADB=adb.exe] for readout'
 	@echo 'ROM_ZIP=/path/to/vermeer.zip OUT_DIR=out/os4 [extract-rom for inputs only]'
 	@echo "Default ROM inputs: $(ROM_DIR); select another with ROM_DIR=/path/to/images"
