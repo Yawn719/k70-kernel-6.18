@@ -54,13 +54,13 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 ./build.sh --debug --ksu ROM_ZIP="$ROM"
 ```
 
-输出目录和包名分别为 `out/<版本>/AnyKernel3-vermeer-<版本>.zip`，版本为 `release`、`debug`、`release-ksu` 或 `debug-ksu`。`OUT_DIR` 可以覆盖输出目录。`--ksu` 使用本地 `ksu/ksuinit` 和 `ksu/kernelsu.ko`，也可显式传入 `KSU_INIT` 和 `KSU_MODULE`。构建会检查模块所需符号及可用 CRC，失败时停止。KSU 包从已校验的 `init_boot-kernelsu.img` 中提取 `ksuinit` 和模块，安装时要求干净的 init。校验时沿用原有开关，例如 `./build.sh --release --ksu verify-boot verify-modules ROM_ZIP="$ROM"`。
+输出目录和包名分别为 `out/<版本>/AnyKernel3-vermeer-<版本>.zip`，版本为 `release`、`debug`、`release-ksu` 或 `debug-ksu`。`OUT_DIR` 可以覆盖输出目录。`--ksu` 使用本地 `ksu/ksuinit` 和 `ksu/kernelsu.ko`，也可显式传入 `KSU_INIT` 和 `KSU_MODULE`。构建检查模块所需符号及可用 CRC。对本地指定的 Android 17 KG6 预编译文件对，按 SHA-256 识别，未导出符号会显示警告并允许打包。该模块无 CRC 记录，打包成功不能证明模块可以加载。校验时沿用原有开关，例如 `./build.sh --release --ksu verify-boot verify-modules ROM_ZIP="$ROM"`。
 
-构建 ZIP 需要 `aarch64-linux-gnu-gcc` 和静态 libc，可通过 `AK3_CC` 选择交叉编译器。ZIP 携带内核、DTB、覆盖层、两份 fstab 和修补工具，不携带完整分区镜像。`images` 目标仍可单独生成裸镜像。
+构建 ZIP 需要 `aarch64-linux-gnu-gcc` 和静态 libc，可通过 `AK3_CC` 选择交叉编译器。ZIP 携带 XZ 压缩的 `Image.xz`、DTB、覆盖层、两份 fstab 和修补工具，不携带完整分区镜像。`images` 目标仍可单独生成裸镜像。
 
 在支持 AnyKernel3 的 arm64 Recovery 中选择一个 ZIP 即可安装。安装器检查 `vermeer`、当前槽、三个分区的实际名称、容量和载荷 SHA-256，先临时备份，使用当前槽镜像完成全部修补，再依次写入 `vendor_boot`、`init_boot`、`boot` 并回读比对。只处理当前槽，不切槽，不支持 OTA postinstall。独立模式没有配套的 `vendor_boot.img`，因此不生成 ZIP。
 
-**手动核对目标槽的 ROM 和固件版本，提前另存可恢复的三份原始镜像。** 安装器无法确认 ROM 版本。`boot` 保留 v4 头并更换内核。`vendor_boot` 保留原厂片段和 bootconfig，更新各选板树中的 Vermeer 属性和末尾覆盖层。`init_boot` 保留现有 init 和其他文件，更新首阶段 fstab 并清空旧模块列表。签名失效，第三方补丁兼容性未验证。Skyward Recovery 中安装器保留原有挂载，支持 96 MiB 的 OTA boot 镜像对应 192 MiB 物理分区，按实际分区大小备份和回读。设置 `VERMEER_DRY_RUN=1` 执行安装器可仅修补并输出哈希。检测到旧 KernelSU 模块时，安装器先核对 `init.real` 与构建 ROM 中 init 的 SHA-256，一致后移除旧模块并恢复 init，否则终止。非 KSU 包不会保留旧 Root。临时备份与新镜像约占 400 至 592 MiB，另需载荷解包空间和修补程序内存。写入或回读失败会尝试恢复已写分区，断电或恢复失败仍可能导致无法启动。临时备份随安装目录清理。ZIP 未签名，校验和只用于检测损坏。
+**手动核对目标槽的 ROM 和固件版本，提前另存可恢复的三份原始镜像。** 安装器无法确认 ROM 版本。`boot` 保留 v4 头并更换内核。`vendor_boot` 保留原厂片段和 bootconfig，更新各选板树中的 Vermeer 属性和末尾覆盖层。`init_boot` 保留现有 init 和其他文件，更新首阶段 fstab 并清空旧模块列表。签名失效，第三方补丁兼容性未验证。Skyward Recovery 中安装器保留原有挂载，支持 96 MiB 的 OTA boot 镜像对应 192 MiB 物理分区，按实际分区大小备份和回读。设置 `VERMEER_DRY_RUN=1` 执行安装器可仅修补并输出哈希。Recovery 解压并校验内核后仍使用原始 ARM64 Image。已有 KernelSU 与目标的内核主次版本、Android 版本和 KMI 代数一致时，所有版本均保留现有 init、模块和配置，忽略补丁号。无法确认同系列模块代数时停止，已知 KG6 附件按哈希识别。不同 KMI 时先核对 `init.real` 与构建 ROM 中 init 的 SHA-256，一致后移除旧模块并恢复 init，否则终止。仅 KSU 版在没有匹配模块时安装包内文件。临时备份与新镜像约占 400 至 592 MiB，另需载荷解包空间和修补程序内存。写入或回读失败会尝试恢复已写分区，断电或恢复失败仍可能导致无法启动。临时备份随安装目录清理。ZIP 未签名，校验和只用于检测损坏。
 
 ## 2. 输入格式与输出目录
 

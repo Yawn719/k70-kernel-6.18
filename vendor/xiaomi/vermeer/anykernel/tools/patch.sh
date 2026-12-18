@@ -2,15 +2,25 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -e
 mb=tools/magiskboot
+$mb decompress Image.xz Image
+sha256sum -c Image.sha256
 $mb unpack backup/init_boot
 $mb cpio ramdisk.cpio 'exists init'
-# A previous kernel's LKM is not compatible with the new kernel. Only
-# unwrap a recognized pair with the exact init from the build ROM.
+. tools/ksu-kmi.sh
+keep_ksu=0
 if $mb cpio ramdisk.cpio 'exists kernelsu.ko'; then
-    $mb cpio ramdisk.cpio 'extract init.real saved-init'
-    sha256sum -c stock-init.sha256
-    $mb cpio ramdisk.cpio 'rm init' 'mv init.real init' 'rm kernelsu.ko' 'rm ksu_config'
-    echo 'Restored verified ROM init and removed previous KernelSU module' >&2
+    $mb cpio ramdisk.cpio 'extract kernelsu.ko current.ko'
+    if match_ksu current.ko; then
+        keep_ksu=1
+        echo 'Preserving installed same-KMI KernelSU files' >&2
+    elif [ "$?" = 1 ]; then
+        $mb cpio ramdisk.cpio 'extract init.real saved-init'
+        sha256sum -c stock-init.sha256
+        $mb cpio ramdisk.cpio 'rm init' 'mv init.real init' 'rm kernelsu.ko' 'rm ksu_config'
+    else
+        echo 'Unknown KernelSU KMI, leaving partitions unchanged' >&2
+        exit 1
+    fi
 fi
 : > empty
 $mb cpio ramdisk.cpio 'mkdir 0755 first_stage_ramdisk' \
@@ -21,7 +31,7 @@ $mb cpio ramdisk.cpio 'mkdir 0755 first_stage_ramdisk' \
     'add 0644 lib/modules/modules.load empty' \
     'add 0644 lib/modules/modules.load.recovery empty' \
     'add 0644 lib/modules/modules.load.charger empty'
-if [ -f kernelsu.ko ]; then
+if [ "$keep_ksu" = 0 ] && [ -f kernelsu.ko ]; then
     if $mb cpio ramdisk.cpio 'exists init.real' || $mb cpio ramdisk.cpio 'exists kernelsu.ko'; then
         echo 'KernelSU requires an unmodified init' >&2
         exit 1

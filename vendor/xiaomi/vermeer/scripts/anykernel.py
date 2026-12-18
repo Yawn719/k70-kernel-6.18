@@ -2,6 +2,7 @@
 """Package runtime patch inputs for the current build."""
 import argparse
 import hashlib
+import lzma
 import tempfile
 import zipfile
 from pathlib import Path
@@ -13,7 +14,7 @@ FILES = ('LICENSE', 'anykernel.sh', 'tools/ak3-core.sh', 'tools/busybox',
 
 def payloads(out, tmp, ksu):
     from pack_vendor_boot import ENTRY, PROP, FDT, trees, unpack
-    from prepare_init_boot import read_init_boot
+    from prepare_init_boot import KSU_KMI, KSU_MODULE_SHA256, kmi, read_init_boot
     import ctypes
 
     init = out / ('init_boot-kernelsu.img' if ksu else 'init_boot.img')
@@ -31,14 +32,30 @@ def payloads(out, tmp, ksu):
     for suffix in ('qcom', 'vermeer'):
         name = 'fstab.' + suffix
         data[name] = entries[b'first_stage_ramdisk/' + name.encode()].body
-    stock = entries[b'init.real' if ksu else b'init'].body
+    stock = entries.get(b'init.real', entries[b'init']).body
+    target = kmi((out / 'include/config/kernel.release').read_text().strip())
+    data['target.kmi'] = ((target or 'unknown') + '\n').encode()
+    data['known-ksu.sha256'] = ((KSU_MODULE_SHA256 if target == KSU_KMI else 'unknown') + '\n').encode()
     data['stock-init.sha256'] = (hashlib.sha256(stock).hexdigest() + '  saved-init\n').encode()
     if ksu:
-        data.update({'ksuinit': entries[b'init'].body, 'kernelsu.ko': entries[b'kernelsu.ko'].body})
+        from prepare_init_boot import archive_entry, check_kernelsu, require_init
+        wrapper, module, symvers = ksu
+        data.update({'ksuinit': wrapper.read_bytes(), 'kernelsu.ko': module.read_bytes()})
+        # An already-patched input can differ from the fallback pair for clean devices.
+        if (data['ksuinit'], data['kernelsu.ko']) != (entries[b'init'].body, entries[b'kernelsu.ko'].body):
+            fallback = dict(entries)
+            fallback[b'init'] = archive_entry(b'init', data['ksuinit'], 0o100755, 1)
+            fallback[b'kernelsu.ko'] = archive_entry(b'kernelsu.ko', data['kernelsu.ko'], 0o100644, 2)
+            fallback.setdefault(b'init.real', entries[b'init'])
+            require_init(fallback, b'init')
+            check_kernelsu(fallback, (out / 'include/config/kernel.release').read_text().strip(), symvers)
     for part, path in [('init_boot', init), ('boot', out / 'boot.img'), ('vendor_boot', out / 'vendor_boot.img')]:
         data[part + '.size'] = str(path.stat().st_size).encode()
-    files = {'Image': out / 'arch/arm64/boot/Image', 'tools/patch-boot': out / 'patch-boot'}
-    for name in ('tools/magiskboot', 'tools/patch.sh'):
+    image = (out / 'arch/arm64/boot/Image').read_bytes()
+    data['Image.xz'] = lzma.compress(image, preset=6)
+    data['Image.sha256'] = (hashlib.sha256(image).hexdigest() + '  Image\n').encode()
+    files = {'tools/patch-boot': out / 'patch-boot'}
+    for name in ('tools/magiskboot', 'tools/patch.sh', 'tools/ksu-kmi.sh'):
         files[name] = TEMPLATE / name
     for name, body in data.items():
         files[name] = tmp / name
@@ -53,7 +70,7 @@ def package(out, mode, ksu):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         path = Path(tmp) / dest.name
         sums = []
-        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
             for name in FILES:
                 archive.write(TEMPLATE / name, name)
             archive.writestr('version', f'{release} {variant}\n')
@@ -61,7 +78,7 @@ def package(out, mode, ksu):
                 with image.open('rb') as stream:
                     digest = hashlib.file_digest(stream, 'sha256').hexdigest()
                 sums.append(f'{digest}  {name}\n')
-                archive.write(image, name)
+                archive.write(image, name, compress_type=zipfile.ZIP_STORED if name == 'Image.xz' else zipfile.ZIP_DEFLATED)
             archive.writestr('SHA256SUMS', ''.join(sums))
         with zipfile.ZipFile(path) as archive:
             for line in sums:
@@ -77,6 +94,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
     parser.add_argument('mode', choices=('release', 'debug'))
-    parser.add_argument('--ksu', action='store_true')
+    parser.add_argument('--ksu', nargs=3, type=Path, metavar=('INIT', 'MODULE', 'SYMVERS'))
     args = parser.parse_args()
     package(args.out, args.mode, args.ksu)

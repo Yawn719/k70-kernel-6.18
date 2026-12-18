@@ -10,7 +10,7 @@ import subprocess
 from config import read, verify_overlay_capacity
 from pack_vendor_boot import ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
-                               parse_cpio, read_init_boot, require_init)
+                               parse_cpio, read_init_boot, require_init, same_ksu_kmi)
 
 
 def canonical(blob):
@@ -90,7 +90,10 @@ def verify_ota_slots(out, boot, vendor, overlay, init_image):
 def verify_ota_init(base, result, debug_su=False):
     original, _ = read_init_boot(base)
     entries, _ = read_init_boot(result)
-    if debug_su:
+    if b"kernelsu.ko" in original and b"kernelsu.ko" in entries and original[b"kernelsu.ko"].body == entries[b"kernelsu.ko"].body:
+        if entries[b"init"].body != original[b"init"].body:
+            raise ValueError("Changed existing KernelSU init")
+    elif debug_su:
         entries[b"init"] = require_init(entries, b"init.real")
     elif b"kernelsu.ko" in entries or b"init.real" in entries:
         raise ValueError("Unexpected KernelSU wrapper in stock OTA build")
@@ -148,11 +151,17 @@ def main():
             parser.error("Debug SU requires ksu-init, ksu-module and symvers")
         init_image = args.out / "init_boot-kernelsu.img"
         entries, _ = read_init_boot(init_image)
-        if (require_init(entries, b"init").body != args.ksu_init.read_bytes() or
+        release = (args.out / "include/config/kernel.release").read_text().strip()
+        original = read_init_boot(args.stock_init)[0] if args.stock_init else {}
+        if b"kernelsu.ko" in original and same_ksu_kmi(original[b"kernelsu.ko"].body, release):
+            for name in (b"init", b"init.real", b"kernelsu.ko", b"ksu_config"):
+                if entries.get(name) != original.get(name):
+                    raise ValueError(f"Changed same-KMI file {name!r}")
+        elif (require_init(entries, b"init").body != args.ksu_init.read_bytes() or
                 entries[b"kernelsu.ko"].body != args.ksu_module.read_bytes()):
             raise ValueError("Unexpected KernelSU payload")
-        release = (args.out / "include/config/kernel.release").read_text().strip()
-        check_kernelsu(entries, release, args.symvers)
+        else:
+            check_kernelsu(entries, release, args.symvers)
     boot = (args.out / "boot.img").read_bytes()
     kernel = (args.out / "arch/arm64/boot/Image").read_bytes()
     if (boot[:8] != b"ANDROID!" or struct.unpack_from("<II", boot, 8) != (len(kernel), 0)

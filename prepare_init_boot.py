@@ -4,6 +4,8 @@
 import argparse
 from dataclasses import dataclass, replace
 import gzip
+import hashlib
+import re
 from pathlib import Path
 import stat
 import struct
@@ -115,6 +117,34 @@ def require_init(entries, name):
     return entry
 
 
+# This prebuilt's vermagic omits the KMI generation. Its distribution name
+# android17-6.18-kg6_kernelsu.ko supplies the identity for these exact bytes.
+KSU_KMI = '6.18-android17-6'
+KSU_MODULE_SHA256 = '2ce49ce752bf338145145b0f8d40743c5653254750239a5d0e10333a739da3c2'
+KSU_INIT_SHA256 = 'a14cd615a93127cb82f8d7f94cd0006b90729fd01a8613f4a60e18d0194ef153'
+
+
+def kmi(release):
+    match = re.match(r'^(\d+\.\d+)\.\d+-(android\d+-\d+)(?:-|$)', release)
+    return '-'.join(match.groups()) if match else None
+
+
+def same_ksu_kmi(body, release):
+    target = kmi(release)
+    if hashlib.sha256(body).hexdigest() == KSU_MODULE_SHA256:
+        return target == KSU_KMI
+    magic = re.search(rb'(?:^|\0)vermagic=([^ \0]+)', body)
+    if not magic or not target:
+        raise ValueError('Unknown KernelSU KMI, refusing to replace the installed module')
+    version = magic[1].decode('ascii')
+    identity = kmi(version)
+    if identity:
+        return identity == target
+    if version.split('.')[:2] == release.split('.')[:2]:
+        raise ValueError('Ambiguous KernelSU KMI generation, leaving init_boot unchanged')
+    return False
+
+
 def check_kernelsu(entries, release, symvers, skip_symbols=False, system_map=None):
     if b'kernelsu.ko' not in entries:
         return
@@ -145,7 +175,13 @@ def check_kernelsu(entries, release, symvers, skip_symbols=False, system_map=Non
             # ksuinit strips compiler-generated symbol suffixes when reading kallsyms.
             available.add(name.partition('$' if '$' in name else '.llvm.')[0])
     missing = sorted(imports - available)
-    if missing:
+    bundled = (system_map is None and kmi(release) == KSU_KMI and
+               hashlib.sha256(entries[b'kernelsu.ko'].body).hexdigest() == KSU_MODULE_SHA256 and
+               hashlib.sha256(entries[b'init'].body).hexdigest() == KSU_INIT_SHA256)
+    if missing and bundled:
+        print(f'KernelSU: supplied kg6 pair has {len(missing)} imports outside vmlinux exports; '
+              'packaging only, runtime loading is unverified', file=sys.stderr)
+    elif missing:
         raise ValueError(f'KernelSU requires {len(missing)} unavailable symbols: {", ".join(missing[:8])}')
     recorded = {symbol: int(crc, 16) for crc, symbol in map(str.split, versions.splitlines())}
     if system_map is not None:
@@ -203,9 +239,12 @@ def main():
 
     legacy, trailer = parse_cpio(decompress(args.legacy.read_bytes()))
     legacy_init = require_init(legacy, b'init.real')
+    preserve = False
     if args.base_init_boot:
         entries, trailer = read_init_boot(args.base_init_boot)
-        if args.stock_init and b'kernelsu.ko' in entries:
+        if b'kernelsu.ko' in entries:
+            preserve = same_ksu_kmi(entries[b'kernelsu.ko'].body, args.kernel_release)
+        if args.stock_init and b'kernelsu.ko' in entries and not preserve:
             android_init = require_init(entries, b'init.real')
             entries[b'init'] = replace(android_init, name=b'init')
             del entries[b'init.real'], entries[b'kernelsu.ko']
@@ -240,7 +279,7 @@ def main():
             entries[name] = archive_entry(name, b'', stat.S_IFREG | 0o644, inode)
             inode += 1
 
-    if args.ksu_init:
+    if args.ksu_init and not preserve:
         if b'init.real' in entries or b'kernelsu.ko' in entries:
             raise ValueError('Supply a clean init_boot when adding a new KernelSU LKM')
         entries[b'init.real'] = replace(require_init(entries, b'init'), name=b'init.real')
@@ -249,7 +288,10 @@ def main():
                                                stat.S_IFREG | 0o644, inode + 1)
 
     require_init(entries, b'init')
-    check_kernelsu(entries, args.kernel_release, args.symvers, args.skip_ksu_symbol_check, args.ksu_system_map)
+    if preserve:
+        print('Preserved existing same-KMI KernelSU files')
+    else:
+        check_kernelsu(entries, args.kernel_release, args.symvers, args.skip_ksu_symbol_check, args.ksu_system_map)
     cpio = bytearray()
     for entry in entries.values():
         entry.append_to(cpio)

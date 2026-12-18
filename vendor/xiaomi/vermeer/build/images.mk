@@ -117,7 +117,7 @@ $(out)/patch-boot: $(board)/scripts/patch_boot.c $(addprefix $(ak3_fdt)/,fdt.c f
 	$(AK3_CC) -static -O2 -Wall -s -I$(ak3_fdt) $(filter %.c,$^) -o "$@"
 
 anykernel: images $(out)/patch-boot
-	PYTHONPATH="$(root)" python3 "$(board)/scripts/anykernel.py" "$(out)" $(anykernel_mode) $(if $(ksu_args),--ksu)
+	PYTHONPATH="$(root)" python3 "$(board)/scripts/anykernel.py" "$(out)" $(anykernel_mode) $(if $(ksu_args),--ksu "$(KSU_INIT)" "$(KSU_MODULE)" "$(symvers)")
 	@sha256sum "$(out)/AnyKernel3-vermeer-$(anykernel_mode)$(if $(ksu_args),-ksu).zip"
 else
 anykernel:
