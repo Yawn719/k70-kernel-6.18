@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-2.0-only
+import os
+from pathlib import Path
+import pty
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[4]
+
+
+class BuildMenuTest(unittest.TestCase):
+    def invoke(self, *args, keys=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            make = Path(tmp) / 'make'
+            make.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            make.chmod(0o755)
+            env = dict(PATH=tmp + ':' + os.environ['PATH'], JOBS='2',
+                       BUILD_LOG=tmp + '/build.log')
+            master, slave = pty.openpty()
+            try:
+                if keys is not None:
+                    os.write(master, keys)
+                result = subprocess.run([ROOT / 'build.sh', *args], env=env,
+                                        stdin=slave if keys is not None else subprocess.DEVNULL,
+                                        capture_output=True, text=True, check=True, timeout=5)
+            finally:
+                os.close(master)
+                os.close(slave)
+            return result.stdout.splitlines()
+
+    def test_menu(self):
+        release = self.invoke(keys=b'\n')
+        self.assertEqual(release, self.invoke('--release'))
+        self.assertIn(f'OUT_DIR={ROOT}/out/release', release)
+        self.assertIn('VERMEER_DEBUG=0', release)
+        self.assertIn('VERMEER_BOOT_LOG=0', release)
+        debug = self.invoke('ROM_ZIP=test.zip', keys=b'x\n2\n')
+        self.assertIn(f'OUT_DIR={ROOT}/out/debug', debug)
+        self.assertIn('VERMEER_DEBUG=1', debug)
+        self.assertIn('VERMEER_BOOT_LOG=1', debug)
+        self.assertIn('ROM_ZIP=test.zip', debug)
+        self.assertEqual(self.invoke(keys=b'q\n'), [])
+
+    def test_passthrough(self):
+        self.assertEqual(self.invoke(), ['-f', str(ROOT / 'build.mk'), '-j2'])
+        for arg in ('help', 'verify-boot', 'VERMEER_DEBUG=1'):
+            self.assertEqual(self.invoke(arg, keys=b'q\n'), self.invoke() + [arg])
+        args = self.invoke('--debug', 'ROM_DIR=', 'OUT_DIR=custom')
+        self.assertIn('VERMEER_BOOT_LOG=0', args)
+        self.assertEqual(args[-1], 'OUT_DIR=custom')
