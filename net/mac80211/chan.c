@@ -1997,6 +1997,7 @@ use_reserved:
 			if (!ieee80211_link_has_in_place_reservation(link, ctx))
 				continue;
 
+			list_move(&link->assigned_chanctx_list, &ctx->assigned_links);
 			rcu_assign_pointer(link_conf->chanctx_conf,
 					   &ctx->conf);
 
@@ -2029,6 +2030,7 @@ use_reserved:
 			if (ieee80211_link_get_chanctx(iter.link) != ctx)
 				continue;
 
+			list_del(&iter.link->reserved_chanctx_list);
 			iter.link->reserved_chanctx = NULL;
 
 			ieee80211_link_chanctx_reservation_complete(iter.link);

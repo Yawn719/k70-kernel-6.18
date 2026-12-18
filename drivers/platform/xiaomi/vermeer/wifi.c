@@ -9,6 +9,7 @@
 #include <linux/pm_wakeup.h>
 #include <linux/vermeer_wifi.h>
 #include <net/cfg80211.h>
+#include <net/mac80211.h>
 
 #define VERMEER_WIFI_MAX_STA_IFACES	2
 #define VERMEER_WIFI_MAX_VIF_ADDRS	4
@@ -182,3 +183,70 @@ static int __init vermeer_softap_init(void)
 	return ret;
 }
 late_initcall(vermeer_softap_init);
+
+/* HyperOS hostapd advertises 11ac even on the 2.4 GHz band where our
+ * radio only supports HT and HE. Some clients then stall before EAPOL.
+ * Keep the beacon and responses consistent on the private WMI copies.
+ */
+void vermeer_wifi_filter_ap_vht(struct ieee80211_vif *vif, struct sk_buff *skb,
+				struct ieee80211_mutable_offsets *offs)
+{
+	struct ieee80211_channel *chan = vif->bss_conf.chanreq.oper.chan;
+	struct ieee80211_mgmt *mgmt = (void *)skb->data;
+	const struct element *ie;
+	unsigned int start, len, removed = 0;
+	__le16 fc;
+	u8 *ies;
+
+	if (vif->type != NL80211_IFTYPE_AP || vif->p2p || ieee80211_vif_is_mld(vif) ||
+	    !chan || chan->band != NL80211_BAND_2GHZ || skb->len < sizeof(fc) ||
+	    skb_is_nonlinear(skb) || skb_cloned(skb) || skb_shared(skb) ||
+	    !of_machine_is_compatible("xiaomi,vermeer"))
+		return;
+
+	fc = mgmt->frame_control;
+	if (ieee80211_has_protected(fc))
+		return;
+	if (ieee80211_is_beacon(fc) || ieee80211_is_probe_resp(fc))
+		start = offsetof(struct ieee80211_mgmt, u.beacon.variable);
+	else if (ieee80211_is_assoc_resp(fc) || ieee80211_is_reassoc_resp(fc))
+		start = offsetof(struct ieee80211_mgmt, u.assoc_resp.variable);
+	else
+		return;
+	if (skb->len <= start)
+		return;
+
+	ies = skb->data + start;
+	len = skb->len - start;
+	for_each_element(ie, ies, len) {
+		if (ie->id == WLAN_EID_MMIE || ie->id == WLAN_EID_MIC ||
+		    ie->id == WLAN_EID_MULTIPLE_BSSID || ie->id == WLAN_EID_FRAGMENT)
+			return;
+	}
+	if (!for_each_element_completed(ie, ies, len))
+		return;
+
+	/* Save the next offset before moving an overlapping element. */
+	for (unsigned int off = 0; off < len;) {
+		u8 *src = ies + off;
+		unsigned int size = sizeof(*ie) + src[1];
+		unsigned int end = start + off + size - removed;
+
+		off += size;
+		if (*src != WLAN_EID_VHT_CAPABILITY && *src != WLAN_EID_VHT_OPERATION) {
+			if (removed)
+				memmove(src - removed, src, size);
+			continue;
+		}
+		removed += size;
+		if (!offs)
+			continue;
+		if (offs->tim_offset >= end)
+			offs->tim_offset -= size;
+		for (int i = 0; i < ARRAY_SIZE(offs->cntdwn_counter_offs); i++)
+			if (offs->cntdwn_counter_offs[i] >= end)
+				offs->cntdwn_counter_offs[i] -= size;
+	}
+	skb_trim(skb, skb->len - removed);
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_filter_ap_vht);
