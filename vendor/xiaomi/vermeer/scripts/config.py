@@ -26,6 +26,16 @@ def read(paths):
     return result
 
 
+def verify_overlay_capacity(config, size):
+    # mount.c stages the full image on ram15 and caps it at 32 MiB.
+    if (config.get('CONFIG_BLK_DEV_RAM') != 'y' or
+            int(config.get('CONFIG_BLK_DEV_RAM_COUNT', 0)) < 16):
+        raise ValueError('Vermeer requires a built-in ram15 device')
+    capacity = min(32 << 20, int(config.get('CONFIG_BLK_DEV_RAM_SIZE', 0)) * 1024)
+    if not 0 < size <= capacity or size % 4096:
+        raise ValueError(f'Invalid EROFS overlay size {size} for ram15 capacity {capacity}')
+
+
 def merge(output, base, fragments):
     values = read([base])
     values.update(read(fragments))

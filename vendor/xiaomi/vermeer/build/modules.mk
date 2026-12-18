@@ -59,3 +59,7 @@ release_modules := ipa-nov28/ipa_fmwk/ipa_fmwk.ko ipa-nov28/ipa/ipa_clients/ipa_
 	ipa-dec04/ipa/ipam.ko ipa-dec04/rmnet/rmnet_core.ko \
 	synx/qcom_ipc_lite.ko synx/synx-driver.ko cameralog/cameralog.ko \
 	mmrm/driver/msm-mmrm.ko camera/camera.ko eva/msm/msm-eva.ko video/msm_video.ko
+
+.PHONY: verify-modules
+verify-modules:
+	@python3 "$(board)/scripts/verify_modules.py" "$(out)" $(release_modules)

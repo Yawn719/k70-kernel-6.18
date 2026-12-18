@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from config import merge, verify
+from config import merge, verify, verify_overlay_capacity
 
 
 class ConfigTests(unittest.TestCase):
@@ -31,6 +31,20 @@ class ConfigTests(unittest.TestCase):
         self.resolved.write_text('CONFIG_KEEP=y\n')
         with self.assertRaisesRegex(ValueError, 'CONFIG_SAMPLE'):
             verify(self.resolved, self.output, [self.board])
+
+    def test_ram15(self):
+        config = {'CONFIG_BLK_DEV_RAM': 'y', 'CONFIG_BLK_DEV_RAM_SIZE': '32768',
+                  'CONFIG_BLK_DEV_RAM_COUNT': '16'}
+        verify_overlay_capacity(config, 32 << 20)
+        for size in (0, 4095, (32 << 20) + 4096):
+            with self.assertRaisesRegex(ValueError, 'overlay size'):
+                verify_overlay_capacity(config, size)
+        config['CONFIG_BLK_DEV_RAM_SIZE'] = '8192'
+        with self.assertRaisesRegex(ValueError, 'overlay size'):
+            verify_overlay_capacity(config, 28 << 20)
+        config['CONFIG_BLK_DEV_RAM_COUNT'] = '15'
+        with self.assertRaisesRegex(ValueError, 'built-in ram15'):
+            verify_overlay_capacity(config, 4096)
 
     def test_unexpected_debug(self):
         merge(self.output, self.base, [self.board])

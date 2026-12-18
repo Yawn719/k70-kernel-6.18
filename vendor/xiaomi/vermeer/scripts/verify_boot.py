@@ -7,6 +7,7 @@ import re
 import struct
 import subprocess
 
+from config import read, verify_overlay_capacity
 from pack_vendor_boot import ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                parse_cpio, read_init_boot, require_init)
@@ -160,6 +161,7 @@ def main():
             or boot[PAGE:PAGE + len(kernel)] != kernel):
         raise ValueError("Invalid boot size, kernel payload or zero padding")
     dtb, overlay = boot_dtb(args.dtb, args.base), args.overlay.read_bytes()
+    verify_overlay_capacity(read([args.out / ".config"]), len(overlay))
     if (dtb in kernel, overlay in kernel) != (not args.base, not args.base):
         raise ValueError("Wrong embedded assets for this boot mode")
     if args.base:
