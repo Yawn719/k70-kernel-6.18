@@ -10,7 +10,13 @@ JOBS ?= $(shell nproc)
 GKI_DDK_COMPAT ?= 1
 BUILD_MODULES ?= 0
 LOG_BUF_SHIFT ?= 21
+VERMEER_BOOT_LOG ?= 0
 VERMEER_DEBUG ?= 0
+ifneq ($(VERMEER_BOOT_LOG),0)
+ifneq ($(VERMEER_BOOT_LOG),1)
+$(error VERMEER_BOOT_LOG must be 0 or 1)
+endif
+endif
 ifneq ($(VERMEER_DEBUG),0)
 ifneq ($(VERMEER_DEBUG),1)
 $(error VERMEER_DEBUG must be 0 or 1)
@@ -25,7 +31,7 @@ VENDOR_IMAGE := $(ROM_DIR)/vendor.img
 .PHONY: extract-rom
 extract-rom:
 	@PYTHONPATH="$(root)" python3 "$(board)/scripts/extract_rom.py" "$$ROM_ZIP" "$(ROM_DIR)"
-config verify-boot $(VENDOR_IMAGE): | extract-rom
+prepare-config verify-boot $(VENDOR_IMAGE): | extract-rom
 else
 .PHONY: extract-rom
 extract-rom:
@@ -58,21 +64,18 @@ export CROSS_COMPILE := aarch64-linux-gnu-
 # Share the outer jobserver with all recursive Kbuild invocations.
 parallel := $(if $(filter -j%,$(MAKEFLAGS)),,-j$(JOBS))
 kbuild = $(MAKE) -C $(root) O=$(out) $(parallel)
-config_dir := $(root)/arch/arm64/configs
-fragments := $(sort $(wildcard $(config_dir)/fragments/*.config))
-config := $(out)/.config
-configure := $(root)/scripts/config --file $(config)
 variant := $(out)/gki-ddk-assets
 overlay := $(variant)/vendor-overlay.erofs
 image := $(out)/arch/arm64/boot/Image
 symvers := $(out)/$(if $(filter 1,$(BUILD_MODULES)),Module,vmlinux).symvers
 
 include $(board)/build/toolchain.mk
+include $(board)/build/config.mk
 include $(board)/build/modules.mk
 include $(board)/build/images.mk
 include $(board)/build/display.mk
 
-.PHONY: all help config kernel image
+.PHONY: all help config prepare-config kernel image
 all: images
 ifeq ($(BUILD_MODULES),1)
 	+$(kbuild) INSTALL_MOD_PATH="$(out)/modules" INSTALL_MOD_STRIP=1 modules_install
@@ -95,7 +98,7 @@ help:
 # Use the previous overlay for the first link when available. Changing
 # between DDK and legacy must invalidate .incbin even for older inputs.
 initial_assets = $(if $(and $(filter 1,$(GKI_DDK_COMPAT)),$(wildcard $(overlay))),$(variant),$(assets))
-config: toolchain
+prepare-config: toolchain
 	@mkdir -p "$(out)"
 	@test ! -e "$(out)/vendor_boot.img" || test "$(split)" = 1 || \
 		{ echo "Use a separate OUT_DIR for a standalone boot" >&2; exit 1; }
@@ -111,39 +114,6 @@ ifeq ($(split),0)
 		ln -sfnT "$(initial_assets)" "$(out)/vermeer-assets" && \
 		rm -f "$(out)/drivers/platform/xiaomi/vermeer/mount.o"; \
 	fi
-endif
-	@cat $(config_dir)/vermeer_defconfig $(fragments) > "$(config)"
-ifeq ($(GKI_DDK_COMPAT),1)
-	@$(configure) -e KASAN -e KASAN_HW_TAGS -e CFI_ICALL_NORMALIZE_INTEGERS \
-		--set-val LOG_BUF_SHIFT $(LOG_BUF_SHIFT) --set-str LOCALVERSION "$(DDK_LOCALVERSION)"
-	@cmdline=$$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$$/\1/p' "$(config)"); \
-		case "$$cmdline" in *kasan=off*) ;; *) $(configure) --set-str CMDLINE "$$cmdline kasan=off";; esac
-endif
-ifneq ($(strip $(ROM_DIR)),)
-	@if test -f "$(ROM_DIR)/system-init.rc"; then \
-		sed -i '/^CONFIG_CMDLINE=/s/ androidboot.fstab_suffix=vermeer / /' "$(config)"; \
-	fi
-endif
-	@$(configure) $(if $(filter 1,$(split)),-e,-d) XIAOMI_VERMEER_VENDOR_BOOT
-	@$(configure) $(if $(filter 1,$(VERMEER_DEBUG)),-e,-d) XIAOMI_VERMEER_DEBUG
-ifeq ($(VERMEER_BOOT_LOG),1)
-	@$(configure) -e XIAOMI_VERMEER_BOOT_LOG
-endif
-	+$(kbuild) -s olddefconfig
-ifeq ($(VERMEER_DEBUG),1)
-	@grep -qx 'CONFIG_XIAOMI_VERMEER_DEBUG=y' "$(config)"
-endif
-ifeq ($(VERMEER_BOOT_LOG),1)
-	@grep -qx 'CONFIG_XIAOMI_VERMEER_BOOT_LOG=y' "$(config)"
-endif
-ifeq ($(split),1)
-	@grep -qx 'CONFIG_XIAOMI_VERMEER_VENDOR_BOOT=y' "$(config)"
-endif
-ifeq ($(GKI_DDK_COMPAT),1)
-	@grep -qx 'CONFIG_KASAN_HW_TAGS=y' "$(config)"
-	@grep -qx 'CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y' "$(config)"
-	@grep -qx 'CONFIG_LOG_BUF_SHIFT=$(LOG_BUF_SHIFT)' "$(config)"
-	@grep -qxF 'CONFIG_LOCALVERSION="$(DDK_LOCALVERSION)"' "$(config)"
 endif
 
 kernel: config

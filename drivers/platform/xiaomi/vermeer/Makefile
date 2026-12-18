@@ -22,6 +22,4 @@ endif
 ifeq ($(CONFIG_QCOM_STATS),y)
 obj-$(CONFIG_SUSPEND) += lpass.o
 endif
-ifeq ($(CONFIG_QCOM_SMCINVOKE)$(CONFIG_I2C),yy)
-obj-y += nxp/
-endif
+obj-$(CONFIG_XIAOMI_VERMEER_NFC) += nxp/

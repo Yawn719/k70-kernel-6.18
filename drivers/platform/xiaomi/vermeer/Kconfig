@@ -33,6 +33,51 @@ config XIAOMI_VERMEER_BOOT_LOG
 	  root-only file for up to 60 seconds, stopping at 1 MiB. An existing
 	  file is never overwritten. Logs may contain device information.
 
+config XIAOMI_VERMEER_BATTERY
+	bool "Vermeer PMIC GLINK battery and charger"
+	depends on POWER_SUPPLY && QCOM_PMIC_GLINK=y
+	help
+	  Expose the battery, charger and Xiaomi power supply attributes
+	  provided by charger_pd on the ADSP.
+
+config XIAOMI_VERMEER_NFC
+	bool "Vermeer NXP NFC and secure element"
+	depends on I2C=y && QCOM_SMCINVOKE=y
+	help
+	  Build the NXP I2C transport and secure element support together.
+
+config DRM_PANEL_XIAOMI_VERMEER_N11
+	tristate "Xiaomi Redmi K70 (vermeer) N11 Novatek DSC panel driver"
+	depends on DRM && DRM_PANEL
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y here to enable support for the Xiaomi Redmi K70 (vermeer)
+	  N11 Novatek 1440x3200 10bpc DSC command-mode AMOLED panel.
+
+config VIDEO_VERMEER_SENSORS
+	tristate "Redmi K70 (vermeer) camera sensors support"
+	depends on VIDEO_CAMERA_SENSOR
+	depends on I2C && VIDEO_DEV
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	help
+	  Unified V4L2 subdev driver for Xiaomi Redmi K70 (vermeer) camera
+	  sensors (OVX8000, OV16A1Q/GC16B3, IMX355, GC02M1) and GT9764 AF.
+
+config VERMEER_EARLY_FB
+	bool "Vermeer early splash framebuffer console (bring-up)"
+	depends on VT
+	depends on FONT_8x16
+	help
+	  Debug-only console that paints printk output into the bootloader's
+	  cont-splash framebuffer at 0xb8000000.  It registers at
+	  core_initcall time, before DRM/fbcon are available, so the last
+	  kernel messages stay on the panel if the kernel hangs early.
+
 config GOODIX_FOD
 	tristate "Goodix optical FOD fingerprint driver (Xiaomi vermeer)"
 	depends on OF && GPIOLIB && NET
