@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-obj-y += boot.o mount.o display.o reboot.o
+obj-y += boot.o mount.o storage.o display.o reboot.o compat.o
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += debug.o
 obj-$(CONFIG_XIAOMI_VERMEER_BOOT_LOG) += bootlog.o
 ifneq ($(CONFIG_XIAOMI_VERMEER_VENDOR_BOOT),y)

@@ -10,6 +10,7 @@
 #include <linux/namei.h>
 #include <linux/sched.h>
 #include <linux/soc/qcom/vermeer.h>
+#include <linux/soc/qcom/vermeer_block.h>
 #include <linux/soc/qcom/vermeer_mount.h>
 #include <linux/vermeer_diag.h>
 #include <linux/vermeer_wifi.h>
@@ -283,29 +284,6 @@ static const struct vermeer_bind_entry vermeer_route_b_binds[] = {
 	{ VERMEER_FSTAB_MOUNT,
 	  "/vendor/vm-system", false },
 };
-
-static int vermeer_is_userdata(struct device *dev, const void *name)
-{
-	struct block_device *bdev = dev_to_bdev(dev);
-
-	return bdev_is_partition(bdev) && bdev->bd_meta_info &&
-	       !strcmp(bdev->bd_meta_info->volname, name);
-}
-
-static void vermeer_enable_writable_userdata(void)
-{
-	struct device *dev;
-
-	dev = class_find_device(&block_class, NULL, "userdata", vermeer_is_userdata);
-	if (!dev) {
-		vermeer_ice_note("userdata_unlock(rc=%d); ", -ENODEV);
-		return;
-	}
-	bdev_clear_flag(dev_to_bdev(dev), BD_VERMEER_USERDATA);
-	put_device(dev);
-	pr_info("VERMEER FSTAB: userdata writable test enabled after fstab verification\n");
-	vermeer_ice_note("userdata_unlock(rc=0); ");
-}
 
 static void vermeer_bind_btlinux(void)
 {

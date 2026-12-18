@@ -45,6 +45,7 @@
 #include <linux/version.h>
 #include <linux/ctype.h>
 #include <linux/syscall_user_dispatch.h>
+#include <linux/soc/qcom/vermeer.h>
 
 #include <linux/compat.h>
 #include <linux/syscalls.h>
@@ -1372,15 +1373,7 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	down_read(&uts_sem);
 	memcpy(&tmp, utsname(), sizeof(tmp));
 	up_read(&uts_sem);
-	/* Stock Qualcomm netmgrd (ds_get_kernel_version) only recognizes 4.9+
-	 * and 5.x kernel releases; 6.x prevents it from enabling rtrmnet
-	 * virtual netdev creation (rmnet_data0..N) and output mark support.
-	 */
-	if (tmp.release[0] >= '6' &&
-	    (!strcmp(current->comm, "netmgrd") ||
-	     !strcmp(current->group_leader->comm, "netmgrd")))
-		strscpy(tmp.release, "5.15.167-android17-vermeer",
-			sizeof(tmp.release));
+	vermeer_compat_release(tmp.release, sizeof(tmp.release));
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 
@@ -1405,15 +1398,6 @@ SYSCALL_DEFINE1(uname, struct old_utsname __user *, name)
 	down_read(&uts_sem);
 	memcpy(&tmp, utsname(), sizeof(tmp));
 	up_read(&uts_sem);
-	/* Stock Qualcomm netmgrd (ds_get_kernel_version) only recognizes 4.9+
-	 * and 5.x kernel releases; 6.x prevents it from enabling rtrmnet
-	 * virtual netdev creation (rmnet_data0..N) and output mark support.
-	 */
-	if (tmp.release[0] >= '6' &&
-	    (!strcmp(current->comm, "netmgrd") ||
-	     !strcmp(current->group_leader->comm, "netmgrd")))
-		strscpy(tmp.release, "5.15.167-android17-vermeer",
-			sizeof(tmp.release));
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 
