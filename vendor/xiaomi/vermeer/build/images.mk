@@ -28,15 +28,17 @@ header := $(root)/reference/boot-header-v4.bin
 pack := python3 $(root)/pack_boot_v4.py $(header)
 boot_overlay := $(if $(filter 1,$(GKI_DDK_COMPAT)),$(overlay),$(assets)/vendor-overlay.erofs)
 init_boot := init_boot.img
+# Keep the explicit KSU_INIT/KSU_MODULE interface, but never auto-load local files.
+VERMEER_DEBUG_SU ?= $(if $(strip $(KSU_INIT)$(KSU_MODULE)),1,0)
+ifeq ($(VERMEER_DEBUG_SU),1)
 ifeq ($(strip $(KSU_INIT)$(KSU_MODULE)),)
-ifneq ($(and $(wildcard $(root)/ksu/ksuinit),$(wildcard $(root)/ksu/kernelsu.ko)),)
 KSU_INIT := $(root)/ksu/ksuinit
 KSU_MODULE := $(root)/ksu/kernelsu.ko
 endif
-endif
-ifneq ($(strip $(KSU_INIT)$(KSU_MODULE)),)
 init_boot := init_boot-kernelsu.img
-ksu_args := --ksu-init "$(KSU_INIT)" --ksu-module "$(KSU_MODULE)" --skip-ksu-symbol-check
+ksu_args := --ksu-init "$(KSU_INIT)" --ksu-module "$(KSU_MODULE)"
+else ifneq ($(VERMEER_DEBUG_SU),0)
+$(error VERMEER_DEBUG_SU must be 0 or 1)
 endif
 
 .PHONY: overlay images $(overlay)
@@ -72,11 +74,15 @@ $(overlay): $(release_files) $(COMPOSER3_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB)
 		--qc2 "$(qc2_lib)" --wifi-hal "$(WIFI_HAL_LIB)" --bt-shim "$(BT_SHIM_LIB)" --btaudio-fix "$(BTAUDIO_FIX_LIB)" \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
 
-images: image $(if $(filter 11,$(split)$(GKI_DDK_COMPAT)),overlay)
 ifneq ($(ksu_args),)
-	@test -n "$(KSU_INIT)" && test -n "$(KSU_MODULE)" || \
-		{ echo 'Set both KSU_INIT and KSU_MODULE' >&2; exit 1; }
+.PHONY: check-debug-su
+config verify-boot: | check-debug-su
+check-debug-su:
+	@test -f "$(KSU_INIT)" && test -f "$(KSU_MODULE)" || \
+		{ echo 'Debug SU requires both KSU_INIT and KSU_MODULE files' >&2; exit 1; }
 endif
+
+images: image $(if $(filter 11,$(split)$(GKI_DDK_COMPAT)),overlay)
 	@mkdir -p "$(out)/boot-pack"
 	python3 "$(root)/prepare_init_boot.py" --legacy "$(assets)/initramfs.cpio.gz" \
 		--kernel-release "$$(cat $(out)/include/config/kernel.release)" \
@@ -97,5 +103,6 @@ endif
 .PHONY: verify-boot
 verify-boot:
 	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" \
-		$(if $(and $(rom_init),$(if $(ksu_args),,1)),--stock-init "$(INIT_BOOT_BASE)") \
+		$(if $(rom_init),--stock-init "$(INIT_BOOT_BASE)") $(ksu_args) \
+		$(if $(ksu_args),--symvers "$(symvers)") \
 		--boot-size $(BOOT_IMAGE_SIZE) "$(assets)/vermeer.dtb" "$(boot_overlay)" $(if $(VENDOR_BOOT_BASE),--base "$(VENDOR_BOOT_BASE)")

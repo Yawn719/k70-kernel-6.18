@@ -8,8 +8,8 @@ import struct
 import subprocess
 
 from pack_vendor_boot import ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
-from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, decompress,
-                               parse_cpio, read_init_boot)
+from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
+                               parse_cpio, read_init_boot, require_init)
 
 
 def canonical(blob):
@@ -67,9 +67,9 @@ def verify_slotselect(data):
         raise ValueError(f"Missing A/B entries: {sorted(required - seen)}")
 
 
-def verify_ota_slots(out, boot, vendor, overlay):
+def verify_ota_slots(out, boot, vendor, overlay, init_image):
     header, _, _, _, config = unpack(vendor)
-    init_header = (out / "init_boot.img").read_bytes()[:PAGE]
+    init_header = init_image.read_bytes()[:PAGE]
     for args in (boot[44:1580], init_header[44:1580], header[28:2076], config,
                  (out / ".config").read_bytes()):
         if re.search(rb"androidboot\.slot(?:_suffix)?\s*=", args):
@@ -86,9 +86,13 @@ def verify_ota_slots(out, boot, vendor, overlay):
         raise ValueError("Bluetooth overlay must leave IBootControl available")
 
 
-def verify_ota_init(base, result):
+def verify_ota_init(base, result, debug_su=False):
     original, _ = read_init_boot(base)
     entries, _ = read_init_boot(result)
+    if debug_su:
+        entries[b"init"] = require_init(entries, b"init.real")
+    elif b"kernelsu.ko" in entries or b"init.real" in entries:
+        raise ValueError("Unexpected KernelSU wrapper in stock OTA build")
     for key, entry in original.items():
         if key in FIRST_STAGE or key in VENDOR_MODULE_LISTS:
             continue
@@ -133,7 +137,21 @@ def main():
     parser.add_argument("--base", type=Path)
     parser.add_argument("--stock-init", type=Path)
     parser.add_argument("--boot-size", type=int, required=True)
+    parser.add_argument("--ksu-init", type=Path)
+    parser.add_argument("--ksu-module", type=Path)
+    parser.add_argument("--symvers", type=Path)
     args = parser.parse_args()
+    init_image = args.out / "init_boot.img"
+    if args.ksu_init or args.ksu_module or args.symvers:
+        if not (args.ksu_init and args.ksu_module and args.symvers):
+            parser.error("Debug SU requires ksu-init, ksu-module and symvers")
+        init_image = args.out / "init_boot-kernelsu.img"
+        entries, _ = read_init_boot(init_image)
+        if (require_init(entries, b"init").body != args.ksu_init.read_bytes() or
+                entries[b"kernelsu.ko"].body != args.ksu_module.read_bytes()):
+            raise ValueError("Unexpected KernelSU payload")
+        release = (args.out / "include/config/kernel.release").read_text().strip()
+        check_kernelsu(entries, release, args.symvers)
     boot = (args.out / "boot.img").read_bytes()
     kernel = (args.out / "arch/arm64/boot/Image").read_bytes()
     if (boot[:8] != b"ANDROID!" or struct.unpack_from("<II", boot, 8) != (len(kernel), 0)
@@ -148,13 +166,13 @@ def main():
         vendor = (args.out / "vendor_boot.img").read_bytes()
         verify_vendor(args.base.read_bytes(), vendor, dtb, overlay)
     if args.stock_init and (args.stock_init.parent / "system-init.rc").is_file():
-        verify_ota_init(args.stock_init, args.out / "init_boot.img")
+        verify_ota_init(args.stock_init, init_image, bool(args.ksu_init))
         if args.base:
             if FDT.fdt_path_offset(dtb, b"/firmware/android/fstab") >= 0:
                 raise ValueError("DT fstab shadows OTA first-stage mounts")
             if "androidboot.fstab_suffix=" in (args.out / ".config").read_text():
                 raise ValueError("OTA fstab suffix must come from ABL")
-            verify_ota_slots(args.out, boot, vendor, args.overlay)
+            verify_ota_slots(args.out, boot, vendor, args.overlay, init_image)
             print("Verified A/B slot selection and Boot Control HAL layout")
         print("Verified OTA init_boot files, first-stage fstab and module lists")
     print("Verified Vermeer boot layout and board assets")

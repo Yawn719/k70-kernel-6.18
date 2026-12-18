@@ -119,7 +119,9 @@ make -f build.mk verify-boot ROM_DIR=/path/to/images OUT_DIR=out/os4
 KSU_INIT=/path/to/ksuinit KSU_MODULE=/path/to/kernelsu.ko ./build.sh
 ```
 
-LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。构建不编译 KernelSU 模块，`kernelsu.ko` 按原文件直接打包，因此 DDK 或其他方式编出的模块可以直接使用；脚本只校验模块架构和内核系列，不检查导入符号，模块按原文件写入镜像。把两个文件放到仓库根的 `ksu/` 目录（已加入 `.gitignore`）后，直接 `./build.sh` 也会生成 `out/init_boot-kernelsu.img`。`build.sh` 只生成镜像，不写入设备分区。
+调试用 KernelSU LKM 默认关闭。仅把 `ksuinit` 和 `kernelsu.ko` 放在仓库的 `ksu/` 目录不会启用它。使用 `./build.sh VERMEER_DEBUG_SU=1` 选择这两个文件，或像上文那样显式提供两个路径。`VERMEER_DEBUG_SU=0` 禁用这两种注入方式。自行指定的 `INIT_BOOT_BASE` 仍须确保干净。
+
+调试构建生成 `init_boot-kernelsu.img`，将原厂 init 保留在 `/init.real`。模块和授权管理器需自行提供，内核没有免授权的 su 入口。打包时检查模块架构、内核系列、导入符号和已有 CRC。使用相同构建参数运行 `make -f build.mk verify-boot` 可复核调试镜像。脚本不会刷写设备。
 
 ### 通用 Android 17 DDK 模块兼容构建
 
