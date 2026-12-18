@@ -50,7 +50,7 @@ endif
 split := $(if $(strip $(VENDOR_BOOT_BASE)),1,0)
 
 include $(root)/build.config.constants
-export KBUILD_BUILD_VERSION ?= 300
+export KBUILD_BUILD_VERSION ?= v1
 export KBUILD_BUILD_TIMESTAMP ?= Fri Dec 11 17:15:46 CST 2026
 export KBUILD_BUILD_USER ?= vermeer
 export KBUILD_BUILD_HOST ?= build

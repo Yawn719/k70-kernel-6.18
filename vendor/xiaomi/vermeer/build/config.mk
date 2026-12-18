@@ -31,3 +31,13 @@ ifeq ($(GKI_DDK_COMPAT),1)
 	@grep -qx 'CONFIG_LOG_BUF_SHIFT=$(LOG_BUF_SHIFT)' "$(config)"
 	@grep -qxF 'CONFIG_LOCALVERSION="$(DDK_LOCALVERSION)"' "$(config)"
 endif
+
+.PHONY: check-board-off check-vermeer
+check-board-off: toolchain
+	+@bash "$(board)/scripts/check_board_off.sh" "$(config)"
+
+# No device, ROM, toolchain download or build output required.
+check-vermeer:
+	@python3 -m unittest discover -b -s "$(board)/scripts"
+	@bash "$(board)/scripts/test_walt_margin.sh"
+	@python3 "$(board)/scripts/check_tree.py" $(fragments)

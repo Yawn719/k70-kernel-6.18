@@ -1,64 +1,64 @@
-# Vermeer 外部内核模块
+# Vermeer 外部模块、HAL 和厂商覆盖层
 
-八个源码目录提供 15 个外部模块。下表记录 #270 r4 的来源，当前版本还包含后续移植改动。运行时镜像沿用了 #267 的 EROFS。其 IPA 和相机模块均与 #267 的暂存副本逐个比对。源码快照去除了编译产物，参考符号表单独放在 reference/。
+[项目构建指南](../../../README.zh-CN.md) · [维护规则](../../../AGENTS.md) · [模块构建清单](build/modules.mk) · [镜像构建规则](build/images.mk)
 
-| 源码目录 | #270 r4 使用的模块 |
-| --- | --- |
-| modules/network/ipa-nov28/ | ipa_fmwk、ipa_clientsm、ipanetm、rmnet_ctl、rndisipam |
-| modules/network/ipa-dec04/ | gsim、ipam、rmnet_core |
-| modules/media/cameralog/ | cameralog |
-| modules/media/mmrm/ | msm-mmrm |
-| modules/media/camera/ | camera |
-| modules/media/synx/ | qcom_ipc_lite、synx-driver |
-| modules/media/eva/ | msm-eva |
-| modules/media/video/ | msm_video |
+本目录管理 Redmi K70 的外部模块和 Android 用户空间适配。默认 `GKI_DDK_COMPAT=1` 会为当前内核编译模块，更新厂商 EROFS 覆盖层，并把它放入配套启动镜像。板级内核代码集中在 [drivers/platform/xiaomi/vermeer](../../../drivers/platform/xiaomi/vermeer/)。
 
-两份 IPA 快照都能生成整套 IPA 模块。打包时按表选取所需文件，以保留实测组合。November 快照中的五个模块与发布版字节一致。December 快照的 ipam 去除调试段后字节一致，gsim 和 rmnet_core 去除调试段及 ELF build ID 后字节一致。其上游输入是 LineageOS/android_kernel_xiaomi_sm8550-modules 的 92a9fde479d3262da080cfd28bab0775b0da500a，以及 MiCode/Xiaomi_Kernel_OpenSource 的 53ef33eacdc4f7ac737451e4cfc91963d59e3956。相机组取自 #267 的实际构建源码，各模块执行 llvm-strip-22 --strip-debug 后均与发布版字节一致。
+## 构建与核验
 
-## Composer3 和 ROM 输入
+在仓库根目录执行，替换为对应的官方全量 OTA。每个版本使用独立输出目录。
 
-### F2FS 用户数据策略
-
-提供 `VENDOR_IMAGE` 时，DDK 打包检查 ROM 与覆盖层的 `/data` 加密算法、密钥目录和 inlinecrypt 是否匹配，并从 ROM 恢复 `check`、`quota` 和 `checkpoint=fs`。没有 vendor 镜像时沿用基础覆盖层。板级设备树单独指定首阶段 `/metadata` 为 `rw,noatime,nosuid,nodev,discard`，供 vold 写入加密元数据。没有改动首阶段 ramdisk。启动后检查 `/proc/mounts` 中 `/metadata` 和 `/data` 是否均为 `rw`。
-
-仅在允许丢失全部用户数据的清刷环境下，才可在 make 命令行显式指定 `ALLOW_USERDATA_FORMAT=1`，将 ROM 的 `formattable` 加入后续挂载配置。该选项随镜像持续生效，不是一次性开关；挂载失败时 Android 可能格式化 `/data`。默认构建不向覆盖层添加该标志，不代表其他启动阶段无法格式化。
-
-### SurfaceFlinger 启动时的纹理预热
-
-OS4.0.3.0 上，SurfaceFlinger 在 `drawSrcImageLayers` 预热 384×384、格式为 `0x7fa30c06` 的纹理时可能反复退出。DDK 覆盖层在系统 `init` 阶段检查 `ro.hardware.egl=angle`、`ro.hardware.vulkan=freedreno` 和 `ro.hwui.use_vulkan=true`。三个条件同时满足且 `debug.renderengine.backend` 为空时，默认使用 `skiavkthreaded`，保留 Shader Cache 预热。该判断依据启动属性，不探测驱动运行状态。
-
-开机后可用 `adb shell getprop debug.renderengine.backend` 检查配置，并在 `adb logcat -d -s SurfaceFlinger` 中确认 `Threaded RenderEngine with SkiaVk Backend`。若仍出现纹理创建失败，保留崩溃前的 EGL、ANGLE 和分配器日志，用于定位原图形路径的导入问题。
-
-### 服务与输入镜像
-
-[预编译服务](prebuilts/composer3-service) 来自 1e5d987f1 对应的实测 Route-B 覆盖层，保留旧版缩放与 120、90、60 Hz 的二进制修改。仓库没有该 HAL 的 C++ 源码。构建校验 SHA-256 后整文件安装，保留目标 inode 的属主、权限和 SELinux 标签，不再查找指令、改写 ELF 或修改 ROM 的原始文件。
-
-可通过 `COMPOSER3_SERVICE=/path/to/composer3-service` 传入自行构建的 ARM64 Android PIE。需要实现覆盖层清单声明的 AIDL Composer3 v3 IComposer/default，并适配本机 DRM、分配器和刷新率映射。构建只检查 ELF 类型、架构和接口描述符，无法据此判断运行时兼容性。
-
-DDK 模式提供 `VENDOR_IMAGE` 时，构建用 dump.erofs 检查目标 ROM 的服务路径、声明和 VINTF 文件，从该 ROM 的 init.qcom.rc 生成启动配置，保留其余厂商规则。省略时使用基础 EROFS 的配置。OS4.0.0.24 和 OS4.0.3.0 两份移植包的 vendor 分别为 OS3.0.303.0 和 OS3.0.307.0，两者都使用同一路径的原厂 HIDL 2.4 显示服务。其他 ROM 仍需检查 SELinux 标签、HAL 依赖和实际显示效果。
-
-### Wi-Fi HAL
-
-[hal/wifi/vermeer_wifi_hal.cpp](hal/wifi/vermeer_wifi_hal.cpp) 实现面向主线 `ath12k`（WCN7850）的 Android `nl80211` Wi-Fi 厂商 HAL 与 `DriverTool` ABI。相对基础 EROFS 内的旧库，补充了 `wifi_get_supported_radio_combinations_matrix`（上报 2×2 的 2.4G/5G/6G DBS 与 5G+5G HBS 射频组合）、`WIFI_FEATURE_ADDITIONAL_STA` / `WIFI_FEATURE_AP_STA` 特性位、并发矩阵以及射频模式变更回调，用于配合内核双 STA 并发支持双 WLAN 加速。
-
-构建由 `scripts/build_wifi_hal.py` 使用仓库工具链生成 `$(OUT_DIR)/hal/libwifi-hal.so`（不依赖外部 NDK），校验 `SONAME`、`@LIBC` 符号版本和全部导出符号后，由 `scripts/overlay.py` 原地替换覆盖层的 `lib64/libwifi-hal.so`，保留原 inode 属主、权限与 SELinux 标签。也可通过 `WIFI_HAL_LIB=/path/to/libwifi-hal.so` 覆盖。
-
-## 构建顺序和 ABI
-
-从内核仓库根目录运行以下命令。默认 DDK 构建使用当次内核的符号表，单独运行 `modules_prepare` 无法生成所需 CRC。
-
-```sh
-make -f build.mk -j"$(nproc)" OUT_DIR="$PWD/out/vermeer"
+```bash
+ROM=/path/to/vermeer-full-ota.zip
+OUT=out/os402
+args=(ROM_ZIP="$ROM" OUT_DIR="$OUT" KBUILD_BUILD_VERSION=v1)
+make -f build.mk -j"$(nproc)" "${args[@]}"
+make -f build.mk "${args[@]}" verify-boot verify-modules
 ```
 
-- `build/modules.mk` 用 Kbuild 的 `M=` 指向源码，`MO=` 指向 `$OUT_DIR/vendor-modules/<模块目录>`。相机的 `cam_generated_h` 也在输出目录生成。
-- `build/images.mk` 依赖 `vendor-modules` 目标，调用 `scripts/overlay.py`，按 `build/modules.mk` 的 `release_modules` 选取模块并替换基础 EROFS 中的对应文件，保留标签和属主。构建环境需支持 EROFS 解包时恢复文件属主和扩展属性。
-- `$OUT_DIR/gki-ddk-assets/vendor-overlay.erofs` 在独立模式由第二次 Image 链接嵌入，拆分模式放入 vendor_boot。设置 `GKI_DDK_COMPAT=0` 会跳过外部模块重建并使用基础 EROFS。
+仅编译模块可指定 `vendor-modules`，仅生成覆盖层可指定 `overlay`。这两步不会替你重新打包已有启动镜像。发布前运行上面的完整构建和校验。
 
-先编译 Synx、MMRM 和 CameraLog，然后编译 Camera、EVA 和 Video。前三个依赖模块各自的 Module.symvers 由本次构建生成。Camera、EVA 和 Video 通过 KBUILD_EXTRA_SYMBOLS 读取本次 MMRM 和 Synx 的符号表。Camera 指定 CAMERA_KERNEL_ROOT，并使用 CONFIG_ARCH_KALAMA=y、BOARD_PLATFORM=kalama 和项目的 compat 头文件。EVA 指定 EVA_ROOT 和 SYNX_ROOT。Video 指定 VIDEO_ROOT 和 BOARD_PLATFORM=kalama。原构建的相机模块使用 UBSAN_SANITIZE=n；Camera、EVA 还使用 -fstrict-flex-arrays=0，并关闭 array-bounds 和 local-bounds sanitizer。相机和媒体各目录保留了原始 Kbuild 与平台配置。
+1. `kernel` 生成 `vmlinux.symvers`，默认构建还将其复制为 `Module.symvers`。单独运行 `modules_prepare` 无法提供导入符号的 CRC。
+2. `build/modules.mk` 通过 `M=` 指向源码，`MO=` 指向 `OUT_DIR/vendor-modules/<目录名>`。`cam_generated_h` 也在输出目录内生成。模块间通过 `KBUILD_EXTRA_SYMBOLS` 使用本轮依赖的 `Module.symvers`。
+3. [overlay.py](scripts/overlay.py) 在临时目录提取基础 EROFS，按 `release_modules` 选择并去除模块调试段，更新 HAL、属性、挂载表和 init 配置，再生成 `OUT_DIR/gki-ddk-assets/vendor-overlay.erofs`。
+4. [verify_modules.py](scripts/verify_modules.py) 从 EROFS 逐个读回 `.ko`，与同一构建使用 `llvm-strip --strip-debug` 处理后的文件逐字节比对。随后检查 `vermagic` 的内核版本、`aarch64`、`modversions` 和导入符号 CRC，拒绝重复提供者或找不到的导入。`verify-boot` 再核对启动镜像携带的 DTB 和覆盖层。
 
-重新构建时使用当次生成的 Module.symvers 和 modules.order。发布配置启用了 CONFIG_MODVERSIONS 和 CONFIG_MODULE_SIG，未强制模块签名。
+## 八个目录与十五个发布模块
 
-`build/images.mk` 在 `GKI_DDK_COMPAT=1` 时由根目录 `build.mk` 引入，用当次内核的 `vmlinux.symvers` 重建 15 个发布模块并重新打包 EROFS。相机模块需要先生成 `cam_generated_h`，并用 `-DCAM_VERMEER_ONLY` 和 `compat/uapi` 包含路径构建；相机、EVA、Video 沿用原构建的 `-fstrict-flex-arrays=0` 等 ABI 参数。较新的内核把 `-Wmissing-prototypes`、`-Wstrict-prototypes` 和 `-Wformat` 视为错误，脚本为外部模块统一加 `-Wno-error`，不改变生成的代码。
+表中省略 `.ko` 后缀。两份 IPA 快照能分别生成同名模块，打包清单指定每个文件的来源。不要把两个构建目录的产物简单合并。
 
-Android 运行时仍需相匹配的 EROFS 内容、设备树、固件和厂商 ROM。外部模块源码的编译与 Android 运行时资产的打包是两个步骤。
+| 源码目录 | 放入 EROFS 的模块 | 构建依赖 |
+| --- | --- | --- |
+| [network/ipa-nov28](modules/network/ipa-nov28/) | `ipa_fmwk`、`ipa_clientsm`、`ipanetm`、`rmnet_ctl`、`rndisipam` | 内核 |
+| [network/ipa-dec04](modules/network/ipa-dec04/) | `gsim`、`ipam`、`rmnet_core` | 内核 |
+| [media/synx](modules/media/synx/) | `qcom_ipc_lite`、`synx-driver` | 内核 |
+| [media/cameralog](modules/media/cameralog/) | `cameralog` | 内核 |
+| [media/mmrm](modules/media/mmrm/) | `msm-mmrm` | 内核 |
+| [media/camera](modules/media/camera/) | `camera` | MMRM、Synx、CameraLog |
+| [media/eva](modules/media/eva/) | `msm-eva` | MMRM、Synx |
+| [media/video](modules/media/video/) | `msm_video` | MMRM |
+
+IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_modules`。Camera 使用 `CONFIG_ARCH_KALAMA=y`、`BOARD_PLATFORM=kalama`、`CAM_VERMEER_ONLY` 和项目的兼容头。`check-camera` 还会检查 Synx 注册与注销的实际导入。Camera 与 EVA 沿用 `-fstrict-flex-arrays=0` 和局部 sanitizer 兼容参数。不要把外部模块的编译例外扩展到公共内核。
+
+历史 IPA 输入来自 [LineageOS SM8550 modules](https://github.com/LineageOS/android_kernel_xiaomi_sm8550-modules/tree/92a9fde479d3262da080cfd28bab0775b0da500a) 与 [MiCode Vermeer](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/53ef33eacdc4f7ac737451e4cfc91963d59e3956)。相机组源自早期 #267 构建源码，#270 r4 使用该组模块。[历史清单](reference/release-modules.tsv) 保留 6.18.32 的文件、依赖和哈希，当前发布以本轮符号表和 EROFS 回读结果为准。
+
+## ROM 与数据策略
+
+官方 OTA 模式需要同一 ROM 的 `vendor.img` 和 `system-init.rc`。脚本检查 Composer 服务路径及 VINTF，保留 Boot Control 服务和 APEX 激活次序。OS4.0.2.0 使用原厂版本属性、SELinux 类型与上下文，并补充本板的显示等规则。其他版本若出现服务声明或加密配置不匹配，应先核对目标 ROM 的实际内容。
+
+- F2FS `/data` 必须使用预期的 userdata 设备和 `inlinecrypt`。`fileencryption`、`metadata_encryption`、`keydirectory` 逐项对照 ROM，并引入 `check`、`quota`、`checkpoint=fs`。默认不把 `formattable` 加入 `/data`，不要用格式化选项处理挂载故障。
+- EROFS 解包需要保留属主、权限及 `security.selinux`。脚本在已有 inode 上更新文件，新增文件继承同类文件标签，最后由 `fsck.erofs` 检查。依赖见 [工具说明](../../../tools/erofs/README.md)。
+- 拆分模式把覆盖层加入 vendor_boot 的 platform ramdisk。独立模式在最后一次链接时嵌入内核。内核将其暂存到 `ram15`，当前容量上限为 32 MiB。`GKI_DDK_COMPAT=0` 使用基础 EROFS，无法代表当前模块组合。
+
+## Android 服务与硬件验证
+
+| 组件 | 构建和运行关系 | 需要实机检查 |
+| --- | --- | --- |
+| [Composer3](prebuilts/composer3-service) | 预编译 ARM64 PIE，来自旧 Route-B 覆盖层，保留缩放与 60、90、120 Hz 适配。仓库没有服务的 C++ 源码，默认文件校验 SHA-256。`COMPOSER3_SERVICE` 可指定兼容的 AIDL Composer3 服务 | 首屏、旋转、三档刷新率、熄屏恢复 |
+| [Wi-Fi HAL](hal/wifi/vermeer_wifi_hal.cpp) | 配合 WCN7850、ath12k 和 nl80211，提供双 STA、AP+STA 及并发组合。`WIFI_HAL_LIB` 可覆盖自动生成的 `libwifi-hal.so` | 双 WLAN、热点、MAC 随机化和待机重连 |
+| [蓝牙与音频](hal/bluetooth/) | 生成 A2DP 软件编码适配库及 `audio.primary.kalama.so` 包装库，保留原始音频 HAL。使用 `BT_SHIM_LIB`、`BTAUDIO_FIX_LIB` 选择自定义输入 | 音频路由、通话切换、LHDC/LDAC 播放和重连 |
+| [视频适配](hal/video/qc2.cpp) | `libvermeer_qc2.so` 使用当次内核导出的 DMA-BUF UAPI，配合线性 NV12，统一编码器预处理插件路径 | 编解码、首帧和长时间录制 |
+
+当 EGL 为 ANGLE、Vulkan 为 Freedreno 且 HWUI 启用 Vulkan 时，init 为尚未设置的 `debug.renderengine.backend` 选择 `skiavkthreaded`。排查 SurfaceFlinger 预热退出时保留 EGL、纹理分配及 RenderEngine 日志。相机覆盖层将 `numPCRsBeforeStreamOn` 调为 3，比较相同场景下首次与再次启动的预览帧间隔。
+
+内核就绪标志只表示覆盖层或固件挂载进度。运行时还依赖目标机的固件、设备树、Android HAL、VINTF 和权限策略。模块 CRC 匹配不能证明固件加载、相机出图或无线连接成功。

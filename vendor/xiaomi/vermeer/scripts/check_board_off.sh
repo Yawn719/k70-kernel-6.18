@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Use a private object directory so a check cannot switch the release config.
+set -euo pipefail
+config=$(realpath "$1")
+if [[ ! -s $config ]]; then
+    echo "Missing $config. Run the config target with the same OUT_DIR first." >&2
+    exit 1
+fi
+cd "$(dirname "$0")/../../../.."
+tmp=$(mktemp -d "$(dirname "$config")/.board-off.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+cp "$config" "$tmp/.config"
+scripts/config --file "$tmp/.config" -d XIAOMI_VERMEER
+make -s O="$tmp" ARCH=arm64 LLVM=1 olddefconfig
+if grep -E '^CONFIG_(.*VERMEER.*|CPU_FREQ_(DEFAULT_)?GOV_WALT|GOODIX_FOD|QCOM_SMCINVOKE)=[ym]' "$tmp/.config"; then
+    echo 'Board options remained active with XIAOMI_VERMEER disabled' >&2
+    exit 1
+fi
+objects=(
+    arch/arm64/kernel/setup.o fs/namespace.o kernel/sys.o
+    block/blk-core.o block/partitions/core.o drivers/block/brd.o
+    drivers/media/platform/qcom/camss/camss-csid-gen3.o
+    drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.o
+    drivers/base/firmware_loader/main.o drivers/bluetooth/hci_qca.o
+    drivers/net/wireless/ath/ath12k/pci.o sound/soc/qcom/sc8280xp.o
+    sound/soc/qcom/qdsp6/topology.o sound/soc/codecs/aw88261.o kernel/sched/build_utility.o
+)
+make -s O="$tmp" ARCH=arm64 LLVM=1 "${objects[@]}"
+llvm-nm -A -u "${objects[@]/#/$tmp/}" > "$tmp/imports"
+if grep -E '[[:space:]]U vermeer_' "$tmp/imports"; then
+    echo 'Shared objects reference a Vermeer driver while the board is disabled' >&2
+    exit 1
+fi
+printf 'Built %s shared objects with XIAOMI_VERMEER disabled\n' "${#objects[@]}"

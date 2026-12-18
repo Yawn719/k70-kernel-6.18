@@ -1,0 +1,5 @@
+---
+description: Vermeer kernel maintenance and device safety
+alwaysApply: true
+---
+Read and follow @AGENTS.md at the repository root before every change or review. Consult README.zh-CN.md for build commands. Preserve user data and the current slot. Run the applicable checks and distinguish host verification from device tests.

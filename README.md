@@ -1,183 +1,36 @@
-# How do I submit patches to Android Common Kernels
+# Redmi K70 · Vermeer kernel
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
-   - Do not send patches upstream that contain only symbol exports. To be considered for upstream Linux,
-additions of `EXPORT_SYMBOL_GPL()` require an in-tree modular driver that uses the symbol -- so include
-the new driver or changes to an existing driver in the same patchset as the export.
-   - When sending patches upstream, the commit message must contain a clear case for why the patch
-is needed and beneficial to the community. Enabling out-of-tree drivers or functionality is not
-a persuasive case.
+[中文指南](README.zh-CN.md) · [Board modules and HALs](vendor/xiaomi/vermeer/README.zh-CN.md) · [Maintenance rules](AGENTS.md)
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+This is an Android 17 kernel port for the Snapdragon 8 Gen 2 (SM8550, Kalama) in the Redmi K70. The device commits build on [Android Common Kernel 6.18.68](https://android.googlesource.com/kernel/common/+/32ad3c73f56946fe24e5d5c8a52c197b171d0692). The primary ROM input is the official Vermeer **OS4.0.2.0.XNKCNXM** full OTA.
 
-# Common Kernel patch requirements
+**An earlier port booted on slot B.** The rebased images require a fresh device test. Slot A, recovery, OTA updates and data decryption on the new build remain unverified. The output is unsigned. Keep a verified backup of the matching boot images before testing.
 
-- All patches must conform to the Linux kernel coding standards and pass `scripts/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
+## Build from a full OTA
 
-Additional requirements are listed below based on patch type
+Use a Linux or WSL Linux filesystem with working ownership and extended attributes. Install GNU Make, a host C compiler, standard [kernel build dependencies](Documentation/process/changes.rst), Python 3.11+, `pahole`, `dtc`, `libfdt`, `lz4`, `kmod` and [EROFS tools](tools/erofs/README.md). The toolchain target looks for Android Clang `r596125` under `$HOME/toolchains` and can download it if a suitable compiler is missing.
 
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
-
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry picked from commit ...)` line
-    - if applicable, prefer to cherry-pick the commit from the corresponding LTS branch.
-    - append new signature tags (e.g. `Bug:`, `Change-Id:`, etc.) at the end to keep the
-      chronological order.
-    - Example:
-        - if the upstream commit message is
-```
-        important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```bash
+ROM=/path/to/vermeer-full-ota.zip
+OUT=out/os402
+make -f build.mk check-vermeer
+make -f build.mk -j"$(nproc)" ROM_ZIP="$ROM" OUT_DIR="$OUT"
+make -f build.mk ROM_ZIP="$ROM" OUT_DIR="$OUT" verify-boot verify-modules
+make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 ```
 
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry picked from commit ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
+The build writes `boot.img`, `vendor_boot.img` and `init_boot.img` to `$OUT`. Use one build for one slot with matching system and firmware. The bootloader selects the slot. These targets do not contact the phone. Keep a separate output directory for each ROM and build mode. See the [Chinese guide](README.zh-CN.md) for extracted images, fastboot ZIPs, standalone builds and diagnostics.
 
-        This is the detailed description of the important patch
+`verify-boot` inspects the packed images, including the full OTA's first-stage fstab and Boot Control layout. `verify-modules` compares the 15 packaged modules with local build outputs and checks their version strings and imported symbol CRCs. `check-board-off` compiles selected shared objects in an isolated directory with Vermeer disabled. These checks cannot establish that Android will boot or that a HAL works on hardware.
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+## Debug access
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [joe: Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+Run `make -f build.mk debug-status` on an authorized device to check its Android build type, ADB UID and system `su` path. Use `ADB=adb.exe` when calling Windows platform tools from WSL. `debug-report` reads the current boot state. Both commands use existing permissions.
 
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
+`make -f build.mk su`, `adb-root` and `adb-unroot` use the native services of a matching Android `userdebug` or `eng` system with `ro.debuggable=1`. The system must supply `su` or support root adbd. The official production `user` ROM remains unrooted with these images. Kernel diagnostics are opt-in and independent of KernelSU.
 
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`.
-This must be a branch on a tree which is normally merged into Linus's tree and is not rebased. For
-example, don't use `linux-next` which is rebased and never directly merged into Linus's tree, but
-you *can* use SHAs from `net` *or* `net-next`, which are merged into Linus's tree at various points
-in the release.
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
+## Maintain the port
 
-        This is the detailed description of the important patch
+Read [AGENTS.md](AGENTS.md) before each repair. The [upstream GKI configuration](arch/arm64/configs/gki_defconfig) is the base for nine [board fragments](arch/arm64/configs/vermeer/). The [platform directory](drivers/platform/xiaomi/vermeer/) owns boot policy and hardware coordination. [Board build files](vendor/xiaomi/vermeer/build/) own device configuration, external modules and packaging. The root `Makefile` remains the Linux Kbuild entry point.
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - add a `Bug:` tag with the Android bug (required for patches not accepted into
-a maintainer tree)
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If a patch has been submitted to the community, but rejected, do NOT use the
-  `FROMLIST:` tag to try to hide this fact.  Use the `ANDROID:` tag as
-  described below as this must be considered as an Android-specific submission,
-  not an upstream submission as the community will not accept these changes
-  as-is.
-
-## Requirements for Android-specific patches: `ANDROID:`
-
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
-```
-        ANDROID: fix android-specific bug in foobar.c
-
-        This is the detailed description of the important fix
-
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
-
-## Requirements for revert patches:
-
-- Add a reason for the revert
-- Do not delete or modify the revert information that is generated when using
-`git revert`
-- If modifications have been made after creating the revert, include a list of
-these in the commit message
-- Example:
-```
-        Revert "ANDROID: fix android-specific bug in foobar.c"
-
-        This reverts commit a57a7913f53e34c8a8d905444b126b3316146e69.
-
-        Reason for revert: Breaks a lot of internal tests
-
-        Additional modifications: Resolved merge conflicts
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+For upstream contributions follow the [ACK patch requirements at this revision](https://android.googlesource.com/kernel/common/+/32ad3c73f56946fe24e5d5c8a52c197b171d0692/README.md) and [Linux submission guide](Documentation/process/submitting-patches.rst). See [COPYING](COPYING) and the individual source licenses.

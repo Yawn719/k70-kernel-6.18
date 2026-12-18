@@ -1,18 +1,17 @@
-Linux kernel
-============
+Redmi K70 (vermeer) kernel for Android 17
+=========================================
 
-There are several guides for kernel developers and users. These guides can
-be rendered in a number of formats, like HTML and PDF. Please read
-Documentation/admin-guide/README.rst first.
+This tree carries an SM8550 device port on Android Common Kernel 6.18.68.
+The upstream base is 32ad3c73f56946fe24e5d5c8a52c197b171d0692.
 
-In order to build the documentation, use ``make htmldocs`` or
-``make pdfdocs``.  The formatted documentation can also be read online at:
+Start with README.md for a short build guide or README.zh-CN.md for the
+Chinese manual, supported input layouts and device validation checklist.
+Read AGENTS.md before making changes. The board build uses build.mk.
+Run "make -f build.mk check-vermeer" for host checks without a ROM or phone.
 
-    https://www.kernel.org/doc/html/latest/
+The default build creates an unsigned boot, vendor_boot and init_boot set.
+Keep all three together with the matching ROM. Building never flashes a phone.
 
-There are various text files in the Documentation/ subdirectory,
-several of them using the reStructuredText markup notation.
-
-Please read the Documentation/process/changes.rst file, as it contains the
-requirements for building and running the kernel, and information about
-the problems which may result by upgrading your kernel.
+For general Linux requirements see Documentation/process/changes.rst and
+Documentation/admin-guide/README.rst. Run "make htmldocs" or "make pdfdocs"
+to build the kernel documentation, or visit https://docs.kernel.org/.

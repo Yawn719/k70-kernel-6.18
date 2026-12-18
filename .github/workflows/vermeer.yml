@@ -1,0 +1,13 @@
+name: Vermeer host checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check-vermeer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: make -f build.mk check-vermeer
