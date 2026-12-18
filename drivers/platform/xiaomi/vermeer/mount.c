@@ -310,7 +310,7 @@ static void vermeer_bind_btlinux(void)
 	pr_info("VERMEER FSTAB: bind btlinux to %s rc=%d\n", dst, ret);
 }
 
-static int vermeer_bind_vendor_fstab(void)
+static int vermeer_mount_assets(void)
 {
 	struct file *image;
 	struct path parent;
@@ -327,7 +327,7 @@ static int vermeer_bind_vendor_fstab(void)
 #endif
 	size_t written = 0;
 	ssize_t len;
-	int ret, i, bind_ok = 0, prop_ok = 0;
+	int ret;
 
 #ifdef CONFIG_XIAOMI_VERMEER_VENDOR_BOOT
 	if (!source)
@@ -418,6 +418,16 @@ static int vermeer_bind_vendor_fstab(void)
 		return ret;
 	}
 
+	return 0;
+}
+
+static int vermeer_bind_vendor_fstab(void)
+{
+	int i, bind_ok = 0, prop_ok = 0;
+	int ret = vermeer_mount_assets();
+
+	if (ret)
+		return ret;
 	for (i = 0; i < ARRAY_SIZE(vermeer_route_b_binds); i++) {
 		int brc = vermeer_bind_verified(vermeer_route_b_binds[i].src,
 						vermeer_route_b_binds[i].dst);
@@ -510,6 +520,23 @@ static void vermeer_mount_route_b_hw_overlays(void)
 	pr_emerg("K70CONN: vermeer_fw_ready=1 deferred probes triggered\n");
 }
 
+/* Skyward mounts vendor itself, so Android's persist callback never runs. */
+static void vermeer_recovery_firmware(void)
+{
+	int ret = vermeer_mount_assets();
+
+	if (!ret) {
+		ret = vermeer_mkdir("/lib/firmware", 0755);
+		if (!ret || ret == -EEXIST)
+			ret = vermeer_fstab_mount(VERMEER_FSTAB_MOUNT "/fw", "/lib/firmware",
+						  NULL, MS_BIND);
+	}
+	if (ret)
+		pr_warn("Vermeer: Skyward firmware mount failed: %d\n", ret);
+	else
+		WRITE_ONCE(vermeer_fw_ready, true);
+}
+
 void vermeer_mount_complete(const char *kernel_dev, const char *target,
 			    const char *kernel_type, unsigned long flags, int ret)
 {
@@ -599,6 +626,8 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 			vermeer_mount_route_b_hw_overlays();
 		}
 		if (!ret && !strcmp(target, "/vendor/firmware_mnt")) {
+			if (vermeer_skyward && !READ_ONCE(vermeer_fw_ready))
+				vermeer_recovery_firmware();
 			WRITE_ONCE(vermeer_firmware_mnt_ready, true);
 			driver_deferred_probe_trigger();
 			pr_emerg("VERMEER FSTAB: firmware_mnt ready, deferred probes triggered\n");

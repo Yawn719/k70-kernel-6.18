@@ -97,7 +97,19 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 - ABL 提供当前槽位、initrd 地址和启动参数，Android 通过 `slotselect` 选择分区。官方模式保留 Boot Control 服务与 VINTF 声明，蓝牙改用已停用的 MIMD 路径。`verify-boot` 检查固定槽位参数、两阶段 fstab 和服务布局。
 - 从原厂 vendor_boot 的 `first_stage_ramdisk/fstab.qcom` 生成挂载表，保留逻辑分区的 AVB 标志。打包时去掉板级树中会覆盖 ramdisk 的 DT fstab，官方模式不强制 `androidboot.fstab_suffix`。`persist` 与 `qmcs` 留到第二阶段挂载。
 - 首阶段移除 `/metadata`、`/data` 和 `qmcs` 的 `formattable`。第二阶段沿用匹配的 F2FS 加密、密钥目录和 `inlinecrypt` 策略。默认 `ALLOW_USERDATA_FORMAT=0`。手工开启格式化选项可能导致挂载失败时丢失全部数据，且会随镜像持续生效。
-- [storage.c](drivers/platform/xiaomi/vermeer/storage.c) 在验证 vendor fstab 前保护 `userdata`，并阻止对物理 `misc` 的写入。实机仍需检查 Boot Control 成功标记、恢复流程和加密数据读写。
+- Skyward Recovery 通过 `enable_touch_raw` 写入 `0` 选择 Goodix 已使用的直接坐标上报模式，驱动拒绝开启原始帧。`msm_drm.dsi_display0` 只读参数保留引导程序传入的面板名。`verify-boot` 检查 N11 面板在 `/soc/qcom,mdss_mdp@ae00000/` 下的原厂路径和背光上限。
+- [storage.c](drivers/platform/xiaomi/vermeer/storage.c) 在验证 vendor fstab 前保护 `userdata`，正常启动时阻止对物理 `misc` 的写入。若初始 ramdisk 同时包含可执行的 `/system/bin/recovery` 和常规文件 `/system/etc/recovery.fstab`（路径不经过符号链接），允许 Recovery 从 `misc` 分区起点写入最多 4 KiB，以便 Skyward 同步启动控制消息（BCB）。整盘路径仍受保护。实机仍需检查 Boot Control 成功标记、恢复流程和加密数据读写。
+
+### Skyward 0.3.0-onyx.1
+
+分离镜像的 `vendor_boot` 在覆盖层旁携带 [Recovery 服务配置](vendor/xiaomi/vermeer/recovery/)。内核在初始 ramdisk 中识别 Recovery 并核对 `/skyward/device.toml` 的 SHA-256。匹配后在内存中提供 init 规则与 KeyMint VINTF 声明，原有 Recovery 分区保持不变。更换 Skyward 版本时需重新核对配置、启动顺序和依赖。
+
+- Skyward 挂载系统、厂商分区及 VNDK v33 后，`pd-mapper` 为电池驱动提供服务发现，`qseecomd` 注册监听器。`vendor.sys.listeners.registered=true` 后启动 KeyMint。依赖文件最多等待 20 秒。可用 `getprop init.svc.vermeer-keymint` 查看进程状态。在 Skyward 打开「解密」页，按原有流程验证凭据。服务注册成功并不保证数据已挂载。
+- Recovery 从只读 EROFS 获取 WCN7850 固件，在内存中的设备配置里跳过旧版 Goodix 和 WLAN 模块及 CNSS 写入。Wi-Fi 使用内建 ath12k 和 Skyward 自带的 supplicant 启动流程。
+- Skyward 自行挂载 vendor，无法触发 Android 首阶段的 fstab 校验回调。内核在用户空间启动前同时核对设备配置和 `/system/etc/recovery.fstab` 的 SHA-256。两者匹配才允许通过 `userdata` 分区节点写入和丢弃块，保留整盘写保护，避免 F2FS 挂载后因写回失败停止。此路径不自动清除或格式化。若出现 `unknown Skyward fstab`，请停止对数据分区的操作。
+- Skyward 保留 N11 原生 120 Hz 扫描，不再在启动时强制切换至 60 Hz。降频未解决局部闪线。
+- `CONFIG_RTC_DRV_PM8XXX=y` 配合 PMK8550 的 `rtc@6100` 提供 `/sys/class/rtc/rtc0/since_epoch`。Skyward 可读取硬件计数并结合 `persist` 上的 `time/ats_2` 偏移校时。设备树不启用 `allow-set-time`。验证时比较 `date +%s` 与可信时钟，硬件计数与校正后的系统时间可能不同。 若偏移已过期，即使 `rtc0` 注册成功也可能显示错误日期。可用 `since_epoch`（秒）加 `ats_2`（小端 64 位毫秒偏移）除以 1000 后的值复核。安装包不会修改 `persist` 或 `/data/vendor/time`。
+- N11 驱动在探测到 `/skyward/device.toml` 时使用初始亮度 200，减小启动时与界面亮度的差值。其他环境仍为 2048。
 
 ## 4. 调试权限和开机日志
 

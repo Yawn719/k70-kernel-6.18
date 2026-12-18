@@ -16,6 +16,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/namei.h>
 #include <linux/poll.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
@@ -678,8 +679,10 @@ static int vermeer_n11_apply_refresh_rate(struct vermeer_n11 *ctx)
 	}
 	usleep_range(1500, 2500);
 	dsi->mode_flags = saved_flags;
-	if (!ret)
+	if (!ret) {
 		vermeer_panel_set_rate(hz);
+		dev_info_once(&dsi->dev, "N11 first scan rate switch: %u Hz\n", hz);
+	}
 	return ret;
 }
 
@@ -1362,12 +1365,22 @@ static struct backlight_device *
 vermeer_n11_create_backlight(struct vermeer_n11 *ctx)
 {
 	struct device *dev = &ctx->dsi->dev;
-	const struct backlight_properties props = {
+	struct path path;
+	struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
 		.brightness = 2048,
 		.max_brightness = 4095,
 	};
 
+	/* Panel probe precedes late init. Match Skyward's init.recovery.qcom.rc
+	 * level from the first frame, before userspace takes over brightness.
+	 */
+	if (!kern_path("/skyward/device.toml", LOOKUP_NO_SYMLINKS, &path)) {
+		if (S_ISREG(d_inode(path.dentry)->i_mode))
+			props.brightness = 200;
+		path_put(&path);
+	}
+	ctx->last_bl = props.brightness;
 	return devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
 					      &vermeer_n11_bl_ops, &props);
 }
@@ -1411,7 +1424,6 @@ static int vermeer_n11_probe(struct mipi_dsi_device *dsi)
 	spin_lock_init(&ctx->boled_lock);
 	spin_lock_init(&ctx->clients_lock);
 	INIT_LIST_HEAD(&ctx->clients);
-	ctx->last_bl = 2048;
 	INIT_DELAYED_WORK(&ctx->bl_work, vermeer_n11_bl_work_fn);
 	mipi_dsi_set_drvdata(dsi, ctx);
 

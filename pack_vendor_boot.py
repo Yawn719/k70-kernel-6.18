@@ -89,13 +89,20 @@ def board_tree(tree, dtb):
     return buf.raw[:size]
 
 
+RECOVERY = Path(__file__).resolve().parent / "vendor/xiaomi/vermeer/recovery"
+RECOVERY_FILES = ("vermeer-keymint.xml", "vermeer-skyward.rc", "vermeer-skyward.sh")
+
+
 def fragment(overlay):
     if (not 4096 <= len(overlay) <= 32 << 20 or len(overlay) % PAGE or
             overlay[1024:1028] != b"\xe2\xe1\xf5\xe0"):
         raise ValueError("Expected an EROFS image fitting ram15")
     cpio = bytearray()
     archive_entry(b"vermeer-overlay.erofs", overlay, stat.S_IFREG | 0o400, 1).append_to(cpio)
-    archive_entry(b"TRAILER!!!", b"", 0, 2).append_to(cpio)
+    for inode, name in enumerate(RECOVERY_FILES, 2):
+        archive_entry(name.encode(), (RECOVERY / name).read_bytes(),
+                      stat.S_IFREG | 0o644, inode).append_to(cpio)
+    archive_entry(b"TRAILER!!!", b"", 0, len(RECOVERY_FILES) + 2).append_to(cpio)
     return subprocess.run(["lz4", "-l", "-qc"], input=cpio, check=True,
                           stdout=subprocess.PIPE).stdout
 

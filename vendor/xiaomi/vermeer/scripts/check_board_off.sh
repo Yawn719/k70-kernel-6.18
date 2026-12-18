@@ -20,6 +20,7 @@ fi
 objects=(
     arch/arm64/kernel/setup.o fs/namespace.o kernel/sys.o
     block/blk-core.o block/partitions/core.o drivers/block/brd.o
+    drivers/input/touchscreen/goodix_berlin_core.o
     drivers/media/platform/qcom/camss/camss-csid-gen3.o
     drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.o
     drivers/base/firmware_loader/main.o drivers/bluetooth/hci_qca.o

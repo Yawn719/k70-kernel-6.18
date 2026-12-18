@@ -8,7 +8,7 @@ import struct
 import subprocess
 
 from config import read, verify_overlay_capacity
-from pack_vendor_boot import ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
+from pack_vendor_boot import RECOVERY, RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                parse_cpio, read_init_boot, require_init, same_ksu_kmi)
 
@@ -36,6 +36,9 @@ def verify_vendor(base, result, dtb, overlay):
             kind != 1 or name.rstrip(b"\0") != b"vermeer" or any(ids)):
         raise ValueError("Invalid platform fragment")
     files, _ = parse_cpio(decompress(new_ramdisk[offset:]))
+    for name in RECOVERY_FILES:
+        if files[name.encode()].body != (RECOVERY / name).read_bytes():
+            raise ValueError(f"Wrong Skyward payload: {name}")
     if files[b"vermeer-overlay.erofs"].body != overlay:
         raise ValueError("Wrong vendor overlay")
     for old, new in zip(trees(dtbs), trees(new_dtbs), strict=True):
@@ -171,6 +174,17 @@ def main():
         raise ValueError("Invalid boot size, kernel payload or zero padding")
     dtb, overlay = boot_dtb(args.dtb, args.base), args.overlay.read_bytes()
     verify_overlay_capacity(read([args.out / ".config"]), len(overlay))
+    rtc = FDT.fdt_path_offset(dtb, b"/soc/spmi@c400000/pmic@0/rtc@6100")
+    if rtc < 0 or b"qcom,pmk8350-rtc\0" not in kernel:
+        raise ValueError("Missing PMK8550 RTC node or built-in driver")
+    panel = b"/soc/qcom,mdss_mdp@ae00000/qcom,mdss_dsi_n11_42_02_0a_dsc_cmd"
+    node = FDT.fdt_path_offset(dtb, panel)
+    if node < 0 or b"msm_drm.dsi_display0\0" not in kernel:
+        raise ValueError("Missing Skyward N11 display interface")
+    length = ctypes.c_int()
+    prop = FDT.fdt_getprop(dtb, node, b"qcom,mdss-dsi-bl-max-level", ctypes.byref(length))
+    if not prop or length.value != 4 or ctypes.string_at(prop, 4) != struct.pack(">I", 4095):
+        raise ValueError("Invalid N11 backlight range")
     if (dtb in kernel, overlay in kernel) != (not args.base, not args.base):
         raise ValueError("Wrong embedded assets for this boot mode")
     if args.base:

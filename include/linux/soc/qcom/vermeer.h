@@ -13,6 +13,7 @@ static inline void vermeer_xo_summary(char *buf, size_t size) { }
 
 #ifdef CONFIG_XIAOMI_VERMEER
 void vermeer_compat_release(char *release, size_t len);
+extern bool vermeer_skyward;
 extern bool vermeer_firmware_mnt_ready;
 static inline bool vermeer_wait_for_firmware(void)
 {

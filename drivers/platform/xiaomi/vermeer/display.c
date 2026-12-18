@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* N11 changes its scan rate without changing the DSI link mode. */
 #include <linux/export.h>
+#include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pm_runtime.h>
 #include <linux/vermeer_display.h>
+
+/* Skyward uses the bootloader's panel name to locate the backlight limits. */
+static char vermeer_panel_name[128];
+static const struct kparam_string vermeer_panel_param = {
+	.maxlen = sizeof(vermeer_panel_name),
+	.string = vermeer_panel_name,
+};
+__module_param_call("msm_drm.", dsi_display0, &param_ops_string,
+		    .str = &vermeer_panel_param, 0444, -1, 0);
 
 static DEFINE_MUTEX(tearcheck_lock);
 static struct dpu_encoder_phys *dsi0;

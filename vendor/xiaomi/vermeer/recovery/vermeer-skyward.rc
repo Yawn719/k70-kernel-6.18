@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# The kernel links this into /system/etc/init only for the matching ramdisk.
+on early-boot
+    exec u:r:recovery:s0 root root -- /system/bin/sh /vermeer-skyward.sh
+
+on property:init.svc.recovery=running
+    start vermeer-pd
+    start vermeer-qsee
+
+on property:vendor.sys.listeners.registered=true && property:init.svc.recovery=running
+    start vermeer-keymint
+
+service vermeer-pd /system/bin/sh /vermeer-skyward.sh /vendor/bin/pd-mapper
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+service vermeer-qsee /system/bin/sh /vermeer-skyward.sh /vendor/bin/qseecomd
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+service vermeer-keymint /system/bin/sh /vermeer-skyward.sh /vendor/bin/hw/android.hardware.security.keymint-service-qti
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0

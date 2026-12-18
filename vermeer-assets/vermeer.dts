@@ -1178,6 +1178,17 @@
 		#address-cells = <0x02>;
 		#size-cells = <0x02>;
 
+		/* N11 backlight metadata from the OS4.0.2.0.XNKCNXM DTBO. */
+		qcom,mdss_mdp@ae00000 {
+			qcom,mdss_dsi_n11_42_02_0a_dsc_cmd {
+				qcom,mdss-brightness-max-level = <0xfff>;
+				qcom,mdss-dsi-bl-max-level = <0xfff>;
+				mi,mdss-dsi-fac-bl-max-level = <0xb32>;
+				mi,normal-max-brightness-clone = <0x1fff>;
+				mi,max-brightness-clone = <0x3fff>;
+			};
+		};
+
 		qcom,vidc@aa00000 {
 			interconnects = <0x39 0x02 0x03 0x3a 0x25 0x03 0xac 0x05 0x07 0x1f 0x01 0x07 0xac 0x05 0x07 0x39 0x0d 0x07>;
 			operating-points-v2 = <0x70b6>;
@@ -4074,6 +4085,13 @@
 						linux,code = <0x72>;
 						status = "okay";
 					};
+				};
+
+				rtc@6100 {
+					compatible = "qcom,pmk8350-rtc";
+					reg = <0x6100>, <0x6200>;
+					reg-names = "rtc", "alarm";
+					interrupts = <0x00 0x62 0x01 0x01>;
 				};
 
 				nvram@7100 {

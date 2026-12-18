@@ -46,6 +46,7 @@
 #include <linux/unaligned.h>
 
 #include "goodix_berlin.h"
+#include <linux/of.h>
 #include <linux/vermeer_diag.h>
 
 #define GOODIX_BERLIN_MAX_TOUCH			10
@@ -331,7 +332,21 @@ static ssize_t touch_vendor_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(touch_vendor);
 
+/* Probe, reset and resume already select direct input reporting. Skyward
+ * requests this mode again before opening goodix_ts. No raw stream exists.
+ */
+static ssize_t enable_touch_raw_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	if (!sysfs_streq(buf, "0"))
+		return -EOPNOTSUPP;
+	return count;
+}
+static DEVICE_ATTR_WO(enable_touch_raw);
+
 static struct attribute *xiaomi_touch_dev_attrs[] = {
+	&dev_attr_enable_touch_raw.attr,
 	&dev_attr_fod_press_status.attr,
 	&dev_attr_fod_enable.attr,
 	&dev_attr_panel_vendor.attr,
@@ -340,7 +355,21 @@ static struct attribute *xiaomi_touch_dev_attrs[] = {
 	&dev_attr_touch_vendor.attr,
 	NULL,
 };
-ATTRIBUTE_GROUPS(xiaomi_touch_dev);
+static umode_t xiaomi_touch_dev_visible(struct kobject *kobj,
+				       struct attribute *attr, int index)
+{
+	if (attr == &dev_attr_enable_touch_raw.attr &&
+	    (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) ||
+	     !of_machine_is_compatible("xiaomi,vermeer")))
+		return 0;
+	return attr->mode;
+}
+
+static const struct attribute_group xiaomi_touch_dev_group = {
+	.attrs = xiaomi_touch_dev_attrs,
+	.is_visible = xiaomi_touch_dev_visible,
+};
+__ATTRIBUTE_GROUPS(xiaomi_touch_dev);
 
 static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd,
 			       unsigned long arg)
