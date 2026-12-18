@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Simulate a local ADB transport without contacting hardware."""
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -20,6 +21,39 @@ class AndroidDebugTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'userdebug'):
             run(['adb'], 'adb-root')
         self.mock_run.assert_not_called()
+
+    def test_wrong_device(self):
+        self.answers[1] = 'different-board'
+        with self.assertRaisesRegex(RuntimeError, 'Vermeer'):
+            run(['adb'], 'su')
+        self.mock_run.assert_not_called()
+
+    def test_status_on_stock(self):
+        self.answers[2:] = ['user', '0', '2000', '']
+        run(['adb'], 'debug-status')
+        self.assertFalse(self.answers)
+        self.mock_run.assert_not_called()
+
+    def test_serial_mismatch(self):
+        with self.assertRaisesRegex(RuntimeError, 'authorized device'):
+            run(['adb', '-s', 'device2'], 'adb-root')
+        self.assertEqual(self.mock_check_output.call_count, 1)
+
+    @patch('android_debug.time.sleep')
+    def test_disconnected_during_restart(self, sleep):
+        self.mock_check_output.side_effect = self.answers + [
+            'restarting', '', subprocess.CalledProcessError(1, 'adb'), '', '0']
+        run(['adb.exe', '-s', 'device1'], 'adb-root')
+        sleep.assert_called_once()
+        for call in self.mock_check_output.call_args_list:
+            self.assertEqual(call.args[0][:3], ['adb.exe', '-s', 'device1'])
+
+    @patch('android_debug.time.sleep')
+    def test_uid_did_not_change(self, sleep):
+        self.answers.extend(['refused'] + ['', '2000'] * 5)
+        with self.assertRaisesRegex(RuntimeError, 'did not switch'):
+            run(['adb'], 'adb-root')
+        self.assertFalse(self.answers)
 
     def test_debug_su(self):
         run(['adb'], 'su')

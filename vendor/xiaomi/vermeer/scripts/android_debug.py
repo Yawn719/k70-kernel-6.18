@@ -7,11 +7,14 @@ import time
 
 
 def run(adb, action):
+    if not adb or (len(adb) != 1 and (len(adb) != 3 or adb[1] != '-s')):
+        raise RuntimeError('Set ADB to the executable, optionally followed by -s SERIAL')
+
     def query(*args):
         return subprocess.check_output([*adb, *args], text=True, timeout=10).strip()
 
     serial = query('get-serialno')
-    if not serial or serial == 'unknown':
+    if not serial or serial == 'unknown' or (len(adb) == 3 and serial != adb[2]):
         raise RuntimeError('Select one authorized device with adb -s')
     # Pin subsequent operations across the adbd restart.
     adb = [adb[0], '-s', serial]
@@ -36,8 +39,13 @@ def run(adb, action):
         return
     print(query('root' if action == 'adb-root' else 'unroot'))
     for _ in range(5):
-        query('wait-for-device')
-        if query('shell', 'id', '-u') == target:
+        # The old transport may disappear between wait-for-device and id.
+        try:
+            query('wait-for-device')
+            observed = query('shell', 'id', '-u')
+        except subprocess.CalledProcessError:
+            observed = None
+        if observed == target:
             print(f'adb_uid={target}')
             return
         time.sleep(0.5)
