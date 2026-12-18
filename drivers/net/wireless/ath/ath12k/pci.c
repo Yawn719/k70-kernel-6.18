@@ -1644,16 +1644,16 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 			    const struct pci_device_id *pci_dev)
 {
 	struct ath12k_base *ab;
+	struct ath12k_pci *ab_pci;
+	u32 soc_hw_version_major = 0, soc_hw_version_minor = 0;
+	int ret;
 
-	if (!READ_ONCE(vermeer_fw_ready)) {
+	if (vermeer_wait_for_overlays()) {
 		pr_info("K70CONN: ath12k_pci_probe defer until fw_ready\n");
 		return -EPROBE_DEFER;
 	}
 	pr_emerg("K70CONN: ath12k_pci_probe %04x:%04x\n", pdev->vendor, pdev->device);
 	vermeer_ice_note("ath12k_probe; ");
-	struct ath12k_pci *ab_pci;
-	u32 soc_hw_version_major = 0, soc_hw_version_minor = 0;
-	int ret;
 
 	ab = ath12k_core_alloc(&pdev->dev, sizeof(*ab_pci), ATH12K_BUS_PCI);
 	if (!ab) {

@@ -50,7 +50,6 @@ ANDROID_KABI_DECLONLY(robust_list_head);
 #include <linux/key.h>
 #include <linux/personality.h>
 #include <linux/binfmts.h>
-#include <linux/vermeer_diag.h>
 #include <linux/utsname.h>
 #include <linux/pid_namespace.h>
 #include <linux/module.h>
@@ -1784,22 +1783,6 @@ static int exec_binprm(struct linux_binprm *bprm)
 	}
 
 	audit_bprm(bprm);
-	if (task_pid_nr(current) == 1)
-		pr_emerg("VERMEER INIT: exec OK %s\n", bprm->filename);
-	if (!strcmp(bprm->filename, "/vendor/bin/hw/vendor.qti.hardware.qseecom@1.0-service")) {
-		WRITE_ONCE(vermeer_qsee_exec_pid, task_tgid_nr(current));
-		WRITE_ONCE(vermeer_qsee_exec_count, READ_ONCE(vermeer_qsee_exec_count) + 1);
-	}
-	if (!strcmp(bprm->filename, "/vendor/bin/qseecomd")) {
-		WRITE_ONCE(vermeer_qseecomd_exec_pid, task_tgid_nr(current));
-		WRITE_ONCE(vermeer_qseecomd_exec_count, READ_ONCE(vermeer_qseecomd_exec_count) + 1);
-	}
-	if (!strcmp(bprm->filename, "/system/bin/false") ||
-	    !strcmp(bprm->filename, "/system/bin/bpfloader") ||
-	    !strcmp(bprm->filename, "/apex/com.android.tethering/bin/netbpfload"))
-		pr_info("K70BOOT: exec %s pid=%d\n", bprm->filename,
-			task_tgid_nr(current));
-	vermeer_gfx_exec(bprm->filename);
 	trace_sched_process_exec(current, old_pid, bprm);
 	ptrace_event(PTRACE_EVENT_EXEC, old_vpid);
 	proc_exec_connector(current);
@@ -1943,9 +1926,6 @@ out_free:
 	free_bprm(bprm);
 
 out_ret:
-	if (strstr(filename->name, "boringssl_self_test"))
-		pr_emerg("VERMEER INIT: self-test exec pid=%d %s rc=%d\n",
-			 task_pid_nr(current), filename->name, retval);
 	putname(filename);
 	return retval;
 }

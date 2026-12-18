@@ -1234,7 +1234,7 @@ static int aw88261_codec_probe(struct snd_soc_component *component)
 	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(component);
 	int ret;
 
-	if (!READ_ONCE(vermeer_fw_ready))
+	if (vermeer_wait_for_overlays())
 		return -EPROBE_DEFER;
 
 	INIT_DELAYED_WORK(&aw88261->start_work, aw88261_startup_work);

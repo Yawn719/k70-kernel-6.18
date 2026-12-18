@@ -28,8 +28,6 @@
 #include <linux/bitops.h>
 #include <linux/mutex.h>
 #include <linux/anon_inodes.h>
-#include <linux/net.h>
-#include <net/sock.h>
 #include <linux/device.h>
 #include <linux/uaccess.h>
 #include <asm/io.h>
@@ -1717,18 +1715,6 @@ static int ep_create_wakeup_source(struct epitem *epi)
 
 	take_dentry_name_snapshot(&n, epi->ffd.file->f_path.dentry);
 	strscpy(ws_name, n.name.name, sizeof(ws_name));
-	if (!strcmp(ws_name, "NETLINK")) {
-		struct socket *sock = sock_from_file(epi->ffd.file);
-		char comm[TASK_COMM_LEN];
-
-		if (sock && sock->sk) {
-			get_task_comm(comm, current->group_leader);
-			if (sock->sk->sk_family == AF_NETLINK)
-				snprintf(ws_name, sizeof(ws_name), "NETLINK:%u:%s:%d",
-					 sock->sk->sk_protocol, comm,
-					 task_tgid_nr(current));
-		}
-	}
 	trace_android_vh_ep_create_wakeup_source(ws_name, sizeof(ws_name));
 	ws = wakeup_source_register(NULL, ws_name);
 	release_dentry_name_snapshot(&n);

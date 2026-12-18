@@ -205,7 +205,7 @@ static int sc8280xp_platform_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	int ret;
 
-	if (!READ_ONCE(vermeer_fw_ready))
+	if (vermeer_wait_for_overlays())
 		return -EPROBE_DEFER;
 
 	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);

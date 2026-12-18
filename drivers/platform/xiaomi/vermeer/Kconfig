@@ -27,7 +27,7 @@ config XIAOMI_VERMEER_DEBUG
 
 config XIAOMI_VERMEER_BOOT_LOG
 	bool "Capture one Vermeer boot in /metadata/vermeer-boot-v3.log"
-	depends on XIAOMI_VERMEER_VENDOR_BOOT && PRINTK && F2FS_FS=y
+	depends on XIAOMI_VERMEER_VENDOR_BOOT && PRINTK && F2FS_FS=y && TRACEPOINTS
 	help
 	  Diagnostic builds only. Save selected early boot messages to a
 	  root-only file for up to 60 seconds, stopping at 1 MiB. An existing

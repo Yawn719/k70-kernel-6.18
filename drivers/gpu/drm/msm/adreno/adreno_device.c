@@ -109,7 +109,6 @@ struct msm_gpu *adreno_load_gpu(struct drm_device *dev)
 	 * booting the gpu, go ahead and enable runpm:
 	 */
 	vermeer_ice_note("adreno_fw_ok; ");
-	vermeer_logfs_flush_now();
 	pm_runtime_enable(&pdev->dev);
 
 	ret = pm_runtime_get_sync(&pdev->dev);
@@ -122,7 +121,6 @@ struct msm_gpu *adreno_load_gpu(struct drm_device *dev)
 	}
 
 	vermeer_ice_note("adreno_gmu_ok; ");
-	vermeer_logfs_flush_now();
 	mutex_lock(&gpu->lock);
 	ret = msm_gpu_hw_init(gpu);
 	mutex_unlock(&gpu->lock);

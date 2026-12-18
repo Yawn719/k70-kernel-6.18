@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* One-shot early boot diagnostics for resets which discard ramoops. */
+#include <linux/binfmts.h>
 #include <linux/ctype.h>
 #include <linux/file.h>
 #include <linux/fs.h>
@@ -8,7 +9,9 @@
 #include <linux/reboot.h>
 #include <linux/sizes.h>
 #include <linux/soc/qcom/vermeer_mount.h>
+#include <linux/vermeer_diag.h>
 #include <linux/workqueue.h>
+#include <trace/events/sched.h>
 
 static struct file *bootlog;
 static struct kmsg_dump_iter cursor;
@@ -16,6 +19,44 @@ static unsigned long deadline;
 static loff_t pos;
 static void bootlog_workfn(struct work_struct *work);
 static DECLARE_DELAYED_WORK(bootlog_work, bootlog_workfn);
+
+/* Keep the old probe summary bounded and independent of partition I/O. */
+static char probe_notes[SZ_2K];
+static size_t notes_len;
+static DEFINE_SPINLOCK(notes_lock);
+static bool notes_done;
+
+void vermeer_ice_note(const char *fmt, ...)
+{
+	va_list args;
+
+	if (READ_ONCE(notes_done))
+		return;
+	guard(spinlock_irqsave)(&notes_lock);
+	if (notes_done)
+		return;
+	va_start(args, fmt);
+	notes_len += vscnprintf(probe_notes + notes_len, sizeof(probe_notes) - notes_len,
+			       fmt, args);
+	va_end(args);
+}
+EXPORT_SYMBOL_GPL(vermeer_ice_note);
+
+static void vermeer_init_exec(void *unused, struct task_struct *task, pid_t old_pid,
+			      struct linux_binprm *bprm)
+{
+	if (is_global_init(task) && ktime_get_boottime_seconds() < 60)
+		pr_info("VERMEER INIT: exec OK %s\n", bprm->filename);
+}
+
+static int __init vermeer_bootlog_init(void)
+{
+	scoped_guard(spinlock_irqsave, &notes_lock)
+		WRITE_ONCE(notes_done, true);
+	pr_info("Vermeer: early probes %.1500s\n", probe_notes);
+	return register_trace_sched_process_exec(vermeer_init_exec, NULL);
+}
+late_initcall(vermeer_bootlog_init);
 
 static bool boot_line(const char *line)
 {

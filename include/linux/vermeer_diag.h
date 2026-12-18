@@ -2,6 +2,7 @@
 #ifndef _LINUX_VERMEER_DIAG_H
 #define _LINUX_VERMEER_DIAG_H
 
+#include <linux/compiler.h>
 #include <linux/types.h>
 
 #ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
@@ -17,39 +18,6 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 int vermeer_pcie_resume(struct device *dev, void __iomem *parf);
 #endif
 
-enum vermeer_open_kind {
-	VERMEER_OPEN_SMCI = 0,
-	VERMEER_OPEN_HEAP,
-	VERMEER_OPEN_HEAP_TA,
-	VERMEER_OPEN_KINDS,
-};
-
-struct vermeer_open_note {
-	char exe[32];
-	int pid;
-	int rc;
-	unsigned int count;
-};
-
-extern struct vermeer_open_note vermeer_open_notes[VERMEER_OPEN_KINDS];
-extern int vermeer_qsee_exec_count;
-extern int vermeer_qsee_exec_pid;
-extern int vermeer_qseecomd_exec_count;
-extern int vermeer_qseecomd_exec_pid;
-
-enum vermeer_diag_target {
-	VERMEER_DIAG_NONE,
-	VERMEER_DIAG_QSEE,
-	VERMEER_DIAG_KEYMINT,
-	VERMEER_DIAG_QCD,
-	VERMEER_DIAG_COUNT,
-};
-
-enum vermeer_diag_target vermeer_diag_current_target(void);
-void vermeer_diag_log(enum vermeer_diag_target target, const char *source,
-		      const char *msg, unsigned int priority);
-extern int vermeer_vold_tgid;
-void vermeer_logfs_flush_now(void);
 #if defined(CONFIG_QCOM_RPMH) && defined(CONFIG_ATH12K)
 void vermeer_mc_idle_m3(bool active);
 #else
@@ -78,11 +46,21 @@ void vermeer_xo_s2idle(bool entering);
 #else
 static inline void vermeer_xo_s2idle(bool entering) { }
 #endif
-void vermeer_gfx_exec(const char *path);
-const char *vermeer_gfx_service(void);
+#if defined(CONFIG_XIAOMI_VERMEER_BOOT_LOG)
 void vermeer_ice_note(const char *fmt, ...);
+#else
+static inline void vermeer_ice_note(const char *fmt, ...) { }
+#endif
 void vermeer_probe_adreno_hw(void);
+#ifdef CONFIG_XIAOMI_VERMEER
 extern bool vermeer_fw_ready;
+static inline bool vermeer_wait_for_overlays(void)
+{
+	return !READ_ONCE(vermeer_fw_ready);
+}
+#else
+static inline bool vermeer_wait_for_overlays(void) { return false; }
+#endif
 extern void driver_deferred_probe_trigger(void);
 
 #endif /* _LINUX_VERMEER_DIAG_H */

@@ -2423,15 +2423,15 @@ static int qca_init_regulators(struct qca_power *qca,
 static int qca_serdev_probe(struct serdev_device *serdev)
 {
 	struct qca_serdev *qcadev;
-
-	if (!READ_ONCE(vermeer_fw_ready)) {
-		pr_info("K70CONN: qca_serdev_probe defer until fw_ready\n");
-		return -EPROBE_DEFER;
-	}
 	struct hci_dev *hdev;
 	const struct qca_device_data *data;
 	int err;
 	bool power_ctrl_enabled = true;
+
+	if (vermeer_wait_for_overlays()) {
+		pr_info("K70CONN: qca_serdev_probe defer until fw_ready\n");
+		return -EPROBE_DEFER;
+	}
 
 	qcadev = devm_kzalloc(&serdev->dev, sizeof(*qcadev), GFP_KERNEL);
 	if (!qcadev)

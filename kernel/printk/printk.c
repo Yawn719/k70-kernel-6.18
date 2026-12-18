@@ -630,7 +630,7 @@ static int check_syslog_permissions(int type, int source)
 		return -EPERM;
 	}
 ok:
-	return 0; /* VERMEER DEBUG: shell dmesg */
+	return security_syslog(type);
 }
 
 static void append_char(char **pp, char *e, char c)

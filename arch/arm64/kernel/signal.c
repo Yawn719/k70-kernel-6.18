@@ -21,7 +21,6 @@
 #include <linux/rseq.h>
 #include <linux/syscalls.h>
 #include <linux/pkeys.h>
-#include <linux/vermeer_diag.h>
 
 #include <asm/daifflags.h>
 #include <asm/debug-monitors.h>
@@ -1650,12 +1649,6 @@ void arch_do_signal_or_restart(struct pt_regs *regs)
 	 * the debugger may change all of our registers.
 	 */
 	if (get_signal(&ksig)) {
-		if (is_global_init(current) &&
-		    (ksig.sig == SIGSEGV || ksig.sig == SIGBUS || ksig.sig == SIGILL ||
-		     ksig.sig == SIGABRT || ksig.sig == SIGFPE || ksig.sig == SIGSYS ||
-		     ksig.sig == SIGTRAP))
-			vermeer_ice_note("init_signal(sig=%d,code=%d,pc=%lx); ",
-					 ksig.sig, ksig.info.si_code, regs->pc);
 		/*
 		 * Depending on the signal settings, we may need to revert the
 		 * decision to restart the system call, but skip this if a

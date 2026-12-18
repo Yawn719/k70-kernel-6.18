@@ -1359,7 +1359,7 @@ int audioreach_tplg_init(struct snd_soc_component *component)
 	const struct firmware *fw;
 	int ret;
 
-	if (!READ_ONCE(vermeer_fw_ready))
+	if (vermeer_wait_for_overlays())
 		return -EPROBE_DEFER;
 
 	/* Inline with Qualcomm UCM configs and linux-firmware path */

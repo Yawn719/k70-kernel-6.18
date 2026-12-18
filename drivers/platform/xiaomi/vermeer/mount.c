@@ -19,6 +19,8 @@
 #include <uapi/linux/mount.h>
 
 #define VERMEER_FSTAB_IMAGE "vermeer-assets/vendor-overlay.erofs"
+bool vermeer_fw_ready;
+EXPORT_SYMBOL_GPL(vermeer_fw_ready);
 bool vermeer_firmware_mnt_ready;
 EXPORT_SYMBOL_GPL(vermeer_firmware_mnt_ready);
 #define VERMEER_FSTAB "/vendor/etc/fstab.qcom"
@@ -528,7 +530,6 @@ static void vermeer_mount_route_b_hw_overlays(void)
 	WRITE_ONCE(vermeer_fw_ready, true);
 	driver_deferred_probe_trigger();
 	pr_emerg("K70CONN: vermeer_fw_ready=1 deferred probes triggered\n");
-	vermeer_logfs_flush_now();
 }
 
 void vermeer_mount_complete(const char *kernel_dev, const char *target,
@@ -541,16 +542,10 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 	    !(flags & (MS_BIND | MS_REMOUNT | MS_MOVE)))
 		vermeer_debug_mount(target, ret);
 	if (userdata_mount) {
-		if (!ret) {
-			WRITE_ONCE(vermeer_vold_tgid, task_tgid_nr(current));
-			vermeer_ice_note("vold_watch(tgid=%d,comm=%s); ",
-					 task_tgid_nr(current), current->group_leader->comm);
-		}
 		vermeer_ice_note("userdata_mount(src=%s,ro=%d,rc=%d); ",
 				 kernel_dev ?: "-", !!(flags & MS_RDONLY), ret);
 		pr_emerg("VERMEER FSTAB: /data src=%s ro=%d rc=%d\n",
 			 kernel_dev ?: "-", !!(flags & MS_RDONLY), ret);
-		vermeer_logfs_flush_now();
 	}
 	if (task_pid_nr(current) == 1) {
 #ifdef CONFIG_XIAOMI_VERMEER_BOOT_LOG
@@ -568,12 +563,10 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 				pr_emerg("VERMEER FSTAB: override rc=%d\n", bind_rc);
 				if (!bind_rc)
 					vermeer_enable_writable_userdata();
-				vermeer_logfs_flush_now();
 				{
 					extern bool qcom_scm_has_wrapped_key_v0_support(void);
 					bool v0 = qcom_scm_has_wrapped_key_v0_support();
 					pr_emerg("K70DIAG: after vendor mount v0_avail=%d\n", v0);
-					vermeer_logfs_flush_now();
 				}
 			}
 			if (!ret && (!strcmp(target, "/odm") || !strcmp(target, "/system/odm")) &&
@@ -614,7 +607,6 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 				vermeer_ice_note("odm_dis(%d) cam(%d); ", d_ok, cam_ok);
 				gpu_probed = true;
 				vermeer_probe_adreno_hw();
-				vermeer_logfs_flush_now();
 			}
 		}
 		if (!ret && !strcmp(target, "/vendor/etc/camera") &&
@@ -632,11 +624,9 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 			WRITE_ONCE(vermeer_firmware_mnt_ready, true);
 			driver_deferred_probe_trigger();
 			pr_emerg("VERMEER FSTAB: firmware_mnt ready, deferred probes triggered\n");
-			vermeer_logfs_flush_now();
 		}
 		if (!strcmp(target, "/mnt/vendor/qmcs")) {
 			pr_emerg("VERMEER FSTAB: qmcs ro=%d rc=%d\n", !!(flags & MS_RDONLY), ret);
-			vermeer_logfs_flush_now();
 		}
 		pr_emerg("VERMEER INIT: mount %s -> %s type=%s flags=%#lx rc=%d\n",
 			 kernel_dev ?: "-", *target ? target : "?",

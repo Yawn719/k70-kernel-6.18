@@ -5,7 +5,6 @@
  */
 
 #define pr_fmt(fmt) "smcinvoke: %s: " fmt, __func__
-#include <linux/vermeer_diag.h>
 
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
@@ -1446,9 +1445,23 @@ static atomic_t vermeer_scmi_log_budget = ATOMIC_INIT(240);
 
 static bool vermeer_trace_scmi(void)
 {
-	enum vermeer_diag_target role = vermeer_diag_current_target();
+	struct name_snapshot name;
+	struct file *exe;
+	bool trace;
 
-	return role == VERMEER_DIAG_QCD || role == VERMEER_DIAG_KEYMINT;
+	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
+		return false;
+	exe = get_task_exe_file(current);
+	if (!exe)
+		return false;
+	take_dentry_name_snapshot(&name, exe->f_path.dentry);
+	trace = !strcmp(name.name.name, "qseecomd") ||
+		strstr(name.name.name, "gatekeeper") ||
+		strstr(name.name.name, "keystore") ||
+		strstr(name.name.name, "keymint");
+	release_dentry_name_snapshot(&name);
+	fput(exe);
+	return trace;
 }
 
 static int invoke_cmd_handler(int cmd, phys_addr_t in_paddr, size_t in_buf_len,

@@ -398,10 +398,12 @@ static void destroy_perf_domain_rcu(struct rcu_head *rp)
 static void sched_energy_set(bool has_eas)
 {
 	if (!has_eas && static_branch_unlikely(&sched_energy_present)) {
-		pr_info("K70EAS: %s: stopping EAS\n", __func__);
+		if (sched_debug())
+			pr_info("%s: stopping EAS\n", __func__);
 		static_branch_disable_cpuslocked(&sched_energy_present);
 	} else if (has_eas && !static_branch_unlikely(&sched_energy_present)) {
-		pr_info("K70EAS: %s: starting EAS\n", __func__);
+		if (sched_debug())
+			pr_info("%s: starting EAS\n", __func__);
 		static_branch_enable_cpuslocked(&sched_energy_present);
 	}
 }
