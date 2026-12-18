@@ -55,5 +55,32 @@ class BuildMenuTest(unittest.TestCase):
         for key, mode in ((b'3\n', 'release'), (b'4\n', 'debug')):
             args = self.invoke(keys=key)
             self.assertEqual(args, self.invoke('--' + mode, '--ksu'))
-            self.assertIn(f'OUT_DIR={ROOT}/out/{mode}-ksu', args)
+            self.assertIn(f'OUT_DIR={ROOT}/out/{mode}-sukisu', args)
             self.assertIn('VERMEER_DEBUG_SU=1', args)
+            self.assertEqual(args, self.invoke('--' + mode, '--sukisu'))
+            plain = self.invoke('--' + mode, '--no-ksu')
+            self.assertIn('VERMEER_DEBUG_SU=0', plain)
+            self.assertIn(f'OUT_DIR={ROOT}/out/{mode}', plain)
+
+    def test_split_package_selection(self):
+        # Skip expensive prerequisites while exercising the actual Make recipes.
+        for setting, expected in ((None, [False, True]), ('0', [False]), ('1', [True])):
+            cmd = ['make', '-f', 'build.mk', '-n', '-o', 'images', '-o', str(ROOT / 'out/patch-boot'),
+                   'anykernel', 'verify-boot']
+            if setting is not None:
+                cmd.append('VERMEER_DEBUG_SU=' + setting)
+            lines = subprocess.check_output(cmd, cwd=ROOT, text=True).splitlines()
+            packages = [line.split('/')[-1].strip('\"') for line in lines
+                        if line.startswith('sha256sum ') and 'AnyKernel3-' in line]
+            self.assertEqual(packages, ['AnyKernel3-vermeer-release' + ('-sukisu' if su else '')
+                                        + '.zip' for su in expected])
+            for script in ('anykernel.py', 'verify_boot.py'):
+                self.assertEqual(['--ksu' in line for line in lines if script in line], expected)
+
+    def test_missing_pair_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(['make', '-f', 'build.mk', 'check-debug-su',
+                                     'KSU_INIT=' + tmp + '/missing'], cwd=ROOT,
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('--no-ksu', result.stderr)

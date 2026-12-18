@@ -84,7 +84,7 @@ endif
 ifeq ($(BUILD_MODULES),1)
 	+$(kbuild) INSTALL_MOD_PATH="$(out)/modules" INSTALL_MOD_STRIP=1 modules_install
 endif
-	@sha256sum $(if $(filter 1,$(split)),"$(out)/vendor_boot.img") "$(out)/boot.img" "$(out)/$(init_boot)"
+	@sha256sum $(if $(filter 1,$(split)),"$(out)/vendor_boot.img") "$(out)/boot.img" $(foreach v,$(init_variants),"$(out)/$(init_$(v))")
 
 .PHONY: debug-status su adb-root adb-unroot debug-report
 debug-status su adb-root adb-unroot:
@@ -94,7 +94,7 @@ debug-report:
 	@$(ADB) shell -T sh < "$(board)/scripts/debug-report.sh"
 
 help:
-	@echo './build.sh [--release|--debug] [--ksu]  (split builds include AnyKernel3 by default)'
+	@echo './build.sh [--release|--debug] [--sukisu|--no-ksu] (--ksu aliases --sukisu)  (split builds default to both plain and SukiSU AnyKernel3 ZIPs)'
 	@echo 'Device only: debug-status | su | adb-root | adb-unroot [ADB=adb.exe] (native Android debug builds)'
 	@echo 'Boot diagnostics: VERMEER_DEBUG=1 for builds, debug-report [ADB=adb.exe] for readout'
 	@echo 'ROM_ZIP=/path/to/vermeer.zip OUT_DIR=out/os4 [extract-rom for inputs only]'

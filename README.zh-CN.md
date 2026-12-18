@@ -29,7 +29,7 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 
 [build.mk](build.mk) 是设备入口。根 `Makefile` 保持 ACK 的 Kbuild 行为。`./build.sh "${args[@]}"` 可替代完整构建命令，默认把日志写入 `build.log`，可设置 `BUILD_LOG` 和 `JOBS`。
 
-在终端执行 `./build.sh` 或 `./build.sh ROM_ZIP="$ROM"`，回车或输入 `1` 选择普通版（`out/release`），输入 `2` 选择调试版（`out/debug`），输入 `3` 或 `4` 分别选择带 KernelSU 的普通版和调试版，输入 `q` 取消。普通版关闭两项诊断，调试版开启 `VERMEER_DEBUG`，拆分模式还开启 `VERMEER_BOOT_LOG`。显式指定的 `OUT_DIR` 和调试开关优先。
+在终端执行 `./build.sh` 或 `./build.sh ROM_ZIP="$ROM"`，回车或输入 `1` 选择普通版（`out/release`），输入 `2` 选择调试版（`out/debug`），这两项默认各生成无模块和带 SukiSU 的两个 AK3 包。输入 `3` 或 `4` 分别只构建带 SukiSU 的普通版和调试版，输入 `q` 取消。普通版关闭两项诊断，调试版开启 `VERMEER_DEBUG`，拆分模式还开启 `VERMEER_BOOT_LOG`。显式指定的 `OUT_DIR` 和调试开关优先。
 
 可把 `--release` 或 `--debug` 放在第一个参数直接选版，例如 `./build.sh --debug config ROM_ZIP="$ROM"`。非交互运行、已指定调试开关或仅执行帮助、检查和校验时跳过菜单，未选版时沿用 `build.mk` 默认值。校验时使用相同版本和输入，例如 `./build.sh --debug verify-boot verify-modules ROM_ZIP="$ROM"`。
 
@@ -45,16 +45,20 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 | `check-board-off` | 复制已有 `.config` 到临时目录，关闭 Vermeer，编译抽样公共对象并检查板级符号引用 |
 | `verify-boot`、`verify-modules` | 从已完成的构建回读校验镜像和 EROFS 模块。校验时沿用构建参数，避免与构建并行运行 |
 
-### AnyKernel3 与可选 KernelSU
+### AnyKernel3 双包与 SukiSU
 
 ```bash
 ./build.sh --release ROM_ZIP="$ROM"
 ./build.sh --debug ROM_ZIP="$ROM"
-./build.sh --release --ksu ROM_ZIP="$ROM"
-./build.sh --debug --ksu ROM_ZIP="$ROM"
+./build.sh --release --no-ksu ROM_ZIP="$ROM"
+./build.sh --debug --sukisu ROM_ZIP="$ROM"
 ```
 
-输出目录和包名分别为 `out/<版本>/AnyKernel3-vermeer-<版本>.zip`，版本为 `release`、`debug`、`release-ksu` 或 `debug-ksu`。`OUT_DIR` 可以覆盖输出目录。`--ksu` 使用本地 `ksu/ksuinit` 和 `ksu/kernelsu.ko`，也可显式传入 `KSU_INIT` 和 `KSU_MODULE`。构建检查模块所需符号及可用 CRC。对本地指定的 Android 17 KG6 预编译文件对，按 SHA-256 识别，未导出符号会显示警告并允许打包。该模块无 CRC 记录，打包成功不能证明模块可以加载。校验时沿用原有开关，例如 `./build.sh --release --ksu verify-boot verify-modules ROM_ZIP="$ROM"`。
+拆分构建默认只编译一次内核，在同一输出目录生成 `AnyKernel3-vermeer-<模式>.zip` 和 `AnyKernel3-vermeer-<模式>-sukisu.zip`，模式为 `release` 或 `debug`。两包共用 `boot.img` 和 `vendor_boot.img`，分别对应 `init_boot.img` 和 `init_boot-sukisu.img`。`verify-boot` 默认校验两份。无模块包保留设备已有的同 KMI 模块，不用于卸载 SukiSU。
+
+`--sukisu`（兼容 `--ksu`）只生成带模块的包，默认目录为 `out/release-sukisu` 或 `out/debug-sukisu`。`--no-ksu` 只生成无模块包。`OUT_DIR` 可覆盖输出目录。双包和带模块的构建需要 `ksu/ksuinit` 与 `ksu/kernelsu.ko`，也可指定 `KSU_INIT` 与 `KSU_MODULE`。缺少文件时可用 `--no-ksu`。直接调用 `make -f build.mk` 时，`VERMEER_DEBUG_SU=both`、`1`、`0` 分别对应双包、仅带模块、仅无模块。
+
+构建检查模块所需符号及可用 CRC。对本地指定的 Android 17 KG6 预编译文件对，按 SHA-256 识别，未导出符号会显示警告并允许打包。该模块无 CRC 记录，打包成功不能证明模块可以加载。校验时沿用原有开关，例如 `./build.sh --release --sukisu verify-boot verify-modules ROM_ZIP="$ROM"`。
 
 构建 ZIP 需要 `aarch64-linux-gnu-gcc` 和静态 libc，可通过 `AK3_CC` 选择交叉编译器。ZIP 携带 XZ 压缩的 `Image.xz`、DTB、覆盖层、两份 fstab 和修补工具，不携带完整分区镜像。`images` 目标仍可单独生成裸镜像。
 
@@ -137,7 +141,7 @@ make -f build.mk adb-root ADB=adb.exe
 make -f build.mk adb-unroot ADB=adb.exe
 ```
 
-官方 `user` 系统的 `ro.debuggable=0`，普通镜像和诊断镜像都不会为它安装 `su` 或改变 adbd 的授权策略。可对照 [AOSP 的调试包清单](https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/base_system.mk) 与 [adbd 权限说明](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/root.md)。`VERMEER_DEBUG_SU` 是独立的可选 KernelSU LKM 打包路径，默认关闭。显式提供 `KSU_INIT` 和 `KSU_MODULE` 时会选择该路径，输出 `init_boot-kernelsu.img`。只编译原生调试功能时无需这些参数。
+官方 `user` 系统的 `ro.debuggable=0`，普通镜像和诊断镜像都不会为它安装 `su` 或改变 adbd 的授权策略。可对照 [AOSP 的调试包清单](https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/base_system.mk) 与 [adbd 权限说明](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/root.md)。SukiSU 作为单独的 LKM 版本打包，与诊断开关独立。只需原生调试包时用 `./build.sh --debug --no-ksu`。
 
 ### 启动阶段诊断
 

@@ -17,7 +17,7 @@ def payloads(out, tmp, ksu):
     from prepare_init_boot import KSU_KMI, KSU_MODULE_SHA256, kmi, read_init_boot
     import ctypes
 
-    init = out / ('init_boot-kernelsu.img' if ksu else 'init_boot.img')
+    init = out / ('init_boot-sukisu.img' if ksu else 'init_boot.img')
     entries, _ = read_init_boot(init)
     _, ramdisk, dtbs, table, _ = unpack((out / 'vendor_boot.img').read_bytes())
     size, offset, _, name, *_ = ENTRY.unpack(table[-ENTRY.size:])
@@ -64,7 +64,7 @@ def payloads(out, tmp, ksu):
 
 
 def package(out, mode, ksu):
-    variant = mode + ('-ksu' if ksu else '')
+    variant = mode + ('-sukisu' if ksu else '')
     dest = out / f'AnyKernel3-vermeer-{variant}.zip'
     release = (out / 'include/config/kernel.release').read_text().strip()
     with tempfile.TemporaryDirectory(dir=out) as tmp:

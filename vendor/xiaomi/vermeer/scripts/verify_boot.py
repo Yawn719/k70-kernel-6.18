@@ -152,7 +152,7 @@ def main():
     if args.ksu_init or args.ksu_module or args.symvers:
         if not (args.ksu_init and args.ksu_module and args.symvers):
             parser.error("Debug SU requires ksu-init, ksu-module and symvers")
-        init_image = args.out / "init_boot-kernelsu.img"
+        init_image = args.out / "init_boot-sukisu.img"
         entries, _ = read_init_boot(init_image)
         release = (args.out / "include/config/kernel.release").read_text().strip()
         original = read_init_boot(args.stock_init)[0] if args.stock_init else {}

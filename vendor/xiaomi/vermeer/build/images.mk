@@ -27,19 +27,24 @@ btaudio_fix_src := $(bt_hal_dir)/vermeer_btaudio_fix.cpp
 header := $(root)/reference/boot-header-v4.bin
 pack := python3 $(root)/pack_boot_v4.py $(header)
 boot_overlay := $(if $(filter 1,$(GKI_DDK_COMPAT)),$(overlay),$(assets)/vendor-overlay.erofs)
-init_boot := init_boot.img
-# Keep the explicit KSU_INIT/KSU_MODULE interface, but never auto-load local files.
-VERMEER_DEBUG_SU ?= $(if $(strip $(KSU_INIT)$(KSU_MODULE)),1,0)
-ifeq ($(VERMEER_DEBUG_SU),1)
+# Split builds share the kernel and vendor_boot across both init ramdisks.
+VERMEER_DEBUG_SU ?= $(if $(filter 1,$(split)),both,$(if $(strip $(KSU_INIT)$(KSU_MODULE)),1,0))
+ifeq ($(VERMEER_DEBUG_SU),both)
+init_variants := plain ksu
+else ifeq ($(VERMEER_DEBUG_SU),1)
+init_variants := ksu
+else ifeq ($(VERMEER_DEBUG_SU),0)
+init_variants := plain
+else
+$(error VERMEER_DEBUG_SU must be 0, 1 or both)
+endif
+init_plain := init_boot.img
+init_ksu := init_boot-sukisu.img
 ifeq ($(strip $(KSU_INIT)$(KSU_MODULE)),)
 KSU_INIT := $(root)/ksu/ksuinit
 KSU_MODULE := $(root)/ksu/kernelsu.ko
 endif
-init_boot := init_boot-kernelsu.img
-ksu_args := --ksu-init "$(KSU_INIT)" --ksu-module "$(KSU_MODULE)"
-else ifneq ($(VERMEER_DEBUG_SU),0)
-$(error VERMEER_DEBUG_SU must be 0 or 1)
-endif
+args_ksu := --ksu-init "$(KSU_INIT)" --ksu-module "$(KSU_MODULE)"
 
 .PHONY: overlay images $(overlay)
 # A selected ROM or Composer can be older than an existing overlay.
@@ -74,23 +79,28 @@ $(overlay): $(release_files) $(COMPOSER3_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB)
 		--qc2 "$(qc2_lib)" --wifi-hal "$(WIFI_HAL_LIB)" --bt-shim "$(BT_SHIM_LIB)" --btaudio-fix "$(BTAUDIO_FIX_LIB)" \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
 
-ifneq ($(ksu_args),)
+ifneq ($(filter ksu,$(init_variants)),)
 .PHONY: check-debug-su
-config verify-boot: | check-debug-su
+images verify-boot: | check-debug-su
 check-debug-su:
 	@test -f "$(KSU_INIT)" && test -f "$(KSU_MODULE)" || \
-		{ echo 'Debug SU requires both KSU_INIT and KSU_MODULE files' >&2; exit 1; }
+		{ echo 'SukiSU requires KSU_INIT and KSU_MODULE. Use --no-ksu for a plain build.' >&2; exit 1; }
 endif
+
+define pack_init
+	python3 "$(root)/prepare_init_boot.py" --legacy "$(assets)/initramfs.cpio.gz" \
+		--kernel-release "$$(cat $(out)/include/config/kernel.release)" \
+		--symvers "$(symvers)" --output "$(out)/boot-pack/$(1).lz4" $(args_$(1)) \
+		$(if $(INIT_BOOT_BASE),--base-init-boot "$(INIT_BOOT_BASE)" $(rom_init))
+	$(pack) - "$(out)/boot-pack/$(init_$(1))" --ramdisk "$(out)/boot-pack/$(1).lz4"
+endef
 
 images: image $(if $(filter 11,$(split)$(GKI_DDK_COMPAT)),overlay)
 	@mkdir -p "$(out)/boot-pack"
-	python3 "$(root)/prepare_init_boot.py" --legacy "$(assets)/initramfs.cpio.gz" \
-		--kernel-release "$$(cat $(out)/include/config/kernel.release)" \
-		--symvers "$(symvers)" --output "$(out)/boot-pack/ramdisk.lz4" $(ksu_args) \
-		$(if $(INIT_BOOT_BASE),--base-init-boot "$(INIT_BOOT_BASE)" $(rom_init))
+	$(if $(filter plain,$(init_variants)),$(call pack_init,plain))
+	$(if $(filter ksu,$(init_variants)),$(call pack_init,ksu))
 	$(pack) --pad-to $(BOOT_IMAGE_SIZE) \
 		"$(image)" "$(out)/boot-pack/boot.img"
-	$(pack) - "$(out)/boot-pack/init_boot.img" --ramdisk "$(out)/boot-pack/ramdisk.lz4"
 ifeq ($(split),1)
 	python3 "$(root)/pack_vendor_boot.py" "$(VENDOR_BOOT_BASE)" "$(assets)/vermeer.dtb" \
 		"$(boot_overlay)" \
@@ -98,14 +108,20 @@ ifeq ($(split),1)
 	@mv "$(out)/boot-pack/vendor_boot.img" "$(out)/vendor_boot.img"
 endif
 	@mv "$(out)/boot-pack/boot.img" "$(out)/boot.img"
-	@mv "$(out)/boot-pack/init_boot.img" "$(out)/$(init_boot)"
+	@mv $(foreach v,$(init_variants),"$(out)/boot-pack/$(init_$(v))") "$(out)/"
+
+define verify_init
+	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" \
+		$(if $(rom_init),--stock-init "$(INIT_BOOT_BASE)") $(args_$(1)) \
+		$(if $(args_$(1)),--symvers "$(symvers)") \
+		--boot-size $(BOOT_IMAGE_SIZE) "$(assets)/vermeer.dtb" "$(boot_overlay)" $(if $(VENDOR_BOOT_BASE),--base "$(VENDOR_BOOT_BASE)")
+
+endef
 
 .PHONY: verify-boot
 verify-boot:
-	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" \
-		$(if $(rom_init),--stock-init "$(INIT_BOOT_BASE)") $(ksu_args) \
-		$(if $(ksu_args),--symvers "$(symvers)") \
-		--boot-size $(BOOT_IMAGE_SIZE) "$(assets)/vermeer.dtb" "$(boot_overlay)" $(if $(VENDOR_BOOT_BASE),--base "$(VENDOR_BOOT_BASE)")
+	$(if $(filter plain,$(init_variants)),$(call verify_init,plain))
+	$(if $(filter ksu,$(init_variants)),$(call verify_init,ksu))
 
 .PHONY: anykernel
 ifeq ($(split),1)
@@ -116,9 +132,14 @@ $(out)/patch-boot: $(board)/scripts/patch_boot.c $(addprefix $(ak3_fdt)/,fdt.c f
 	@mkdir -p "$(out)"
 	$(AK3_CC) -static -O2 -Wall -s -I$(ak3_fdt) $(filter %.c,$^) -o "$@"
 
+define pack_ak3
+	PYTHONPATH="$(root)" python3 "$(board)/scripts/anykernel.py" "$(out)" $(anykernel_mode) $(if $(args_$(1)),--ksu "$(KSU_INIT)" "$(KSU_MODULE)" "$(symvers)")
+	@sha256sum "$(out)/AnyKernel3-vermeer-$(anykernel_mode)$(if $(args_$(1)),-sukisu).zip"
+endef
+
 anykernel: images $(out)/patch-boot
-	PYTHONPATH="$(root)" python3 "$(board)/scripts/anykernel.py" "$(out)" $(anykernel_mode) $(if $(ksu_args),--ksu "$(KSU_INIT)" "$(KSU_MODULE)" "$(symvers)")
-	@sha256sum "$(out)/AnyKernel3-vermeer-$(anykernel_mode)$(if $(ksu_args),-ksu).zip"
+	$(if $(filter plain,$(init_variants)),$(call pack_ak3,plain))
+	$(if $(filter ksu,$(init_variants)),$(call pack_ak3,ksu))
 else
 anykernel:
 	@echo 'AnyKernel3 requires a split build with vendor_boot' >&2; exit 1
