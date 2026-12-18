@@ -181,9 +181,7 @@ trait DeliverToRead: ListArcSafe + Send + Sync {
     /// thread that is processing it.
     fn on_thread_selected(&self, _thread: &Thread) {}
 
-    /// Prints this work item for the binder_logs files, hashing userspace pointers like `%p` when
-    /// `hashed` is set.
-    fn debug_print(&self, m: &SeqFile, prefix: &str, tprefix: &str, hashed: bool) -> Result;
+    fn debug_print(&self, m: &SeqFile, prefix: &str, transaction_prefix: &str) -> Result<()>;
 }
 
 // Wrapper around a `DeliverToRead` with linked list links.
@@ -299,7 +297,7 @@ impl DeliverToRead for DeliverCode {
         false
     }
 
-    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str, _hashed: bool) -> Result {
+    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str) -> Result<()> {
         seq_print!(m, "{}", prefix);
         if self.skip.load(Relaxed) {
             seq_print!(m, "(skipped) ");
@@ -573,23 +571,7 @@ unsafe extern "C" fn rust_binder_state_show(
     // SAFETY: The caller ensures that the pointer is valid and exclusive for the duration in which
     // this method is called.
     let m = unsafe { SeqFile::from_raw(ptr) };
-    if let Err(err) = rust_binder_state_show_impl(m, false) {
-        seq_print!(m, "failed to generate state: {:?}\n", err);
-    }
-    0
-}
-
-/// # Safety
-/// Only called by binderfs.
-#[no_mangle]
-unsafe extern "C" fn rust_binder_state_hashed_show(
-    ptr: *mut seq_file,
-    _: *mut kernel::ffi::c_void,
-) -> kernel::ffi::c_int {
-    // SAFETY: The caller ensures that the pointer is valid and exclusive for the duration in which
-    // this method is called.
-    let m = unsafe { SeqFile::from_raw(ptr) };
-    if let Err(err) = rust_binder_state_show_impl(m, true) {
+    if let Err(err) = rust_binder_state_show_impl(m) {
         seq_print!(m, "failed to generate state: {:?}\n", err);
     }
     0
@@ -623,23 +605,7 @@ unsafe extern "C" fn rust_binder_transactions_show(
     // SAFETY: The caller ensures that the pointer is valid and exclusive for the duration in which
     // this method is called.
     let m = unsafe { SeqFile::from_raw(ptr) };
-    if let Err(err) = rust_binder_transactions_show_impl(m, false) {
-        seq_print!(m, "failed to generate state: {:?}\n", err);
-    }
-    0
-}
-
-/// # Safety
-/// Only called by binderfs.
-#[no_mangle]
-unsafe extern "C" fn rust_binder_transactions_hashed_show(
-    ptr: *mut seq_file,
-    _: *mut kernel::ffi::c_void,
-) -> kernel::ffi::c_int {
-    // SAFETY: The caller ensures that the pointer is valid and exclusive for the duration in which
-    // this method is called.
-    let m = unsafe { SeqFile::from_raw(ptr) };
-    if let Err(err) = rust_binder_transactions_show_impl(m, true) {
+    if let Err(err) = rust_binder_transactions_show_impl(m) {
         seq_print!(m, "failed to generate state: {:?}\n", err);
     }
     0
@@ -666,13 +632,13 @@ unsafe extern "C" fn rust_binder_transaction_log_show(
     0
 }
 
-fn rust_binder_transactions_show_impl(m: &SeqFile, hashed: bool) -> Result {
+fn rust_binder_transactions_show_impl(m: &SeqFile) -> Result<()> {
     seq_print!(m, "binder transactions:\n");
     let contexts = context::get_all_contexts()?;
     for ctx in contexts {
         let procs = ctx.get_all_procs()?;
         for proc in procs {
-            proc.debug_print(m, &ctx, false, hashed)?;
+            proc.debug_print(m, &ctx, false)?;
             seq_print!(m, "\n");
         }
     }
@@ -693,13 +659,13 @@ fn rust_binder_stats_show_impl(m: &SeqFile) -> Result<()> {
     Ok(())
 }
 
-fn rust_binder_state_show_impl(m: &SeqFile, hashed: bool) -> Result {
+fn rust_binder_state_show_impl(m: &SeqFile) -> Result<()> {
     seq_print!(m, "binder state:\n");
     let contexts = context::get_all_contexts()?;
     for ctx in contexts {
         let procs = ctx.get_all_procs()?;
         for proc in procs {
-            proc.debug_print(m, &ctx, true, hashed)?;
+            proc.debug_print(m, &ctx, true)?;
             seq_print!(m, "\n");
         }
     }
@@ -712,7 +678,7 @@ fn rust_binder_proc_show_impl(m: &SeqFile, pid: Pid) -> Result<()> {
     for ctx in contexts {
         let procs = ctx.get_procs_with_pid(pid)?;
         for proc in procs {
-            proc.debug_print(m, &ctx, true, false)?;
+            proc.debug_print(m, &ctx, true)?;
             seq_print!(m, "\n");
         }
     }

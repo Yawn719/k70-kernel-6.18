@@ -835,7 +835,8 @@ static inline bool get_disk_ro(struct gendisk *disk)
 
 static inline bool bdev_read_only(struct block_device *bdev)
 {
-	return bdev_test_flag(bdev, BD_READ_ONLY) || get_disk_ro(bdev->bd_disk);
+	return bdev_test_flag(bdev, BD_READ_ONLY | BD_VERMEER_USERDATA) ||
+	       get_disk_ro(bdev->bd_disk);
 }
 
 bool set_capacity_and_notify(struct gendisk *disk, sector_t size);

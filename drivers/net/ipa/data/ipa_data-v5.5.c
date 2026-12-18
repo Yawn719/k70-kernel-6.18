@@ -86,8 +86,8 @@ static const struct ipa_gsi_endpoint_data ipa_gsi_endpoint_data[] = {
 	},
 	[IPA_ENDPOINT_AP_LAN_RX] = {
 		.ee_id		= GSI_EE_AP,
-		.channel_id	= 13,
-		.endpoint_id	= 16,
+		.channel_id	= 14,
+		.endpoint_id	= 17,
 		.toward_ipa	= false,
 		.channel = {
 			.tre_count	= 256,
@@ -135,7 +135,7 @@ static const struct ipa_gsi_endpoint_data ipa_gsi_endpoint_data[] = {
 	[IPA_ENDPOINT_AP_MODEM_RX] = {
 		.ee_id		= GSI_EE_AP,
 		.channel_id	= 1,
-		.endpoint_id	= 23,
+		.endpoint_id	= 24,
 		.toward_ipa	= false,
 		.channel = {
 			.tre_count	= 256,
@@ -168,7 +168,7 @@ static const struct ipa_gsi_endpoint_data ipa_gsi_endpoint_data[] = {
 	[IPA_ENDPOINT_MODEM_AP_RX] = {
 		.ee_id		= GSI_EE_MODEM,
 		.channel_id	= 7,
-		.endpoint_id	= 21,
+		.endpoint_id	= 22,
 		.toward_ipa	= false,
 	},
 	[IPA_ENDPOINT_MODEM_DL_NLO_TX] = {
@@ -399,22 +399,10 @@ static const struct ipa_mem ipa_mem_local_data[] = {
 		.canary_count	= 0,
 	},
 	{
-		.id		= IPA_MEM_AP_V4_FILTER,
-		.offset		= 0x29b8,
-		.size		= 0x0188,
-		.canary_count	= 2,
-	},
-	{
-		.id		= IPA_MEM_AP_V6_FILTER,
-		.offset		= 0x2b40,
-		.size		= 0x0228,
-		.canary_count	= 0,
-	},
-	{
 		.id		= IPA_MEM_STATS_FILTER_ROUTE,
 		.offset		= 0x2cd0,
 		.size		= 0x0ba0,
-		.canary_count	= 2,
+		.canary_count	= 0,
 	},
 	{
 		.id		= IPA_MEM_STATS_DROP,
@@ -446,7 +434,7 @@ static const struct ipa_mem ipa_mem_local_data[] = {
 static const struct ipa_mem_data ipa_mem_data = {
 	.local_count	= ARRAY_SIZE(ipa_mem_local_data),
 	.local		= ipa_mem_local_data,
-	.imem_addr	= 0x14688000,
+	.imem_addr	= 0x146a8000,
 	.imem_size	= 0x00002000,
 	.smem_size	= 0x0000b000,
 };

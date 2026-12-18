@@ -602,6 +602,7 @@ int ipa_endpoint_modem_exception_reset_all(struct ipa *ipa)
 	struct gsi_trans *trans;
 	u32 endpoint_id;
 	u32 count;
+	int ret;
 
 	/* We need one command per modem TX endpoint, plus the commands
 	 * that clear the pipeline.
@@ -636,11 +637,11 @@ int ipa_endpoint_modem_exception_reset_all(struct ipa *ipa)
 
 	ipa_cmd_pipeline_clear_add(trans);
 
-	gsi_trans_commit_wait(trans);
+	ret = gsi_trans_commit_wait_timeout(trans);
+	if (ret)
+		return ret;
 
-	ipa_cmd_pipeline_clear_wait(ipa);
-
-	return 0;
+	return ipa_cmd_pipeline_clear_wait(ipa);
 }
 
 static void ipa_endpoint_init_cfg(struct ipa_endpoint *endpoint)

@@ -3,7 +3,6 @@
 // Copyright (C) 2025 Google LLC.
 
 use kernel::{
-    fmt,
     list::{AtomicTracker, List, ListArc, ListLinks, TryNewListArc},
     prelude::*,
     seq_file::SeqFile,
@@ -51,9 +50,9 @@ pub(crate) struct CouldNotDeliverCriticalIncrement;
 ///   about to drop the weak reference, then the strong increment could be processed after the
 ///   other thread has already exited, which would be too late.
 ///
-/// Note that trying to create a `ListArc` to the node can succeed even if `has_pushed_node` is
+/// Note that trying to create a `ListArc` to the node can succeed even if `has_normal_push` is
 /// set. This is because another thread might just have popped the node from a todo list, but not
-/// yet called `do_work`. However, if `has_pushed_node` is false, then creating a `ListArc` should
+/// yet called `do_work`. However, if `has_normal_push` is false, then creating a `ListArc` should
 /// always succeed.
 ///
 /// Like the other fields in `NodeInner`, the delivery state is protected by the process lock.
@@ -226,34 +225,6 @@ kernel::list::impl_list_item! {
     }
 }
 
-/// Formats the userspace `ptr` or `cookie` of a [`Node`] in full, or hashed like `%p` if the
-/// flag is set, as done for the `*_hashed` binder_logs files.
-struct MaybeHashed(u64, bool);
-
-impl fmt::Display for MaybeHashed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self(value, hashed) = *self;
-        if hashed {
-            let mut buf = [0u8; 32];
-            let p = (value as usize) as *const kernel::ffi::c_void;
-            // SAFETY: `buf` is valid for writes of `buf.len()` bytes, `kernel::c_str!("%p")` is
-            // NUL-terminated, and `p` matches the `%p` format specifier.
-            let len = unsafe {
-                kernel::bindings::scnprintf(
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    kernel::c_str!("%p").as_char_ptr(),
-                    p,
-                )
-            };
-            let s = core::str::from_utf8(&buf[..len as usize]).map_err(|_| fmt::Error)?;
-            f.write_str(s)
-        } else {
-            write!(f, "{value:016x}")
-        }
-    }
-}
-
 impl Node {
     pub(crate) fn new(
         ptr: u64,
@@ -301,15 +272,14 @@ impl Node {
         &self,
         m: &SeqFile,
         owner_inner: &mut ProcessInner,
-        hashed: bool,
-    ) -> Result {
+    ) -> Result<()> {
         let inner = self.inner.access_mut(owner_inner);
         seq_print!(
             m,
-            "  node {}: u{} c{} hs {} hw {} cs {} cw {}",
+            "  node {}: u{:016x} c{:016x} hs {} hw {} cs {} cw {}",
             self.debug_id,
-            MaybeHashed(self.ptr, hashed),
-            MaybeHashed(self.cookie, hashed),
+            self.ptr,
+            self.cookie,
             inner.strong.has_count,
             inner.weak.has_count,
             inner.strong.count,
@@ -826,14 +796,14 @@ impl DeliverToRead for Node {
     }
 
     #[inline(never)]
-    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str, hashed: bool) -> Result {
+    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str) -> Result<()> {
         seq_print!(
             m,
-            "{}node work {}: u{} c{}\n",
+            "{}node work {}: u{:016x} c{:016x}\n",
             prefix,
             self.debug_id,
-            MaybeHashed(self.ptr, hashed),
-            MaybeHashed(self.cookie, hashed),
+            self.ptr,
+            self.cookie,
         );
         Ok(())
     }
@@ -1221,7 +1191,7 @@ impl DeliverToRead for NodeDeath {
     }
 
     #[inline(never)]
-    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str, _hashed: bool) -> Result {
+    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str) -> Result<()> {
         let inner = self.inner.lock();
 
         let dead_binder = inner.dead && !inner.notification_done;

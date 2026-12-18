@@ -23,19 +23,30 @@
  * - Support for revision B
  */
 
+#include <linux/atomic.h>
 #include <linux/bitfield.h>
+#include <linux/device.h>
 #include <linux/export.h>
+#include <linux/fs.h>
 #include <linux/gpio/consumer.h>
 #include <linux/input.h>
 #include <linux/input/mt.h>
 #include <linux/input/touchscreen.h>
+#include <linux/ioctl.h>
+#include <linux/miscdevice.h>
+#include <linux/mutex.h>
+#include <linux/poll.h>
 #include <linux/property.h>
+#include <linux/wait.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/sizes.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
 #include <linux/unaligned.h>
 
 #include "goodix_berlin.h"
+#include <linux/vermeer_diag.h>
 
 #define GOODIX_BERLIN_MAX_TOUCH			10
 
@@ -161,6 +172,18 @@ struct goodix_berlin_event {
 		GOODIX_BERLIN_CHECKSUM_SIZE];
 };
 
+#define XT_MAX_MODES		64
+#define XT_COMMON_DATA_BUF_LEN	128
+
+struct xt_common_data {
+	s8 touch_id;
+	u8 cmd;
+	u16 mode;
+	u16 data_len;
+	u16 pad;
+	s32 data_buf[XT_COMMON_DATA_BUF_LEN];
+};
+
 struct goodix_berlin_core {
 	struct device *dev;
 	struct regmap *regmap;
@@ -173,12 +196,343 @@ struct goodix_berlin_core {
 	int irq;
 
 	/* Runtime parameters extracted from IC_INFO buffer  */
+	u32 cmd_addr;
+	u32 frame_data_addr;
 	u32 touch_data_addr;
+	u32 irq_log_cnt;
+	u32 pt_log_cnt;
+
+	/* Xiaomi touch FOD & /dev/xiaomi-touch compat */
+	struct class *touch_class;
+	struct device *touch_dev;
+	struct miscdevice xt_misc;
+	bool xt_misc_reg;
+	struct mutex xt_lock;
+	wait_queue_head_t xt_wq;
+	atomic_t fod_press_status;
+	u32 fod_show_log_cnt;
+	u32 xt_ioctl_log_cnt;
+	s32 xt_mode_cur[XT_MAX_MODES];
+	s32 xt_mode_def[XT_MAX_MODES];
+	u8 lockdown_info[8];
+	bool lockdown_valid;
 
 	const struct goodix_berlin_ic_data *ic_data;
 
 	struct goodix_berlin_event event;
 };
+
+static struct goodix_berlin_core *g_goodix_cd;
+
+static void goodix_update_fod_press(struct goodix_berlin_core *cd, int pressed,
+				    u16 sx, u16 sy)
+{
+	int prev = atomic_xchg(&cd->fod_press_status, pressed ? 1 : 0);
+
+	if (prev != (pressed ? 1 : 0)) {
+		if (cd->touch_dev)
+			sysfs_notify(&cd->touch_dev->kobj, NULL, "fod_press_status");
+		pr_emerg("K70TOUCH: fod_press_status=%d pos=(%u,%u)\n",
+			 pressed ? 1 : 0, sx, sy);
+	}
+}
+
+static ssize_t fod_press_status_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+	int val = atomic_read(&cd->fod_press_status);
+
+	if (cd->fod_show_log_cnt < 15) {
+		cd->fod_show_log_cnt++;
+		pr_emerg("K70TOUCH: fod_press_status_show#%u -> %d\n",
+			 cd->fod_show_log_cnt, val);
+	}
+	return sysfs_emit(buf, "%d\n", val);
+}
+
+static ssize_t fod_press_status_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+	int val;
+
+	if (kstrtoint(buf, 0, &val) == 0)
+		goodix_update_fod_press(cd, val ? 1 : 0, 720, 2882);
+	return count;
+}
+static DEVICE_ATTR_RW(fod_press_status);
+
+static ssize_t fod_enable_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", cd->xt_mode_cur[10]);
+}
+
+static ssize_t fod_enable_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+	int val;
+
+	if (kstrtoint(buf, 0, &val) == 0)
+		cd->xt_mode_cur[10] = val;
+	return count;
+}
+static DEVICE_ATTR_RW(fod_enable);
+
+static ssize_t panel_vendor_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+	u8 ch = (cd->lockdown_valid && cd->lockdown_info[0]) ? cd->lockdown_info[0] : '0';
+
+	buf[0] = ch;
+	buf[1] = '\0';
+	return 1;
+}
+static DEVICE_ATTR_RO(panel_vendor);
+
+static ssize_t panel_display_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+	u8 ch = (cd->lockdown_valid && cd->lockdown_info[1]) ? cd->lockdown_info[1] : '0';
+
+	buf[0] = ch;
+	buf[1] = '\0';
+	return 1;
+}
+static DEVICE_ATTR_RO(panel_display);
+
+static ssize_t panel_color_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+	u8 ch = (cd->lockdown_valid && cd->lockdown_info[2]) ? cd->lockdown_info[2] : '0';
+
+	buf[0] = ch;
+	buf[1] = '\0';
+	return 1;
+}
+static DEVICE_ATTR_RO(panel_color);
+
+static ssize_t touch_vendor_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	/* Matches stock goodix_core.ko goodix_touch_vendor_read() -> 0x32 ('2') */
+	buf[0] = '2';
+	buf[1] = '\0';
+	return 1;
+}
+static DEVICE_ATTR_RO(touch_vendor);
+
+static struct attribute *xiaomi_touch_dev_attrs[] = {
+	&dev_attr_fod_press_status.attr,
+	&dev_attr_fod_enable.attr,
+	&dev_attr_panel_vendor.attr,
+	&dev_attr_panel_display.attr,
+	&dev_attr_panel_color.attr,
+	&dev_attr_touch_vendor.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(xiaomi_touch_dev);
+
+static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd,
+			       unsigned long arg)
+{
+	struct goodix_berlin_core *cd = g_goodix_cd;
+	unsigned int nr = _IOC_NR(cmd);
+
+	if (!cd)
+		return -ENODEV;
+	if (_IOC_TYPE(cmd) != 'T')
+		return -ENOTTY;
+
+	switch (nr) {
+	case 0: { /* COMMON_DATA_CMD (520 bytes) */
+		struct xt_common_data *d;
+		int ret = 0;
+
+		d = kzalloc(sizeof(*d), GFP_KERNEL);
+		if (!d)
+			return -ENOMEM;
+		if (copy_from_user(d, (void __user *)arg,
+				   min_t(size_t, _IOC_SIZE(cmd), sizeof(*d)))) {
+			kfree(d);
+			return -EFAULT;
+		}
+		mutex_lock(&cd->xt_lock);
+		if (d->mode < XT_MAX_MODES) {
+			switch (d->cmd) {
+			case 0: /* SET_CUR_VALUE */
+			case 7: /* SET_LONG_VALUE */
+				cd->xt_mode_cur[d->mode] = d->data_buf[0];
+				if (cd->xt_ioctl_log_cnt < 25) {
+					cd->xt_ioctl_log_cnt++;
+					pr_emerg("K70TOUCH: xt_set#%u mode=%u val=%d\n",
+						 cd->xt_ioctl_log_cnt, d->mode, d->data_buf[0]);
+				}
+				break;
+			case 1: /* GET_CUR_VALUE */
+				d->data_buf[0] = cd->xt_mode_cur[d->mode];
+				d->data_len = 1;
+				break;
+			case 2: /* GET_DEF_VALUE */
+				d->data_buf[0] = cd->xt_mode_def[d->mode];
+				d->data_len = 1;
+				break;
+			case 3: /* GET_MIN_VALUE */
+				d->data_buf[0] = 0;
+				d->data_len = 1;
+				break;
+			case 4: /* GET_MAX_VALUE */
+				d->data_buf[0] = 100;
+				d->data_len = 1;
+				break;
+			case 5: /* GET_MODE_VALUE */
+				d->data_buf[0] = cd->xt_mode_cur[d->mode];
+				d->data_buf[1] = cd->xt_mode_def[d->mode];
+				d->data_buf[2] = 0;
+				d->data_buf[3] = 100;
+				d->data_len = 4;
+				break;
+			case 6: /* RESET_MODE */
+				cd->xt_mode_cur[d->mode] = cd->xt_mode_def[d->mode];
+				break;
+			default:
+				break;
+			}
+		}
+		mutex_unlock(&cd->xt_lock);
+		if (d->cmd >= 1 && d->cmd <= 5) {
+			if (copy_to_user((void __user *)arg, d,
+					 min_t(size_t, _IOC_SIZE(cmd), sizeof(*d))))
+				ret = -EFAULT;
+		}
+		kfree(d);
+		return ret;
+	}
+	case 1: { /* GET_HW_INFO (214 bytes) */
+		size_t sz = min_t(size_t, _IOC_SIZE(cmd), 256);
+		u8 *buf;
+		int ret = 0;
+
+		if (!sz)
+			sz = 214;
+		buf = kzalloc(sz, GFP_KERNEL);
+		if (!buf)
+			return -ENOMEM;
+		if (copy_to_user((void __user *)arg, buf, sz))
+			ret = -EFAULT;
+		kfree(buf);
+		return ret;
+	}
+	case 2: /* SELECT_MMAP_AREA */
+	case 3: /* SELECT_TOUCH_ID */
+	case 4: /* GET_FRAME_DATA_INDEX */
+	case 5: /* RAW_DATA_INDEX */
+		return 0;
+	default:
+		return 0;
+	}
+}
+
+static __poll_t xiaomi_touch_poll(struct file *filp, struct poll_table_struct *wait)
+{
+	struct goodix_berlin_core *cd = g_goodix_cd;
+
+	if (cd)
+		poll_wait(filp, &cd->xt_wq, wait);
+	return 0;
+}
+
+static ssize_t xiaomi_touch_read(struct file *filp, char __user *buf,
+				 size_t count, loff_t *ppos)
+{
+	struct goodix_berlin_core *cd = g_goodix_cd;
+
+	if (!cd)
+		return -ENODEV;
+	if (filp->f_flags & O_NONBLOCK)
+		return -EAGAIN;
+	if (wait_event_interruptible(cd->xt_wq, false))
+		return -ERESTARTSYS;
+	return 0;
+}
+
+static const struct file_operations xiaomi_touch_fops = {
+	.owner = THIS_MODULE,
+	.poll = xiaomi_touch_poll,
+	.read = xiaomi_touch_read,
+	.unlocked_ioctl = xiaomi_touch_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
+};
+
+static void goodix_xiaomi_touch_cleanup(void *data)
+{
+	struct goodix_berlin_core *cd = data;
+
+	if (cd->xt_misc_reg) {
+		misc_deregister(&cd->xt_misc);
+		cd->xt_misc_reg = false;
+	}
+	if (cd->touch_dev) {
+		device_unregister(cd->touch_dev);
+		cd->touch_dev = NULL;
+	}
+	if (cd->touch_class) {
+		class_destroy(cd->touch_class);
+		cd->touch_class = NULL;
+	}
+	if (g_goodix_cd == cd)
+		g_goodix_cd = NULL;
+}
+
+static void goodix_xiaomi_touch_init(struct goodix_berlin_core *cd)
+{
+	int ret;
+
+	mutex_init(&cd->xt_lock);
+	init_waitqueue_head(&cd->xt_wq);
+	atomic_set(&cd->fod_press_status, 0);
+	g_goodix_cd = cd;
+
+	cd->touch_class = class_create("touch");
+	if (IS_ERR(cd->touch_class)) {
+		pr_emerg("K70TOUCH: class_create(touch) failed rc=%ld\n",
+			 PTR_ERR(cd->touch_class));
+		cd->touch_class = NULL;
+	} else {
+		cd->touch_dev = device_create_with_groups(cd->touch_class, NULL,
+							  MKDEV(0, 0), cd,
+							  xiaomi_touch_dev_groups,
+							  "touch_dev");
+		if (IS_ERR(cd->touch_dev)) {
+			pr_emerg("K70TOUCH: touch_dev create failed rc=%ld\n",
+				 PTR_ERR(cd->touch_dev));
+			cd->touch_dev = NULL;
+		}
+	}
+
+	cd->xt_misc.minor = MISC_DYNAMIC_MINOR;
+	cd->xt_misc.name = "xiaomi-touch";
+	cd->xt_misc.fops = &xiaomi_touch_fops;
+	cd->xt_misc.mode = 0666;
+	ret = misc_register(&cd->xt_misc);
+	if (ret) {
+		pr_emerg("K70TOUCH: misc_register(xiaomi-touch) failed rc=%d\n", ret);
+	} else {
+		cd->xt_misc_reg = true;
+	}
+
+	devm_add_action_or_reset(cd->dev, goodix_xiaomi_touch_cleanup, cd);
+	pr_emerg("K70TOUCH: xiaomi-touch + /sys/class/touch/touch_dev/fod_press_status ready\n");
+}
 
 static bool goodix_berlin_checksum_valid(const u8 *data, int size)
 {
@@ -348,7 +702,13 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
 #undef ADVANCE_LE16_PARAMS
 
 	misc = (struct goodix_berlin_ic_info_misc *)&data[offset];
+	cd->cmd_addr = le32_to_cpu(misc->cmd_addr);
+	cd->frame_data_addr = le32_to_cpu(misc->frame_data_addr);
 	cd->touch_data_addr = le32_to_cpu(misc->touch_data_addr);
+	pr_emerg("K70TOUCH: ic_info cmd=0x%x frame=0x%x touch=0x%x head_len=%u pt_len=%u\n",
+		 cd->cmd_addr, cd->frame_data_addr, cd->touch_data_addr,
+		 le16_to_cpu(misc->touch_data_head_len),
+		 le16_to_cpu(misc->point_struct_len));
 
 	return 0;
 
@@ -413,6 +773,58 @@ static int goodix_berlin_get_ic_info(struct goodix_berlin_core *cd)
 	return 0;
 }
 
+static int goodix_berlin_send_cmd(struct goodix_berlin_core *cd, u8 cmd, u8 data0)
+{
+	u8 tx[16] = { 0 };
+	u8 rx[16] = { 0 };
+	u16 csum = (u16)(5 + cmd + data0);
+	int retry, err;
+
+	if (!cd->cmd_addr)
+		return -EINVAL;
+
+	tx[0] = 0x00;
+	tx[1] = 0x00;
+	tx[2] = 0x05;
+	tx[3] = cmd;
+	tx[4] = data0;
+	put_unaligned_le16(csum, &tx[5]);
+
+	err = regmap_raw_write(cd->regmap, cd->cmd_addr, tx, sizeof(tx));
+	if (err) {
+		pr_emerg("K70TOUCH: send_cmd(0x%02x,0x%02x) write err=%d\n", cmd, data0, err);
+		return err;
+	}
+
+	for (retry = 0; retry < 15; retry++) {
+		usleep_range(2000, 2200);
+		err = regmap_raw_read(cd->regmap, cd->cmd_addr, rx, sizeof(rx));
+		if (!err && rx[1] == 0x80) {
+			pr_emerg("K70TOUCH: send_cmd(0x%02x,0x%02x) ACK ok (retry=%d st=0x%02x)\n",
+				 cmd, data0, retry, rx[0]);
+			return 0;
+		}
+	}
+	pr_emerg("K70TOUCH: send_cmd(0x%02x,0x%02x) timeout err=%d rx=%*ph\n",
+		 cmd, data0, err, 8, rx);
+	return -ETIMEDOUT;
+}
+
+static int goodix_berlin_disable_thp(struct goodix_berlin_core *cd, bool note)
+{
+	int rc90 = goodix_berlin_send_cmd(cd, 0x90, 0x00);
+	int rc91 = goodix_berlin_send_cmd(cd, 0x91, 0x01);
+
+	if (note)
+		vermeer_ice_note("gt_htc(c90=%d,c91=%d,ca=%#x,ta=%#x); ",
+				 rc90, rc91, cd->cmd_addr, cd->touch_data_addr);
+	if (cd->frame_data_addr)
+		regmap_write(cd->regmap, cd->frame_data_addr, 0);
+	if (cd->touch_data_addr)
+		regmap_write(cd->regmap, cd->touch_data_addr, 0);
+	return rc90 ? rc90 : rc91;
+}
+
 static int goodix_berlin_get_remaining_contacts(struct goodix_berlin_core *cd,
 						int n)
 {
@@ -433,6 +845,8 @@ static int goodix_berlin_get_remaining_contacts(struct goodix_berlin_core *cd,
 	return 0;
 }
 
+#define GOODIX_BTN_INFO_FOD	0x152 /* 338: Xiaomi stock FOD key event */
+
 static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
 {
 	struct goodix_berlin_touch *touch_data =
@@ -440,6 +854,10 @@ static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
 	struct goodix_berlin_touch *t;
 	int i;
 	u8 type, id;
+	int fod_hit = 0;
+	u16 fod_x = 0, fod_y = 0;
+	u16 fod_w = 0;
+	int prev_fod = atomic_read(&cd->fod_press_status);
 
 	for (i = 0; i < n; i++) {
 		t = &touch_data[i];
@@ -460,15 +878,58 @@ static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
 		input_mt_slot(cd->input_dev, id);
 		input_mt_report_slot_state(cd->input_dev, MT_TOOL_FINGER, true);
 
-		touchscreen_report_pos(cd->input_dev, &cd->props,
-				       __le16_to_cpu(t->x), __le16_to_cpu(t->y),
-				       true);
-		input_report_abs(cd->input_dev, ABS_MT_TOUCH_MAJOR,
-				 __le16_to_cpu(t->w));
+		{
+			u16 rx = __le16_to_cpu(t->x);
+			u16 ry = __le16_to_cpu(t->y);
+			u16 rw = __le16_to_cpu(t->w);
+			u16 sx = rx, sy = ry;
+			u32 max_px = cd->props.max_x ? (cd->props.max_x / 10) : 1439;
+			u32 max_py = cd->props.max_y ? (cd->props.max_y / 10) : 3199;
+
+			if (cd->pt_log_cnt < 10) {
+				cd->pt_log_cnt++;
+				pr_emerg("K70TOUCH: pt#%u id=%u type=%u raw=(%u,%u) w=%u max=(%u,%u)\n",
+					 cd->pt_log_cnt, id, type, rx, ry, rw,
+					 cd->props.max_x, cd->props.max_y);
+			}
+			if (rx > max_px || ry > max_py) {
+				if (rx <= max_px * 10 + 10 && ry <= max_py * 10 + 10) {
+					sx = rx / 10;
+					sy = ry / 10;
+				} else {
+					sx = rx / 16;
+					sy = ry / 16;
+				}
+			}
+			/* Optical FOD sensor box: location=(596,2758) size=(248,248) center=(720,2882) */
+			if (sx >= 560 && sx <= 880 && sy >= 2720 && sy <= 3040) {
+				fod_hit = 1;
+				fod_x = sx;
+				fod_y = sy;
+				fod_w = clamp_t(u16, rw ? rw : 50, 20, 100);
+			}
+			/* Report 10x coords to match mfp-daemon TouchMonitorThread (/10) & stock goodix_core */
+			touchscreen_report_pos(cd->input_dev, &cd->props,
+					       (u32)sx * 10, (u32)sy * 10, true);
+			input_report_abs(cd->input_dev, ABS_MT_TOUCH_MAJOR, rw);
+			if (fod_hit) {
+				input_report_abs(cd->input_dev, ABS_MT_WIDTH_MAJOR, fod_w);
+				input_report_abs(cd->input_dev, ABS_MT_WIDTH_MINOR, fod_w);
+			}
+		}
+	}
+
+	if (fod_hit && !prev_fod) {
+		input_report_key(cd->input_dev, GOODIX_BTN_INFO_FOD, 1);
+	} else if (!fod_hit && prev_fod) {
+		input_report_key(cd->input_dev, GOODIX_BTN_INFO_FOD, 0);
+		input_report_abs(cd->input_dev, ABS_MT_WIDTH_MAJOR, 0);
+		input_report_abs(cd->input_dev, ABS_MT_WIDTH_MINOR, 0);
 	}
 
 	input_mt_sync_frame(cd->input_dev);
 	input_sync(cd->input_dev);
+	goodix_update_fod_press(cd, fod_hit, fod_x, fod_y);
 }
 
 static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
@@ -494,8 +955,8 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 		int len = touch_num * GOODIX_BERLIN_TOUCH_SIZE +
 			  GOODIX_BERLIN_CHECKSUM_SIZE;
 		if (!goodix_berlin_checksum_valid(cd->event.data, len)) {
-			dev_err(cd->dev, "touch data checksum error: %*ph\n",
-				len, cd->event.data);
+			pr_emerg("K70TOUCH: touch csum err n=%u len=%d data=%*ph\n",
+				 touch_num, len, min(len, 24), cd->event.data);
 			return;
 		}
 	}
@@ -510,6 +971,7 @@ static int goodix_berlin_request_handle_reset(struct goodix_berlin_core *cd)
 	gpiod_set_value_cansleep(cd->reset_gpio, 0);
 
 	msleep(GOODIX_BERLIN_NORMAL_RESET_DELAY_MS);
+	goodix_berlin_disable_thp(cd, false);
 
 	return 0;
 }
@@ -565,15 +1027,26 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
 		goto out;
 	}
 
-	if (cd->event.hdr.status == 0)
+	if (cd->irq_log_cnt < 8) {
+		cd->irq_log_cnt++;
+		pr_emerg("K70TOUCH: irq#%u hdr=%*ph data0=%*ph\n",
+			 cd->irq_log_cnt, (int)GOODIX_BERLIN_HEADER_SIZE,
+			 &cd->event.hdr, 8, cd->event.data);
+	}
+
+	if (cd->event.hdr.status == 0) {
+		if (cd->frame_data_addr)
+			regmap_write(cd->regmap, cd->frame_data_addr, 0);
 		goto out;
+	}
 
 	if (!goodix_berlin_checksum_valid((u8 *)&cd->event.hdr,
 					  GOODIX_BERLIN_HEADER_SIZE)) {
-		dev_warn_ratelimited(cd->dev,
-				     "touch head checksum error: %*ph\n",
-				     (int)GOODIX_BERLIN_HEADER_SIZE,
-				     &cd->event.hdr);
+		if (cd->irq_log_cnt < 16) {
+			cd->irq_log_cnt++;
+			pr_emerg("K70TOUCH: hdr csum err: %*ph\n",
+				 (int)GOODIX_BERLIN_HEADER_SIZE, &cd->event.hdr);
+		}
 		goto out_clear;
 	}
 
@@ -615,7 +1088,8 @@ static int goodix_berlin_input_dev_config(struct goodix_berlin_core *cd,
 	cd->input_dev = input_dev;
 	input_set_drvdata(input_dev, cd);
 
-	input_dev->name = "Goodix Berlin Capacitive TouchScreen";
+	/* Match Xiaomi mfp-daemon getTouchEventPath() EVIOCGNAME whitelist */
+	input_dev->name = "goodix_ts";
 	input_dev->phys = "input/ts";
 
 	input_dev->id = *id;
@@ -625,8 +1099,28 @@ static int goodix_berlin_input_dev_config(struct goodix_berlin_core *cd,
 	input_set_abs_params(cd->input_dev, ABS_MT_POSITION_Y,
 			     0, SZ_64K - 1, 0, 0);
 	input_set_abs_params(cd->input_dev, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
+	input_set_abs_params(cd->input_dev, ABS_MT_WIDTH_MAJOR, 0, 100, 0, 0);
+	input_set_abs_params(cd->input_dev, ABS_MT_WIDTH_MINOR, 0, 100, 0, 0);
+
+	/* Stock goodix_ts capabilities for HyperOS MiuiGxzwManager FOD detection */
+	input_set_capability(cd->input_dev, EV_KEY, GOODIX_BTN_INFO_FOD);
+	input_set_capability(cd->input_dev, EV_KEY, BTN_TOOL_FINGER);
+	input_set_capability(cd->input_dev, EV_KEY, KEY_GOTO);
+	input_set_capability(cd->input_dev, EV_KEY, KEY_POWER);
+	input_set_capability(cd->input_dev, EV_KEY, KEY_WAKEUP);
 
 	touchscreen_parse_properties(cd->input_dev, true, &cd->props);
+
+	/* Scale input axis range 10x (14399x31999) so Android InputReader maps
+	 * identically to 1440x3200 while mfp-daemon's (/10) gets exact screen coords. */
+	if (cd->props.max_x && cd->props.max_x < 4000) {
+		cd->props.max_x = (cd->props.max_x + 1) * 10 - 1;
+		input_abs_set_max(cd->input_dev, ABS_MT_POSITION_X, cd->props.max_x);
+	}
+	if (cd->props.max_y && cd->props.max_y < 8000) {
+		cd->props.max_y = (cd->props.max_y + 1) * 10 - 1;
+		input_abs_set_max(cd->input_dev, ABS_MT_POSITION_Y, cd->props.max_y);
+	}
 
 	error = input_mt_init_slots(cd->input_dev, GOODIX_BERLIN_MAX_TOUCH,
 				    INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
@@ -644,6 +1138,7 @@ static int goodix_berlin_suspend(struct device *dev)
 {
 	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
 
+	goodix_update_fod_press(cd, 0, 0, 0);
 	disable_irq(cd->irq);
 	goodix_berlin_power_off(cd);
 
@@ -659,6 +1154,7 @@ static int goodix_berlin_resume(struct device *dev)
 	if (error)
 		return error;
 
+	goodix_berlin_disable_thp(cd, false);
 	enable_irq(cd->irq);
 
 	return 0;
@@ -755,6 +1251,8 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 
 	error = goodix_berlin_power_on(cd);
 	if (error) {
+		vermeer_ice_note("goodix(step=pwr,rc=%d); ", error);
+		pr_err("K70TOUCH: goodix power_on failed rc=%d\n", error);
 		dev_err(dev, "failed power on");
 		return error;
 	}
@@ -765,18 +1263,39 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 
 	error = goodix_berlin_read_version(cd);
 	if (error) {
+		vermeer_ice_note("goodix(step=ver,rc=%d); ", error);
+		pr_err("K70TOUCH: goodix read_version failed rc=%d\n", error);
 		dev_err(dev, "failed to get version info");
 		return error;
 	}
 
 	error = goodix_berlin_get_ic_info(cd);
 	if (error) {
+		vermeer_ice_note("goodix(step=ic,rc=%d); ", error);
+		pr_err("K70TOUCH: goodix get_ic_info failed rc=%d\n", error);
 		dev_err(dev, "invalid ic info, abort");
 		return error;
 	}
 
+	/* Xiaomi Vermeer GT9916 boots in THP raw-frame mode; disable THP (0x90 0x00)
+	 * and enable on-chip coordinate reporting (0x91 0x01) per stock goodix_htc_enable(0). */
+	goodix_berlin_disable_thp(cd, true);
+
+	/* Read 8-byte panel lockdown info from 0x10030 per stock goodix_ts_get_lockdown_info() */
+	{
+		int lrc = regmap_raw_read(cd->regmap, 0x00010030,
+					  cd->lockdown_info,
+					  sizeof(cd->lockdown_info));
+		if (!lrc && (cd->lockdown_info[0] || cd->lockdown_info[1]))
+			cd->lockdown_valid = true;
+		pr_emerg("K70TOUCH: lockdown rc=%d valid=%d bytes=%*ph\n",
+			 lrc, cd->lockdown_valid ? 1 : 0, 8, cd->lockdown_info);
+	}
+
 	error = goodix_berlin_input_dev_config(cd, id);
 	if (error) {
+		vermeer_ice_note("goodix(step=in,rc=%d); ", error);
+		pr_err("K70TOUCH: goodix input_dev_config failed rc=%d\n", error);
 		dev_err(dev, "failed set input device");
 		return error;
 	}
@@ -784,12 +1303,17 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 	error = devm_request_threaded_irq(dev, cd->irq, NULL, goodix_berlin_irq,
 					  IRQF_ONESHOT, "goodix-berlin", cd);
 	if (error) {
+		vermeer_ice_note("goodix(step=irq,rc=%d); ", error);
+		pr_err("K70TOUCH: goodix request_irq failed rc=%d\n", error);
 		dev_err(dev, "request threaded irq failed: %d\n", error);
 		return error;
 	}
 
 	dev_set_drvdata(dev, cd);
+	goodix_xiaomi_touch_init(cd);
 
+	vermeer_ice_note("goodix(pid=%.4s,rc=0); ", cd->fw_version.patch_pid);
+	pr_info("K70TOUCH: goodix probed pid=%.4s\n", cd->fw_version.patch_pid);
 	dev_dbg(dev, "Goodix Berlin %s Touchscreen Controller",
 		cd->fw_version.patch_pid);
 

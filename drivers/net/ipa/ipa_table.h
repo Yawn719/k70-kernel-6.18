@@ -30,7 +30,7 @@ bool ipa_table_hash_support(struct ipa *ipa);
  * @ipa:	IPA pointer
  * @modem:	Whether to reset modem or AP entries
  */
-void ipa_table_reset(struct ipa *ipa, bool modem);
+int ipa_table_reset(struct ipa *ipa, bool modem);
 
 /**
  * ipa_table_hash_flush() - Synchronize hashed filter and route updates

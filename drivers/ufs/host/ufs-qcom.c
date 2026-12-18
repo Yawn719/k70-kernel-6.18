@@ -20,6 +20,7 @@
 #include <linux/units.h>
 
 #include <soc/qcom/ice.h>
+#include <linux/vermeer_diag.h>
 
 #include <ufs/ufshcd.h>
 #include <ufs/ufshci.h>
@@ -211,9 +212,13 @@ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
 						       REG_UFS_CRYPTOCAP +
 						       i * sizeof(__le32)));
 		if (cap.algorithm_id == UFS_CRYPTO_ALG_AES_XTS &&
-		    cap.key_size == UFS_CRYPTO_KEY_SIZE_256)
+		    cap.key_size == UFS_CRYPTO_KEY_SIZE_256) {
+			dev_info(dev, "K70ICE: UFS CRYPTOCAP[%d] AES-256-XTS sdus=%#x\n",
+				 i, cap.sdus_mask);
+			vermeer_ice_note("cap[%d]=%#x; ", i, cap.sdus_mask);
 			profile->modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS] |=
 				cap.sdus_mask * 512;
+		}
 	}
 
 	hba->caps |= UFSHCD_CAP_CRYPTO;

@@ -1023,6 +1023,21 @@ config LEDS_ACER_A500
 source "drivers/leds/blink/Kconfig"
 
 comment "Flash and Torch LED drivers"
+config LEDS_QTI_FLASH
+	tristate "Support for QTI Flash LEDs"
+	depends on LEDS_CLASS_FLASH
+	depends on MFD_SPMI_PMIC
+	select LEDS_TRIGGERS
+	help
+	  This driver supports flash LED peripheral that is present on
+	  some Qualcomm Technologies, Inc. PMICs (e.g. PM8350C).  It can
+	  configure the flash LED target current for several independent
+	  channels. It also supports various over current and over
+	  temperature mitigation features.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called leds-qti-flash.
+
 source "drivers/leds/flash/Kconfig"
 
 comment "RGB LED drivers"

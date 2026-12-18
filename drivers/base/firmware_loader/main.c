@@ -471,6 +471,9 @@ static int fw_decompress_xz(struct device *dev, struct fw_priv *fw_priv,
 #define CUSTOM_FW_PATH_COUNT	10
 #define PATH_SIZE		255
 static char fw_path_para[CUSTOM_FW_PATH_COUNT][PATH_SIZE];
+bool vermeer_fw_ready;
+EXPORT_SYMBOL_GPL(vermeer_fw_ready);
+
 static const char * const fw_path[] = {
 	fw_path_para[0],
 	fw_path_para[1],
@@ -482,6 +485,9 @@ static const char * const fw_path[] = {
 	fw_path_para[7],
 	fw_path_para[8],
 	fw_path_para[9],
+	"/odm/firmware",
+	"/vendor/firmware",
+	"/vendor/firmware_mnt/image",
 	"/lib/firmware/updates/" UTS_RELEASE,
 	"/lib/firmware/updates",
 	"/lib/firmware/" UTS_RELEASE,

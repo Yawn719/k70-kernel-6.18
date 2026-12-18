@@ -88,6 +88,9 @@ int gdsc_register(struct gdsc_desc *desc, struct reset_controller_dev *,
 		  struct regmap *);
 void gdsc_unregister(struct gdsc_desc *desc);
 int gdsc_gx_do_nothing_enable(struct generic_pm_domain *domain);
+int qcom_gdsc_set_hwctrl(struct gdsc *sc, bool en);
+struct device *qcom_gdsc_get_camcc_pd(unsigned int idx);
+struct device *qcom_gdsc_get_videocc_pd(unsigned int idx);
 #else
 static inline int gdsc_register(struct gdsc_desc *desc,
 				struct reset_controller_dev *rcdev,
@@ -97,5 +100,17 @@ static inline int gdsc_register(struct gdsc_desc *desc,
 }
 
 static inline void gdsc_unregister(struct gdsc_desc *desc) {};
+static inline int qcom_gdsc_set_hwctrl(struct gdsc *sc, bool en)
+{
+	return -ENOSYS;
+}
+static inline struct device *qcom_gdsc_get_camcc_pd(unsigned int idx)
+{
+	return NULL;
+}
+static inline struct device *qcom_gdsc_get_videocc_pd(unsigned int idx)
+{
+	return NULL;
+}
 #endif /* CONFIG_QCOM_GDSC */
 #endif /* __QCOM_GDSC_H__ */

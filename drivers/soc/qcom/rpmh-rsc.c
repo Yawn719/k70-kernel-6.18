@@ -1142,6 +1142,11 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(&pdev->dev, drv);
 	drv->dev = &pdev->dev;
+	dev_info(&pdev->dev, "K70RPMH: rsc probe solver=%u pm_domain=%d\n", solver_config, !!pdev->dev.pm_domain);
+	{
+		extern void k70_rpmh_register_ctrlr(struct rpmh_ctrlr *ctrlr);
+		k70_rpmh_register_ctrlr(&drv->client);
+	}
 
 	return devm_of_platform_populate(&pdev->dev);
 }

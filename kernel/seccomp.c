@@ -1285,6 +1285,12 @@ static int __seccomp_filter(int this_syscall, const bool recheck_after_trace)
 		goto skip;
 
 	case SECCOMP_RET_TRAP:
+		{
+			static atomic_t k70_trap_n = ATOMIC_INIT(0);
+			if (atomic_inc_return(&k70_trap_n) <= 20)
+				pr_emerg("K70SECCOMP: trap comm=%s grp=%s pid=%d syscall=%d action=%#x\n",
+					 current->comm, current->group_leader->comm, task_tgid_nr(current), this_syscall, action);
+		}
 		/* Show the handler the original registers. */
 		syscall_rollback(current, current_pt_regs());
 		/* Let the filter pass back 16 bits of data. */
@@ -1355,6 +1361,12 @@ static int __seccomp_filter(int this_syscall, const bool recheck_after_trace)
 	case SECCOMP_RET_KILL_THREAD:
 	case SECCOMP_RET_KILL_PROCESS:
 	default:
+		{
+			static atomic_t k70_kill_n = ATOMIC_INIT(0);
+			if (atomic_inc_return(&k70_kill_n) <= 20)
+				pr_emerg("K70SECCOMP: kill comm=%s grp=%s pid=%d syscall=%d action=%#x\n",
+					 current->comm, current->group_leader->comm, task_tgid_nr(current), this_syscall, action);
+		}
 		current->seccomp.mode = SECCOMP_MODE_DEAD;
 		seccomp_log(this_syscall, SIGSYS, action, true);
 		/* Dump core only if this is the last remaining thread. */

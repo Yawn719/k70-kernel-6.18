@@ -1,0 +1,16 @@
+load_order	group	module	vermagic	dependencies	sha256
+1	ipa_modules	ipa_fmwk.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64		75171f35c04bb46967af885718004551f9dce24ec0ee845e18481b10a58e40df
+2	ipa_modules	gsim.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64		e2028d8a8f09fb8507dc42805613e24a51d1288fe684b75cde21a66cbe53f375
+3	ipa_modules	ipam.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64	gsim,ipa_fmwk	525f827d950c92df61a8c9f46e64da26a0f89b07984325d7483bfa5124ea1461
+4	ipa_modules	rmnet_ctl.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64	ipa_fmwk	3c5fd93378646c3793924fd9ed6f3594a5d3ee76d00472a6a21a20c06daa4d92
+5	ipa_modules	rmnet_core.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64	rmnet_ctl,ipa_fmwk	073216ac7a9b369764ed09dffdfb21500ec33e6cf7ca9c066eb81fb469103ebc
+6	ipa_modules	rndisipam.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64	ipa_fmwk,ipam	97263908a33a210008dec8ddc06174ac057c4c08e75729f9028637611896ef3f
+7	ipa_modules	ipa_clientsm.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64	ipam,ipa_fmwk,rndisipam	eba336cbe39ade2b701946f44f08876dca2b9d9f579efc9df6791d101d607d8e
+8	ipa_modules	ipanetm.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64	ipam	649f0fc7fe3adb3181b42f9f712b1185a18a2a64a7388ba3da482293abf16cee
+9	camera_modules	qcom_ipc_lite.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64		76691ce36977c975f73bf3b9f90ff7390bf4335839553b65737ece87b597426d
+10	camera_modules	synx-driver.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64	qcom_ipc_lite	b2ae33768d1a7a0d6a765d1c3fe2a8efbaa2a06e8b1b54741d88782a0a7c5d23
+11	camera_modules	cameralog.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64		7453461b83197d9c60690a9a884eb26f7fd74504fa1bc64605aed429df1f125f
+12	camera_modules	msm-mmrm.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64		c3dcd02b104906aa04cdf39e6afc819202eaffe46673d8eaf877452a33611e6e
+13	camera_modules	camera.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64	msm-mmrm,synx-driver	bd835c4bea259897762e28ddc1fb28efeabf5b5944f7a4217afb9d6fcb90bcde
+14	camera_modules	msm-eva.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64	msm-mmrm,synx-driver	8e7650be55d6313aca76a50e0656d8c6ac14cdab8afc9dbaa7e305501d0a03c6
+15	camera_modules	msm_video.ko	6.18.32-android17-5-vermeer-ramdiag SMP preempt mod_unload modversions aarch64	msm-mmrm	e7db089ea8d7a80225189cbdd2874404bd112555e2547784e7f275f31a8032ca

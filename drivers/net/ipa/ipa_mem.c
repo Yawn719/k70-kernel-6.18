@@ -337,6 +337,8 @@ int ipa_mem_config(struct ipa *ipa)
 
 	/* Make sure the end is within the region's mapped space */
 	mem_size = 8 * reg_decode(reg, MEM_SIZE, val);
+	pr_emerg("K70MODEM: ipa_mem_config mem_offset=0x%x mem_size=0x%x mapped=0x%x\n",
+		 ipa->mem_offset, mem_size, ipa->mem_size);
 
 	/* If the sizes don't match, issue a warning */
 	if (ipa->mem_offset + mem_size < ipa->mem_size) {
@@ -430,9 +432,7 @@ int ipa_mem_zero_modem(struct ipa *ipa)
 	ipa_mem_zero_region_add(trans, IPA_MEM_MODEM_PROC_CTX);
 	ipa_mem_zero_region_add(trans, IPA_MEM_MODEM);
 
-	gsi_trans_commit_wait(trans);
-
-	return 0;
+	return gsi_trans_commit_wait_timeout(trans);
 }
 
 /**
@@ -587,6 +587,8 @@ static int ipa_smem_init(struct ipa *ipa, size_t size)
 
 	ipa->smem_iova = iova;
 	ipa->smem_size = size;
+	pr_emerg("K70MODEM: ipa_smem_init OK actual=%zu addr=%pa phys=%pa iova=0x%lx map_sz=%zu\n",
+		 actual, &addr, &phys, iova, size);
 
 	return 0;
 }

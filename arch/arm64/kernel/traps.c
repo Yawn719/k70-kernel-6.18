@@ -23,6 +23,7 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/debug.h>
 #include <linux/sched/task_stack.h>
+#include <linux/vermeer_diag.h>
 #include <linux/sizes.h>
 #include <linux/syscalls.h>
 #include <linux/mm_types.h>
@@ -225,12 +226,15 @@ void die(const char *str, struct pt_regs *regs, long err)
 	add_taint(TAINT_DIE, LOCKDEP_NOW_UNRELIABLE);
 	oops_exit();
 
+	raw_spin_unlock_irqrestore(&die_lock, flags);
+
+	if (!in_interrupt() && !irqs_disabled() && !in_atomic())
+		vermeer_logfs_flush_now();
+
 	if (in_interrupt())
 		panic("%s: Fatal exception in interrupt", str);
 	if (panic_on_oops)
 		panic("%s: Fatal exception", str);
-
-	raw_spin_unlock_irqrestore(&die_lock, flags);
 
 	if (ret != NOTIFY_STOP)
 		make_task_dead(SIGSEGV);

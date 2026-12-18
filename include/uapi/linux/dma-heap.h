@@ -19,7 +19,11 @@
 #define DMA_HEAP_VALID_FD_FLAGS (O_CLOEXEC | O_ACCMODE)
 
 /* Currently no heap flags */
-#define DMA_HEAP_VALID_HEAP_FLAGS (0ULL)
+/*
+ * K70SEC: allow the secure (qcom,secure-pixel / qcom,secure-non-pixel) heaps
+ * to receive the protected-VMID selector in heap_flags.
+ */
+#define DMA_HEAP_VALID_HEAP_FLAGS (0xffULL)
 
 /**
  * struct dma_heap_allocation_data - metadata passed from userspace for

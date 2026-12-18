@@ -18,6 +18,7 @@
 #include "clk-regmap-divider.h"
 #include "common.h"
 #include "gdsc.h"
+#include <linux/vermeer_diag.h>
 #include "reset.h"
 
 enum {
@@ -579,7 +580,11 @@ static int gpu_cc_sm8550_probe(struct platform_device *pdev)
 	qcom_branch_set_clk_en(regmap, 0x9004); /* GPU_CC_CXO_AON_CLK */
 	qcom_branch_set_clk_en(regmap, 0x900c); /* GPU_CC_DEMET_CLK */
 
-	return qcom_cc_really_probe(&pdev->dev, &gpu_cc_sm8550_desc, regmap);
+	{
+		int rc = qcom_cc_really_probe(&pdev->dev, &gpu_cc_sm8550_desc, regmap);
+		vermeer_ice_note("gpucc(rc=%d); ", rc);
+		return rc;
+	}
 }
 
 static struct platform_driver gpu_cc_sm8550_driver = {

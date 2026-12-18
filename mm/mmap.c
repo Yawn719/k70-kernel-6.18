@@ -22,6 +22,8 @@
 #include <linux/capability.h>
 #include <linux/init.h>
 #include <linux/file.h>
+#include <linux/dma-buf.h>
+#include <linux/vermeer_diag.h>
 #include <linux/fs.h>
 #include <linux/personality.h>
 #include <linux/security.h>
@@ -627,6 +629,14 @@ unsigned long ksys_mmap_pgoff(unsigned long addr, unsigned long len,
 	}
 
 	retval = vm_mmap_pgoff(file, addr, len, prot, flags, pgoff);
+	if (file && is_dma_buf_file(file) &&
+	    vermeer_diag_current_target() == VERMEER_DIAG_KEYMINT) {
+		const struct dma_buf *dmabuf = file->private_data;
+
+		pr_info_ratelimited("K70KMM: pid=%d %s ino=%lu len=%lu prot=%#lx rc=%ld\n",
+				    task_tgid_nr(current), dmabuf->exp_name, file_inode(file)->i_ino,
+				    len, prot, IS_ERR_VALUE(retval) ? (long)retval : 0L);
+	}
 out_fput:
 	if (file)
 		fput(file);

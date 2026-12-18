@@ -6,6 +6,7 @@
  *             http://www.samsung.com/
  */
 #include <linux/fs.h>
+#include <linux/vermeer_diag.h>
 #include <linux/f2fs_fs.h>
 #include <linux/stat.h>
 #include <linux/writeback.h>
@@ -2856,10 +2857,15 @@ static int f2fs_ioc_get_encryption_policy_ex(struct file *filp,
 
 static int f2fs_ioc_add_encryption_key(struct file *filp, unsigned long arg)
 {
-	if (!f2fs_sb_has_encrypt(F2FS_I_SB(file_inode(filp))))
-		return -EOPNOTSUPP;
+	int ret;
 
-	return fscrypt_ioctl_add_key(filp, (void __user *)arg);
+	if (!f2fs_sb_has_encrypt(F2FS_I_SB(file_inode(filp))))
+		ret = -EOPNOTSUPP;
+	else
+		ret = fscrypt_ioctl_add_key(filp, (void __user *)arg);
+	vermeer_ice_note("f2fs_add_key(caller=%s,dev=%s,rc=%d); ",
+			 current->group_leader->comm, file_inode(filp)->i_sb->s_id, ret);
+	return ret;
 }
 
 static int f2fs_ioc_remove_encryption_key(struct file *filp, unsigned long arg)

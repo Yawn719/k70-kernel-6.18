@@ -158,7 +158,138 @@ static void rmnet_get_stats64(struct net_device *dev,
 	s->tx_dropped = total_stats.tx_drops;
 }
 
+
+/* ---- QTI RMNET ioctl ABI for the virtual (logical) net devices ----
+ * Stock netmgrd drives rmnet_dataN through these ioctls during link setup;
+ * mainline rmnet only implements the rtnetlink path, so provide the subset
+ * needed for bring-up (address family, QoS, flow control, data format).
+ */
+#define RMNET_IOCTL_SET_LLP_ETHERNET		0x89F1
+#define RMNET_IOCTL_SET_LLP_IP			0x89F2
+#define RMNET_IOCTL_GET_LLP			0x89F3
+#define RMNET_IOCTL_SET_QOS_ENABLE		0x89F4
+#define RMNET_IOCTL_SET_QOS_DISABLE		0x89F5
+#define RMNET_IOCTL_GET_QOS			0x89F6
+#define RMNET_IOCTL_GET_OPMODE			0x89F7
+#define RMNET_IOCTL_OPEN			0x89F8
+#define RMNET_IOCTL_CLOSE			0x89F9
+#define RMNET_IOCTL_FLOW_ENABLE			0x89FA
+#define RMNET_IOCTL_FLOW_DISABLE		0x89FB
+#define RMNET_IOCTL_FLOW_SET_HNDL		0x89FC
+#define RMNET_IOCTL_EXTENDED			0x89FD
+#define RMNET_IOCTL_EXTENDED_V2			0x89FE
+
+#define RMNET_IOCTL_EXT_GET_SUPPORTED_FEATURES	0x0000
+#define RMNET_IOCTL_EXT_SET_MRU			0x0001
+#define RMNET_IOCTL_EXT_GET_MRU			0x0002
+#define RMNET_IOCTL_EXT_GET_EPID		0x0003
+#define RMNET_IOCTL_EXT_GET_DRIVER_NAME		0x0004
+#define RMNET_IOCTL_EXT_ADD_MUX_CHANNEL		0x0005
+#define RMNET_IOCTL_EXT_SET_EGRESS_DATA_FORMAT	0x0006
+#define RMNET_IOCTL_EXT_SET_INGRESS_DATA_FORMAT	0x0007
+#define RMNET_IOCTL_EXT_GET_EP_PAIR		0x0010
+#define RMNET_IOCTL_EXT_SET_SLEEP_STATE		0x0014
+#define RMNET_IOCTL_EXT_SET_XLAT_DEV_INFO	0x0015
+#define RMNET_IOCTL_EXT_GET_SG_SUPPORT		0x0017
+#define RMNET_IOCTL_EXT_SET_OFFLOAD		0x0018
+#define RMNET_IOCTL_EXT_GET_MTU			0x0019
+#define RMNET_IOCTL_EXT_SET_MTU			0x0020
+#define RMNET_IOCTL_EXT_GET_EPID_LL		0x0021
+#define RMNET_IOCTL_EXT_GET_EP_PAIR_LL		0x0022
+
+struct rmnet_qti_ioctl_ext {
+	u32 extended_ioctl;
+	union {
+		u32 data;
+		char if_name[16];
+		struct {
+			u32 consumer_pipe_num;
+			u32 producer_pipe_num;
+		} ep_pair;
+		struct {
+			u32 flags;
+			u8 mux_id;
+		} offload_params;
+		u8 raw[20];
+	} u;
+};
+
+static int rmnet_vnd_siocdevprivate(struct net_device *dev, struct ifreq *ifr,
+				    void __user *data, int cmd)
+{
+	struct rmnet_qti_ioctl_ext ext;
+	u32 val = 2;	/* IP mode */
+	static atomic_t log_n = ATOMIC_INIT(0);
+
+	if (atomic_inc_return(&log_n) <= 40)
+		pr_emerg("K70MODEM: rmnet_vnd_ioctl %s cmd=0x%x\n",
+			 dev->name, cmd);
+
+	switch (cmd) {
+	case RMNET_IOCTL_SET_LLP_ETHERNET:
+	case RMNET_IOCTL_SET_LLP_IP:
+	case RMNET_IOCTL_SET_QOS_ENABLE:
+	case RMNET_IOCTL_SET_QOS_DISABLE:
+	case RMNET_IOCTL_OPEN:
+	case RMNET_IOCTL_CLOSE:
+	case RMNET_IOCTL_FLOW_SET_HNDL:
+		return 0;
+
+	case RMNET_IOCTL_FLOW_ENABLE:
+	case RMNET_IOCTL_FLOW_DISABLE:
+		return rmnet_vnd_do_flow_control(dev, 1);
+
+	case RMNET_IOCTL_GET_LLP:
+	case RMNET_IOCTL_GET_OPMODE:
+		return copy_to_user(data, &val, sizeof(val)) ? -EFAULT : 0;
+
+	case RMNET_IOCTL_GET_QOS:
+		val = 0;
+		return copy_to_user(data, &val, sizeof(val)) ? -EFAULT : 0;
+
+	case RMNET_IOCTL_EXTENDED:
+		if (copy_from_user(&ext, data, sizeof(ext)))
+			return -EFAULT;
+		switch (ext.extended_ioctl) {
+		case RMNET_IOCTL_EXT_GET_SUPPORTED_FEATURES:
+			ext.u.data = 0x7;
+			break;
+		case RMNET_IOCTL_EXT_GET_MRU:
+			ext.u.data = 1000;
+			break;
+		case RMNET_IOCTL_EXT_GET_EPID:
+			ext.u.data = 1;
+			break;
+		case RMNET_IOCTL_EXT_GET_DRIVER_NAME:
+			memset(ext.u.if_name, 0, sizeof(ext.u.if_name));
+			strscpy(ext.u.if_name, "ipa", sizeof(ext.u.if_name));
+			break;
+		case RMNET_IOCTL_EXT_GET_EP_PAIR:
+			ext.u.ep_pair.consumer_pipe_num = 2;
+			ext.u.ep_pair.producer_pipe_num = 24;
+			break;
+		case RMNET_IOCTL_EXT_GET_SG_SUPPORT:
+			ext.u.data = 1;
+			break;
+		case RMNET_IOCTL_EXT_GET_EPID_LL:
+		case RMNET_IOCTL_EXT_GET_EP_PAIR_LL:
+			return -EOPNOTSUPP;
+		default:
+			return 0;
+		}
+		return copy_to_user(data, &ext, sizeof(ext)) ? -EFAULT : 0;
+
+	case RMNET_IOCTL_EXTENDED_V2:
+		/* The data format negotiation is handled on the physical dev. */
+		return 0;
+
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
 static const struct net_device_ops rmnet_vnd_ops = {
+	.ndo_siocdevprivate = rmnet_vnd_siocdevprivate,
 	.ndo_start_xmit = rmnet_vnd_start_xmit,
 	.ndo_change_mtu = rmnet_vnd_change_mtu,
 	.ndo_get_iflink = rmnet_vnd_get_iflink,

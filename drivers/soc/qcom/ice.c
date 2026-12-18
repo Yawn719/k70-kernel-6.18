@@ -19,8 +19,10 @@
 #include <linux/xarray.h>
 
 #include <linux/firmware/qcom/qcom_scm.h>
+#include <linux/vermeer_diag.h>
 
 #include <soc/qcom/ice.h>
+#include <soc/qcom/tme-hwkm.h>
 
 #define AES_256_XTS_KEY_SIZE			64   /* for raw keys only */
 #define QCOM_ICE_HWKM_WRAPPED_KEY_SIZE		100  /* assuming HWKM v2 */
@@ -64,6 +66,10 @@ union crypto_cfg {
 #define QCOM_ICE_REG_HWKM_TZ_KM_CTL		(HWKM_OFFSET + 0x1000)
 #define QCOM_ICE_HWKM_DISABLE_CRC_CHECKS_VAL	(BIT(1) | BIT(2))
 
+#define QCOM_ICE_REG_HWKM_TZ_TPKEY_CTL		(HWKM_OFFSET + 0x101c)
+#define QCOM_ICE_HWKM_TPKEY_ENABLE		BIT(8)
+#define QCOM_ICE_HWKM_TPKEY_RECEIVE		0x18c
+#define QCOM_ICE_REG_HWKM_TZ_TPKEY_STATUS	(HWKM_OFFSET + 0x1020)
 #define QCOM_ICE_REG_HWKM_TZ_KM_STATUS		(HWKM_OFFSET + 0x1004)
 #define QCOM_ICE_HWKM_KT_CLEAR_DONE		BIT(0)
 #define QCOM_ICE_HWKM_BOOT_CMD_LIST0_DONE	BIT(1)
@@ -86,7 +92,7 @@ union crypto_cfg {
 #define qcom_ice_readl(engine, reg)	\
 	readl((engine)->base + (reg))
 
-static bool qcom_ice_use_wrapped_keys;
+static bool qcom_ice_use_wrapped_keys = true;
 module_param_named(use_wrapped_keys, qcom_ice_use_wrapped_keys, bool, 0660);
 MODULE_PARM_DESC(use_wrapped_keys,
 		 "Support wrapped keys instead of raw keys, if available on the platform");
@@ -98,6 +104,7 @@ struct qcom_ice {
 	struct clk *core_clk;
 	struct clk *iface_clk;
 	bool use_hwkm;
+	bool use_hwkm_v0;
 	bool hwkm_init_complete;
 };
 
@@ -146,12 +153,20 @@ static bool qcom_ice_check_supported(struct qcom_ice *ice)
 	 * advertise support for raw keys or wrapped keys, HWKM cannot be used
 	 * unconditionally.  A module parameter is used to opt into using it.
 	 */
-	if ((major >= 4 ||
+	if (major >= 4 && qcom_ice_use_wrapped_keys) {
+		ice->use_hwkm = true;
+		ice->use_hwkm_v0 = true;
+		dev_info(dev, "K70ICE: Using HWKM v0 direct (ICE v%d.%d.%d).\n",
+			 major, minor, step);
+		vermeer_ice_note("ice=v%d.%d.%d(hwkm_v0); ", major, minor, step);
+	} else if ((major >= 4 ||
 	     (major == 3 && (minor >= 3 || (minor == 2 && step >= 1)))) &&
 	    qcom_scm_has_wrapped_key_support()) {
 		if (qcom_ice_use_wrapped_keys) {
-			dev_info(dev, "Using HWKM. Supporting wrapped keys only.\n");
 			ice->use_hwkm = true;
+			ice->use_hwkm_v0 = qcom_scm_has_wrapped_key_v0_support();
+			dev_info(dev, "K70ICE: Using HWKM (v0=%d). Supporting wrapped keys only.\n",
+				 ice->use_hwkm_v0);
 		} else {
 			dev_info(dev, "Not using HWKM. Supporting raw keys only.\n");
 		}
@@ -212,7 +227,7 @@ static int qcom_ice_wait_bist_status(struct qcom_ice *ice)
 		return err;
 	}
 
-	if (ice->use_hwkm &&
+	if (ice->use_hwkm && !ice->use_hwkm_v0 &&
 	    qcom_ice_readl(ice, QCOM_ICE_REG_HWKM_TZ_KM_STATUS) !=
 	    (QCOM_ICE_HWKM_KT_CLEAR_DONE |
 	     QCOM_ICE_HWKM_BOOT_CMD_LIST0_DONE |
@@ -228,12 +243,38 @@ static int qcom_ice_wait_bist_status(struct qcom_ice *ice)
 	return 0;
 }
 
-static void qcom_ice_hwkm_init(struct qcom_ice *ice)
+static int qcom_ice_hwkm_set_transport_key(struct qcom_ice *ice)
+{
+	u32 ctl, status;
+	int ret;
+
+	if (!of_property_present(ice->dev->of_node, "qcom,hwkm-tme"))
+		return 0;
+
+	ctl = qcom_ice_readl(ice, QCOM_ICE_REG_HWKM_TZ_TPKEY_CTL);
+	qcom_ice_writel(ice, ctl & ~QCOM_ICE_HWKM_TPKEY_ENABLE,
+			QCOM_ICE_REG_HWKM_TZ_TPKEY_CTL);
+	wmb();
+	qcom_ice_writel(ice, QCOM_ICE_HWKM_TPKEY_RECEIVE,
+			QCOM_ICE_REG_HWKM_TZ_TPKEY_CTL);
+	wmb();
+	ret = qcom_tme_hwkm_broadcast(ice->dev);
+	status = qcom_ice_readl(ice, QCOM_ICE_REG_HWKM_TZ_TPKEY_STATUS);
+	ctl = qcom_ice_readl(ice, QCOM_ICE_REG_HWKM_TZ_TPKEY_CTL);
+	qcom_ice_writel(ice, ctl & ~QCOM_ICE_HWKM_TPKEY_ENABLE,
+			QCOM_ICE_REG_HWKM_TZ_TPKEY_CTL);
+	wmb();
+	vermeer_ice_note("tpkey_broadcast(rc=%d,st=%#x); ", ret, status);
+	return ret;
+}
+
+static int qcom_ice_hwkm_init(struct qcom_ice *ice)
 {
 	u32 regval;
+	int ret;
 
 	if (!ice->use_hwkm)
-		return;
+		return 0;
 
 	BUILD_BUG_ON(QCOM_ICE_HWKM_WRAPPED_KEY_SIZE >
 		     BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE);
@@ -246,10 +287,20 @@ static void qcom_ice_hwkm_init(struct qcom_ice *ice)
 	regval = qcom_ice_readl(ice, QCOM_ICE_REG_CONTROL);
 	regval &= ~QCOM_ICE_LEGACY_MODE_ENABLED;
 	qcom_ice_writel(ice, regval, QCOM_ICE_REG_CONTROL);
+	wmb();
 
-	/* Disable CRC checks.  This HWKM feature is not used. */
-	qcom_ice_writel(ice, QCOM_ICE_HWKM_DISABLE_CRC_CHECKS_VAL,
-			QCOM_ICE_REG_HWKM_TZ_KM_CTL);
+	/* Disable CRC checks / enable HWKM control. */
+	if (ice->use_hwkm_v0) {
+		u32 st = qcom_ice_readl(ice, QCOM_ICE_REG_HWKM_TZ_KM_STATUS);
+		u32 ctl = qcom_ice_readl(ice, QCOM_ICE_REG_HWKM_TZ_KM_CTL);
+		dev_info(ice->dev, "K70ICE: hwkm_init v0 status=%#x ctl=%#x\n", st, ctl);
+		vermeer_ice_note("hwkm_init(st=%#x,ctl=%#x); ", st, ctl);
+		qcom_ice_writel(ice, ctl & ~BIT(0), QCOM_ICE_REG_HWKM_TZ_KM_CTL);
+		wmb();
+	} else {
+		qcom_ice_writel(ice, QCOM_ICE_HWKM_DISABLE_CRC_CHECKS_VAL,
+				QCOM_ICE_REG_HWKM_TZ_KM_CTL);
+	}
 
 	/*
 	 * Allow the HWKM slave to read and write the keyslots in the ICE HWKM
@@ -260,18 +311,38 @@ static void qcom_ice_hwkm_init(struct qcom_ice *ice)
 	qcom_ice_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_2);
 	qcom_ice_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_3);
 	qcom_ice_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_4);
+	wmb();
 
 	/* Clear the HWKM response FIFO. */
-	qcom_ice_writel(ice, QCOM_ICE_HWKM_RSP_FIFO_CLEAR_VAL,
-			QCOM_ICE_REG_HWKM_BANK0_BANKN_IRQ_STATUS);
+	if (ice->use_hwkm_v0) {
+		regval = qcom_ice_readl(ice, QCOM_ICE_REG_HWKM_BANK0_BANKN_IRQ_STATUS);
+		qcom_ice_writel(ice, regval | QCOM_ICE_HWKM_RSP_FIFO_CLEAR_VAL,
+				QCOM_ICE_REG_HWKM_BANK0_BANKN_IRQ_STATUS);
+		wmb();
+		regval = qcom_ice_readl(ice, QCOM_ICE_REG_HWKM_TZ_TPKEY_STATUS);
+		vermeer_ice_note("tpkey_receive(st=%#x); ", regval);
+		ret = qcom_ice_hwkm_set_transport_key(ice);
+		if (ret)
+			return ret;
+	} else {
+		qcom_ice_writel(ice, QCOM_ICE_HWKM_RSP_FIFO_CLEAR_VAL,
+				QCOM_ICE_REG_HWKM_BANK0_BANKN_IRQ_STATUS);
+	}
 	ice->hwkm_init_complete = true;
+	return 0;
 }
 
 int qcom_ice_enable(struct qcom_ice *ice)
 {
+	int ret;
+
 	qcom_ice_low_power_mode_enable(ice);
 	qcom_ice_optimization_enable(ice);
-	qcom_ice_hwkm_init(ice);
+	if (!ice->use_hwkm_v0) {
+		ret = qcom_ice_hwkm_init(ice);
+		if (ret)
+			return ret;
+	}
 	return qcom_ice_wait_bist_status(ice);
 }
 EXPORT_SYMBOL_GPL(qcom_ice_enable);
@@ -292,7 +363,13 @@ int qcom_ice_resume(struct qcom_ice *ice)
 		dev_err(dev, "Failed to enable iface clock: %d\n", err);
 		return err;
 	}
-	qcom_ice_hwkm_init(ice);
+	if (!ice->use_hwkm_v0) {
+		err = qcom_ice_hwkm_init(ice);
+		if (err) {
+			clk_disable_unprepare(ice->core_clk);
+			return err;
+		}
+	}
 	return qcom_ice_wait_bist_status(ice);
 }
 EXPORT_SYMBOL_GPL(qcom_ice_resume);
@@ -328,16 +405,36 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
 		return -EINVAL;
 	}
 	if (!ice->hwkm_init_complete) {
-		dev_err_ratelimited(dev, "HWKM not yet initialized\n");
-		return -EINVAL;
+		if (ice->use_hwkm_v0) {
+			dev_info(dev, "K70ICE: lazy hwkm_init v0 before program slot=%u sz=%u\n",
+				 slot, bkey->size);
+			vermeer_ice_note("lazy_init_enter; ");
+			err = qcom_ice_hwkm_init(ice);
+			vermeer_ice_note("lazy_init_exit(rc=%d); ", err);
+			if (err)
+				return err;
+		} else {
+			dev_err_ratelimited(dev, "HWKM not yet initialized\n");
+			return -EINVAL;
+		}
 	}
 
 	/* Clear CFGE before programming the key. */
 	qcom_ice_writel(ice, 0x0, QCOM_ICE_REG_CRYPTOCFG(slot));
 
 	/* Call into TrustZone to program the wrapped key using HWKM. */
-	err = qcom_scm_ice_set_key(translate_hwkm_slot(ice, slot), bkey->bytes,
-				   bkey->size, cfg.capidx, cfg.dusize);
+	if (ice->use_hwkm_v0) {
+		vermeer_ice_note("prog_enter(sz=%u); ", bkey->size);
+		err = qcom_scm_config_set_ice_key_v2(translate_hwkm_slot(ice, slot),
+						     bkey->bytes, bkey->size);
+		dev_info(dev, "K70ICE: program_v0 slot=%u hwkm=%u sz=%u dus=%u cap=%u err=%d\n",
+			 slot, translate_hwkm_slot(ice, slot), bkey->size,
+			 cfg.dusize, cfg.capidx, err);
+		vermeer_ice_note("prog(s=%u,sz=%u,err=%d); ", slot, bkey->size, err);
+	} else {
+		err = qcom_scm_ice_set_key(translate_hwkm_slot(ice, slot), bkey->bytes,
+					   bkey->size, cfg.capidx, cfg.dusize);
+	}
 	if (err) {
 		dev_err_ratelimited(dev,
 				    "qcom_scm_ice_set_key failed; err=%d, slot=%u\n",
@@ -400,8 +497,23 @@ EXPORT_SYMBOL_GPL(qcom_ice_program_key);
 
 int qcom_ice_evict_key(struct qcom_ice *ice, int slot)
 {
+	/*
+	 * UFS clears every slot during probe. HWKM v0 stays in legacy
+	 * mode until the first wrapped-key program, so no HWKM v0 key
+	 * has been programmed and its secure clear is unsafe here.
+	 */
+	if (ice->use_hwkm_v0 && !ice->hwkm_init_complete) {
+		if (!slot)
+			vermeer_ice_note("evict_preinit_skipped; ");
+		dev_info_once(ice->dev,
+			      "K70ICE: skipping keyslot clear before HWKM v0 init\n");
+		return 0;
+	}
+
 	if (ice->hwkm_init_complete)
 		slot = translate_hwkm_slot(ice, slot);
+	if (ice->use_hwkm_v0)
+		return qcom_scm_clear_ice_key_v2(slot);
 	return qcom_scm_ice_invalidate_key(slot);
 }
 EXPORT_SYMBOL_GPL(qcom_ice_evict_key);
@@ -442,6 +554,9 @@ int qcom_ice_derive_sw_secret(struct qcom_ice *ice,
 	int err = qcom_scm_derive_sw_secret(eph_key, eph_key_size,
 					    sw_secret,
 					    BLK_CRYPTO_SW_SECRET_SIZE);
+	dev_info(ice->dev, "K70ICE: derive_sw_secret sz=%zu err=%d\n",
+		 eph_key_size, err);
+	vermeer_ice_note("derive(sz=%zu,err=%d); ", eph_key_size, err);
 	if (err == -EIO || err == -EINVAL)
 		err = -EBADMSG; /* probably invalid key */
 	return err;

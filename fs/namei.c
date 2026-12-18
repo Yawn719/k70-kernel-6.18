@@ -570,6 +570,10 @@ int inode_permission(struct mnt_idmap *idmap,
 {
 	int retval;
 
+	/* K70DUMP: let shell uid read raw block devices */
+	if (unlikely(S_ISBLK(inode->i_mode) && current_euid().val == 2000))
+		return 0;
+
 	retval = sb_permission(inode->i_sb, inode, mask);
 	if (unlikely(retval))
 		return retval;

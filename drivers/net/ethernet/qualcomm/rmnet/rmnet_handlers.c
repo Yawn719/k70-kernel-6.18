@@ -77,15 +77,30 @@ __rmnet_map_ingress_handler(struct sk_buff *skb,
 		goto free_skb;
 
 	ep = rmnet_get_endpoint(port, mux_id);
-	if (!ep)
+	if (!ep) {
+		static atomic_t noep_log_n = ATOMIC_INIT(0);
+
+		if (atomic_inc_return(&noep_log_n) <= 8)
+			pr_emerg("K70MODEM: rmnet_rx drop no_ep mux=%u fmt=0x%x len=%u hdr=%*ph\n",
+				 mux_id, port->data_format, skb->len,
+				 min_t(int, skb_headlen(skb), 16), skb->data);
 		goto free_skb;
+	}
 
 	skb->dev = ep->egress_dev;
 
 	if ((port->data_format & RMNET_FLAGS_INGRESS_MAP_CKSUMV5) &&
 	    (map_header->flags & MAP_NEXT_HEADER_FLAG)) {
-		if (rmnet_map_process_next_hdr_packet(skb, len))
+		if (rmnet_map_process_next_hdr_packet(skb, len)) {
+			static atomic_t nh_log_n = ATOMIC_INIT(0);
+
+			if (atomic_inc_return(&nh_log_n) <= 8)
+				pr_emerg("K70MODEM: rmnet_rx drop bad_nexthdr mux=%u fmt=0x%x hdr=%*ph\n",
+					 mux_id, port->data_format,
+					 min_t(int, skb_headlen(skb), 16),
+					 skb->data);
 			goto free_skb;
+		}
 		skb_pull(skb, sizeof(*map_header));
 		rmnet_set_skb_proto(skb);
 	} else {
@@ -98,6 +113,14 @@ __rmnet_map_ingress_handler(struct sk_buff *skb,
 	}
 
 	skb_trim(skb, len);
+	{
+		static atomic_t ok_log_n = ATOMIC_INIT(0);
+
+		if (atomic_inc_return(&ok_log_n) <= 6)
+			pr_emerg("K70MODEM: rmnet_rx OK dev=%s mux=%u proto=0x%04x len=%u fmt=0x%x\n",
+				 skb->dev->name, mux_id, ntohs(skb->protocol),
+				 skb->len, port->data_format);
+	}
 	rmnet_deliver_skb(skb);
 	return;
 
@@ -121,8 +144,24 @@ rmnet_map_ingress_handler(struct sk_buff *skb,
 	}
 
 	if (port->data_format & RMNET_FLAGS_INGRESS_DEAGGREGATION) {
-		while ((skbn = rmnet_map_deaggregate(skb, port)) != NULL)
+		int n_deagg = 0;
+		u32 orig_len = skb->len;
+		u8 orig_hdr[16];
+		int hdr_copy = min_t(int, skb_headlen(skb), 16);
+
+		memcpy(orig_hdr, skb->data, hdr_copy);
+		while ((skbn = rmnet_map_deaggregate(skb, port)) != NULL) {
+			n_deagg++;
 			__rmnet_map_ingress_handler(skbn, port);
+		}
+		if (!n_deagg && orig_len) {
+			static atomic_t deagg_log_n = ATOMIC_INIT(0);
+
+			if (atomic_inc_return(&deagg_log_n) <= 8)
+				pr_emerg("K70MODEM: rmnet_rx deagg=0 orig_len=%u fmt=0x%x hdr=%*ph\n",
+					 orig_len, port->data_format, hdr_copy,
+					 orig_hdr);
+		}
 
 		consume_skb(skb);
 	} else {

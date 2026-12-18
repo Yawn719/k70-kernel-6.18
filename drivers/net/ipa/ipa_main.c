@@ -813,6 +813,12 @@ static int ipa_probe(struct platform_device *pdev)
 	if (loader == IPA_LOADER_DEFER)
 		return -EPROBE_DEFER;
 
+	if (loader == IPA_LOADER_SELF) {
+		extern bool vermeer_firmware_mnt_ready;
+		if (!READ_ONCE(vermeer_firmware_mnt_ready))
+			return -EPROBE_DEFER;
+	}
+
 	/* The IPA interrupt might not be ready when we're probed, so this
 	 * might return -EPROBE_DEFER.
 	 */
@@ -894,12 +900,14 @@ static int ipa_probe(struct platform_device *pdev)
 	if (loader == IPA_LOADER_SELF) {
 		/* The AP is loading GSI firmware; do so now */
 		ret = ipa_firmware_load(dev);
+		pr_emerg("K70MODEM: ipa_firmware_load ret=%d\n", ret);
 		if (ret)
 			goto err_deconfig;
 	} /* Otherwise loader == IPA_LOADER_SKIP */
 
 	/* GSI firmware is loaded; proceed to setup */
 	ret = ipa_setup(ipa);
+	pr_emerg("K70MODEM: ipa_setup ret=%d\n", ret);
 	if (ret)
 		goto err_deconfig;
 done:

@@ -1,0 +1,11 @@
+Built from a new output directory using the archived build.sh on 2026-12-12 (Asia/Taipei).
+Ubuntu clang version 22.1.2 (1ubuntu1)
+6.18.32-android17-5-vermeer-ramdiag
+Image compilation and Android boot v4 packaging succeeded.
+All 18582 exported kernel symbol records match the original #270 r4.
+The three embedded assets match the original bytes.
+The embedded configuration matches the original with the packaged initramfs path.
+Device evidence refers to the original #270 r4 boot, recorded in boot-proof.txt.
+The offline rebuilt image was not booted on a device.
+f89086830c34086ac3b7eeb39ac6c75b3574727330e445203ed12145f6bd0b29  boot.img
+630884d3d4d8b348c9cf8038b355531cc1c2ce62e87634d67a5bd2b3abc44b9f  arch/arm64/boot/Image

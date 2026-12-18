@@ -7,6 +7,7 @@
  */
 
 #include <linux/acpi.h>
+#include <linux/ctype.h>
 #include <linux/export.h>
 #include <linux/kernel.h>
 #include <linux/stddef.h>
@@ -167,11 +168,141 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+
+#include <linux/libfdt.h>
+
+asm(".pushsection .data..ro_after_init,\"aw\"\n"
+    ".balign 8\n"
+    ".global vermeer_ufs_fdt\n"
+    "vermeer_ufs_fdt:\n"
+    ".incbin \"vermeer-assets/vermeer.dtb\"\n"
+    ".space 16384\n"
+    "vermeer_ufs_fdt_end:\n"
+    ".popsection\n");
+extern char vermeer_ufs_fdt[], vermeer_ufs_fdt_end[];
+
+/*
+ * The stock kernel supplied by Vermeer's firmware uses a different DMA
+ * layout. Keep low memory and bounce buffering available to this kernel:
+ * Qualcomm SCM and remoteproc use 32-bit DMA addresses.
+ */
+static void __init vermeer_filter_bootargs(char *args)
+{
+	unsigned int filtered = 0;
+
+	while (*args) {
+		char *start;
+		bool quoted = false;
+		size_t len;
+
+		while (isspace(*args))
+			args++;
+		start = args;
+		while (*args && (quoted || !isspace(*args))) {
+			if (*args == '"')
+				quoted = !quoted;
+			args++;
+		}
+		len = args - start;
+		if (len == 2 && !memcmp(start, "--", 2))
+			break;
+		if ((len == sizeof("disable_dma32=on") - 1 &&
+		     (!memcmp(start, "disable_dma32=on", len) ||
+		      !memcmp(start, "disable-dma32=on", len))) ||
+		    (len == sizeof("swiotlb=noforce") - 1 &&
+		     !memcmp(start, "swiotlb=noforce", len))) {
+			memset(start, ' ', len);
+			filtered++;
+		}
+	}
+
+	if (filtered)
+		pr_info("Vermeer: ignored %u incompatible ABL DMA boot arguments\n",
+			filtered);
+}
+
+static int __init vermeer_merge_boot_params(void *target, int capacity, const void *abl)
+{
+	static const char * const properties[] __initconst = {
+		"bootargs", "linux,initrd-start", "linux,initrd-end",
+		"rng-seed", "kaslr-seed", "linux,usable-memory-range",
+	};
+	int source, chosen, count, ret;
+	u64 base, size;
+	int bootargs_len;
+	char *bootargs;
+
+	source = fdt_path_offset(abl, "/chosen");
+	if (source < 0)
+		return source;
+
+	ret = fdt_open_into(target, target, capacity);
+	if (ret)
+		return ret;
+	chosen = fdt_path_offset(target, "/chosen");
+	if (chosen == -FDT_ERR_NOTFOUND)
+		chosen = fdt_add_subnode(target, 0, "chosen");
+	if (chosen < 0)
+		return chosen;
+
+	/* ABL supplies the selected slot, initrd and Android bootconfig. */
+	for (size_t i = 0; i < ARRAY_SIZE(properties); i++) {
+		const void *property;
+		int len;
+
+		property = fdt_getprop(abl, source, properties[i], &len);
+		if (!property) {
+			if (len == -FDT_ERR_NOTFOUND)
+				continue;
+			return len;
+		}
+		ret = fdt_setprop(target, chosen, properties[i], property, len);
+		if (ret)
+			return ret;
+	}
+
+	bootargs = fdt_getprop_w(target, chosen, "bootargs", &bootargs_len);
+	if (bootargs) {
+		if (bootargs_len <= 0 || bootargs[bootargs_len - 1])
+			return -FDT_ERR_BADVALUE;
+		vermeer_filter_bootargs(bootargs);
+	}
+
+	count = fdt_num_mem_rsv(abl);
+	if (count < 0)
+		return count;
+	for (int i = 0; i < count; i++) {
+		ret = fdt_get_mem_rsv(abl, i, &base, &size);
+		if (ret)
+			return ret;
+		ret = fdt_add_mem_rsv(target, base, size);
+		if (ret)
+			return ret;
+	}
+
+	return fdt_pack(target);
+}
+
+static bool __init vermeer_select_ufs_fdt(const void *abl)
+{
+	int capacity = (unsigned long)vermeer_ufs_fdt_end - (unsigned long)vermeer_ufs_fdt;
+	int ret;
+
+	if (!abl || fdt_check_header(abl) || fdt_check_header(vermeer_ufs_fdt))
+		return false;
+
+	ret = vermeer_merge_boot_params(vermeer_ufs_fdt, capacity, abl);
+	if (ret)
+		pr_warn("Vermeer: cannot preserve ABL boot parameters (%d)\n", ret);
+	return !ret;
+}
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
 	const char *name;
+	bool embedded = vermeer_select_ufs_fdt(dt_virt);
 
 	if (dt_virt)
 		memblock_reserve(dt_phys, size);
@@ -180,6 +311,13 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	 * dt_virt is a fixmap address, hence __pa(dt_virt) can't be used.
 	 * Pass dt_phys directly.
 	 */
+	if (embedded) {
+		dt_virt = vermeer_ufs_fdt;
+		dt_phys = __pa_symbol(vermeer_ufs_fdt);
+		pr_emerg("UFS CHECK: using embedded Vermeer DTB\n");
+	} else {
+		pr_emerg("UFS CHECK: embedded DTB rejected, using ABL DTB\n");
+	}
 	if (!early_init_dt_scan(dt_virt, dt_phys)) {
 		pr_crit("\n"
 			"Error: invalid device tree blob: PA=%pa, VA=%px, size=%d bytes\n"
@@ -197,7 +335,8 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	}
 
 	/* Early fixups are done, map the FDT as read-only now */
-	fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
+	if (!embedded)
+		fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
 
 	name = of_flat_dt_get_machine_name();
 	if (!name)

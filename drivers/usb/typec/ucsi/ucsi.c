@@ -1641,7 +1641,7 @@ static int ucsi_role_cmd(struct ucsi_connector *con, u64 command)
 static int ucsi_dr_swap(struct typec_port *port, enum typec_data_role role)
 {
 	struct ucsi_connector *con = typec_get_drvdata(port);
-	u8 partner_type;
+	u8 partner_type = 0;
 	u64 command;
 	int ret = 0;
 

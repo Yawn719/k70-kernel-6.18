@@ -186,3 +186,9 @@ sphinx_*/
 
 # bc language scripts (not LLVM bitcode)
 !kernel/time/timeconst.bc
+!initramfs.cpio.gz
+!vermeer.dtb
+!boot-header-v4.bin
+out/
+build.log
+/ksu/

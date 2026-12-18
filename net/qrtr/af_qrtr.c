@@ -950,6 +950,8 @@ static int qrtr_sendmsg(struct socket *sock, struct msghdr *msg, size_t len)
 	} else {
 		node = qrtr_node_lookup(addr->sq_node);
 		if (!node) {
+			pr_err_ratelimited("K70QE: send node=%u port=%u ECONNRESET\n",
+					   addr->sq_node, addr->sq_port);
 			release_sock(sk);
 			return -ECONNRESET;
 		}

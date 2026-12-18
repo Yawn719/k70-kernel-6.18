@@ -610,8 +610,10 @@ void gsi_trans_commit(struct gsi_trans *trans, bool ring_db)
 }
 
 /* Commit a GSI transaction and wait for it to complete */
-void gsi_trans_commit_wait(struct gsi_trans *trans)
+static int gsi_trans_wait(struct gsi_trans *trans, unsigned long timeout)
 {
+	int ret = 0;
+
 	if (!trans->used_count)
 		goto out_trans_free;
 
@@ -619,10 +621,25 @@ void gsi_trans_commit_wait(struct gsi_trans *trans)
 
 	__gsi_trans_commit(trans, true);
 
-	wait_for_completion(&trans->completion);
+	if (!wait_for_completion_timeout(&trans->completion, timeout))
+		ret = -ETIMEDOUT;
+	else if (trans->cancelled)
+		ret = -ECANCELED;
 
 out_trans_free:
+	/* On timeout the completion path still owns the hardware reference. */
 	gsi_trans_free(trans);
+	return ret;
+}
+
+void gsi_trans_commit_wait(struct gsi_trans *trans)
+{
+	gsi_trans_wait(trans, MAX_SCHEDULE_TIMEOUT);
+}
+
+int gsi_trans_commit_wait_timeout(struct gsi_trans *trans)
+{
+	return gsi_trans_wait(trans, HZ);
 }
 
 /* Process the completion of a transaction; called while polling */

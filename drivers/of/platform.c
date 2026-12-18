@@ -499,6 +499,12 @@ static const struct of_device_id reserved_mem_matches[] = {
 	{}
 };
 
+/* Match the UDC name used by the Vermeer vendor USB Gadget HAL. */
+static const struct of_dev_auxdata vermeer_usb_auxdata[] __initconst = {
+	OF_DEV_AUXDATA("qcom,sm8550-dwc3", 0x0a600000, "a600000.dwc3", NULL),
+	{}
+};
+
 static int __init of_platform_default_populate_init(void)
 {
 	struct device_node *node;
@@ -591,7 +597,9 @@ static int __init of_platform_default_populate_init(void)
 		}
 
 		/* Populate everything else. */
-		of_platform_default_populate(NULL, NULL, NULL);
+		of_platform_default_populate(NULL,
+			of_machine_is_compatible("xiaomi,vermeer") ? vermeer_usb_auxdata : NULL,
+			NULL);
 	}
 
 	return 0;

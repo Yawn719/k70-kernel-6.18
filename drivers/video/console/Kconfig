@@ -70,6 +70,15 @@ config DUMMY_CONSOLE_ROWS
 	  monitor.
 	  Select 25 if you use a 640x480 resolution by default.
 
+config VERMEER_EARLY_FB
+	bool "Vermeer early splash framebuffer console (bring-up)"
+	depends on FONT_8x16
+	help
+	  Debug-only console that paints printk output into the bootloader's
+	  cont-splash framebuffer at 0xb8000000.  It registers at
+	  core_initcall time, before DRM/fbcon are available, so the last
+	  kernel messages stay on the panel if the kernel hangs early.
+
 config FRAMEBUFFER_CONSOLE
 	bool "Framebuffer Console support"
 	depends on FB_CORE && !UML

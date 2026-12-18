@@ -14,6 +14,7 @@
 #include <linux/fs.h>
 #include <linux/slab.h>
 #include <linux/dma-buf.h>
+#include <linux/vermeer_diag.h>
 #include <linux/dma-fence.h>
 #include <linux/dma-fence-unwrap.h>
 #include <linux/anon_inodes.h>
@@ -1173,6 +1174,11 @@ static long dma_buf_ioctl(struct file *file,
 		else
 			ret = dma_buf_begin_cpu_access(dmabuf, direction);
 
+		if (vermeer_diag_current_target() == VERMEER_DIAG_KEYMINT)
+			pr_info_ratelimited("K70KMS: pid=%d %s ino=%lu flags=%#llx rc=%d\n",
+					    task_tgid_nr(current), dmabuf->exp_name,
+					    file_inode(file)->i_ino,
+					    (unsigned long long)sync.flags, ret);
 		return ret;
 
 	case DMA_BUF_SET_NAME_A:

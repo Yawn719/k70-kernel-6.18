@@ -99,4 +99,7 @@ int rmnet_del_bridge(struct net_device *rmnet_dev,
 		     struct net_device *slave_dev);
 struct rmnet_port*
 rmnet_get_port_rtnl(const struct net_device *real_dev);
+struct net_device *rmnet_create_vnd_link(struct net_device *real_dev,
+					  u16 mux_id, const char *name,
+					  u32 data_format);
 #endif /* _RMNET_CONFIG_H_ */

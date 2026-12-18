@@ -50,6 +50,7 @@ ANDROID_KABI_DECLONLY(robust_list_head);
 #include <linux/key.h>
 #include <linux/personality.h>
 #include <linux/binfmts.h>
+#include <linux/vermeer_diag.h>
 #include <linux/utsname.h>
 #include <linux/pid_namespace.h>
 #include <linux/module.h>
@@ -1107,17 +1108,6 @@ void __set_task_comm(struct task_struct *tsk, const char *buf, bool exec)
 }
 EXPORT_SYMBOL_GPL(__set_task_comm);
 
-static void posixtimer_exec(struct task_struct *me)
-{
-#ifdef CONFIG_POSIX_TIMERS
-	spin_lock_irq(&me->sighand->siglock);
-	posix_cpu_timers_exit(me);
-	spin_unlock_irq(&me->sighand->siglock);
-	exit_itimers(me);
-	flush_itimer_signals();
-#endif
-}
-
 /*
  * Calling this is the point of no return. None of the failures will be
  * seen by userspace since either the process is already taking a fatal
@@ -1159,16 +1149,6 @@ int begin_new_exec(struct linux_binprm * bprm)
 	retval = de_thread(me);
 	if (retval)
 		goto out;
-
-	/*
-	 * This must be done here to ensure that POSIX CPU timers which were
-	 * armed on the current task are dequeued from me::posix_cputimers.
-	 * Otherwise in case of a TID switch the deletion of the related POSIX
-	 * timer would not remove an enqueued timer because the TID lookup
-	 * of the old TID fails.
-	 */
-	posixtimer_exec(me);
-
 	/* see the comment in check_unsafe_exec() */
 	current->fs->in_exec = 0;
 
@@ -1238,6 +1218,14 @@ int begin_new_exec(struct linux_binprm * bprm)
 	retval = exec_task_namespaces();
 	if (retval)
 		goto out_unlock;
+
+#ifdef CONFIG_POSIX_TIMERS
+	spin_lock_irq(&me->sighand->siglock);
+	posix_cpu_timers_exit(me);
+	spin_unlock_irq(&me->sighand->siglock);
+	exit_itimers(me);
+	flush_itimer_signals();
+#endif
 
 	/*
 	 * Make the signal table private.
@@ -1783,6 +1771,22 @@ static int exec_binprm(struct linux_binprm *bprm)
 	}
 
 	audit_bprm(bprm);
+	if (task_pid_nr(current) == 1)
+		pr_emerg("VERMEER INIT: exec OK %s\n", bprm->filename);
+	if (!strcmp(bprm->filename, "/vendor/bin/hw/vendor.qti.hardware.qseecom@1.0-service")) {
+		WRITE_ONCE(vermeer_qsee_exec_pid, task_tgid_nr(current));
+		WRITE_ONCE(vermeer_qsee_exec_count, READ_ONCE(vermeer_qsee_exec_count) + 1);
+	}
+	if (!strcmp(bprm->filename, "/vendor/bin/qseecomd")) {
+		WRITE_ONCE(vermeer_qseecomd_exec_pid, task_tgid_nr(current));
+		WRITE_ONCE(vermeer_qseecomd_exec_count, READ_ONCE(vermeer_qseecomd_exec_count) + 1);
+	}
+	if (!strcmp(bprm->filename, "/system/bin/false") ||
+	    !strcmp(bprm->filename, "/system/bin/bpfloader") ||
+	    !strcmp(bprm->filename, "/apex/com.android.tethering/bin/netbpfload"))
+		pr_info("K70BOOT: exec %s pid=%d\n", bprm->filename,
+			task_tgid_nr(current));
+	vermeer_gfx_exec(bprm->filename);
 	trace_sched_process_exec(current, old_pid, bprm);
 	ptrace_event(PTRACE_EVENT_EXEC, old_vpid);
 	proc_exec_connector(current);
@@ -1926,6 +1930,9 @@ out_free:
 	free_bprm(bprm);
 
 out_ret:
+	if (strstr(filename->name, "boringssl_self_test"))
+		pr_emerg("VERMEER INIT: self-test exec pid=%d %s rc=%d\n",
+			 task_pid_nr(current), filename->name, retval);
 	putname(filename);
 	return retval;
 }

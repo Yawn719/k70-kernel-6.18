@@ -17,6 +17,7 @@
 #include <linux/nvmem-consumer.h>
 #include <soc/qcom/ocmem.h>
 #include "adreno_gpu.h"
+#include <linux/vermeer_diag.h>
 #include "a6xx_gpu.h"
 #include "msm_gem.h"
 #include "msm_mmu.h"
@@ -142,11 +143,13 @@ static int zap_shader_load_mdt(struct msm_gpu *gpu, const char *fwname,
 				mem_region, mem_phys, mem_size, NULL);
 		kfree(newname);
 	}
+	vermeer_ice_note("zap_mdt(rc=%d); ", ret);
 	if (ret)
 		goto out;
 
 	/* Send the image to the secure world */
 	ret = qcom_scm_pas_auth_and_reset(pasid);
+	vermeer_ice_note("zap_auth(rc=%d); ", ret);
 
 	/*
 	 * If the scm call returns -EOPNOTSUPP we assume that this target

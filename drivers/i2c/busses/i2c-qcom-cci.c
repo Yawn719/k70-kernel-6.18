@@ -11,6 +11,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/timekeeping.h>
 
 #define CCI_HW_VERSION				0x0
 #define CCI_RESET_CMD				0x004
@@ -597,6 +598,9 @@ static int cci_probe(struct platform_device *pdev)
 	}
 
 	val = readl(cci->base + CCI_HW_VERSION);
+	pr_emerg("K70CAM: cci %s hw=0x%08x clk=%lu\n",
+		 dev_name(dev), val,
+		 clk_get_rate(cci->clocks[cci->nclocks - 1].clk));
 	dev_dbg(dev, "CCI HW version = 0x%08x", val);
 
 	ret = cci_reset(cci);
@@ -620,6 +624,9 @@ static int cci_probe(struct platform_device *pdev)
 		if (ret < 0)
 			goto error_i2c;
 	}
+
+	pm_runtime_mark_last_busy(dev);
+	pm_request_autosuspend(dev);
 
 	return 0;
 

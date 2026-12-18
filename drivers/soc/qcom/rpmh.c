@@ -69,6 +69,81 @@ struct batch_cache_req {
 	struct rpmh_request rpm_msgs[];
 };
 
+static struct rpmh_ctrlr *k70_apps_ctrlr;
+static atomic_t k70_rpmh_flush_ok = ATOMIC_INIT(0);
+static atomic_t k70_rpmh_flush_err = ATOMIC_INIT(0);
+static atomic_t k70_susp_flush_cnt = ATOMIC_INIT(0);
+static int k70_susp_flush_seen;
+static char k70_susp_rpmh_buf[448];
+
+void k70_rpmh_register_ctrlr(struct rpmh_ctrlr *ctrlr);
+void k70_rpmh_register_ctrlr(struct rpmh_ctrlr *ctrlr)
+{
+	if (!k70_apps_ctrlr)
+		k70_apps_ctrlr = ctrlr;
+}
+
+static void k70_format_rpmh_locked(struct rpmh_ctrlr *ctrlr, char *buf, size_t sz)
+{
+	extern void k70_cmd_db_addr_to_name(u32 addr, char out[9]);
+	struct cache_req *p;
+	struct batch_cache_req *req;
+	int pos = 0, i, j;
+
+	buf[0] = '\0';
+	pos += scnprintf(buf + pos, sz - pos, "flush=%d/%d dirty=%d ",
+			 atomic_read(&k70_rpmh_flush_ok),
+			 atomic_read(&k70_rpmh_flush_err),
+			 ctrlr->dirty);
+	list_for_each_entry(p, &ctrlr->cache, list) {
+		char name[9];
+		if (p->sleep_val == UINT_MAX || p->sleep_val == 0)
+			continue;
+		k70_cmd_db_addr_to_name(p->addr, name);
+		pos += scnprintf(buf + pos, sz - pos, "c:%s=%#x/%#x ",
+				 name, p->sleep_val, p->wake_val);
+	}
+	list_for_each_entry(req, &ctrlr->batch_cache, list) {
+		for (i = 0; i < req->count; i++) {
+			struct tcs_request *m = &req->rpm_msgs[i].msg;
+			if (m->state != RPMH_SLEEP_STATE)
+				continue;
+			for (j = 0; j < m->num_cmds; j++) {
+				char name[9];
+				if ((m->cmds[j].data & 0x3fffffff) == 0)
+					continue;
+				k70_cmd_db_addr_to_name(m->cmds[j].addr, name);
+				pos += scnprintf(buf + pos, sz - pos,
+						 "b:%s=%#x ", name,
+						 m->cmds[j].data);
+			}
+		}
+	}
+}
+
+void k70_dump_rpmh_sleep_votes(void);
+void k70_dump_rpmh_sleep_votes(void)
+{
+	struct rpmh_ctrlr *ctrlr = k70_apps_ctrlr;
+	unsigned long flags;
+	char buf[448];
+	int scnt;
+
+	if (!ctrlr) {
+		pr_info("K70RPMH: no ctrlr\n");
+		return;
+	}
+	scnt = atomic_read(&k70_susp_flush_cnt);
+	if (scnt != k70_susp_flush_seen) {
+		k70_susp_flush_seen = scnt;
+		pr_info("K70RPMH(in_susp#%d): %s\n", scnt, k70_susp_rpmh_buf);
+	}
+	spin_lock_irqsave(&ctrlr->cache_lock, flags);
+	k70_format_rpmh_locked(ctrlr, buf, sizeof(buf));
+	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+	pr_info("K70RPMH(post): %s\n", buf);
+}
+
 static struct rpmh_ctrlr *get_rpmh_ctrlr(const struct device *dev)
 {
 	struct rsc_drv *drv = dev_get_drvdata(dev->parent);
@@ -475,6 +550,14 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 write_next_wakeup:
 	rpmh_rsc_write_next_wakeup(ctrlr_to_drv(ctrlr));
 exit:
+	if (ret)
+		atomic_inc(&k70_rpmh_flush_err);
+	else
+		atomic_inc(&k70_rpmh_flush_ok);
+	if (system_state == SYSTEM_SUSPEND) {
+		atomic_inc(&k70_susp_flush_cnt);
+		k70_format_rpmh_locked(ctrlr, k70_susp_rpmh_buf, sizeof(k70_susp_rpmh_buf));
+	}
 	spin_unlock(&ctrlr->cache_lock);
 	return ret;
 }

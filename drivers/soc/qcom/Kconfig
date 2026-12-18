@@ -286,6 +286,13 @@ config QCOM_INLINE_CRYPTO_ENGINE
 	tristate
 	select QCOM_SCM
 
+config QCOM_TME_HWKM
+	tristate "Qualcomm SM8550 TME transport for HWKM"
+	depends on ARCH_QCOM && OF && QCOM_SMEM && QCOM_IPCC
+	help
+	  Support SM8550 transport-key broadcasts from the Qualcomm TME
+	  to the Inline Crypto Engine using the shared-memory QMP protocol.
+
 config QCOM_PBS
 	tristate "PBS trigger support for Qualcomm Technologies, Inc. PMICS"
 	depends on SPMI

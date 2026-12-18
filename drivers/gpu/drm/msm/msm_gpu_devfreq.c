@@ -108,6 +108,17 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 		busy_time = ~0LU;
 
 	status->busy_time = busy_time;
+	{
+		static ktime_t k70_last_log;
+		static unsigned int k70_cnt;
+		if (k70_cnt < 25 && ktime_ms_delta(time, k70_last_log) >= 5000) {
+			k70_last_log = time;
+			k70_cnt++;
+			pr_emerg("K70GPU_FREQ: #%u cur=%luMHz busy=%lu/%luus\n",
+				 k70_cnt, status->current_frequency / 1000000UL,
+				 status->busy_time, status->total_time);
+		}
+	}
 
 	return 0;
 }
@@ -121,7 +132,7 @@ static int msm_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
 
 static struct devfreq_dev_profile msm_devfreq_profile = {
 	.timer = DEVFREQ_TIMER_DELAYED,
-	.polling_ms = 50,
+	.polling_ms = 10,
 	.target = msm_devfreq_target,
 	.get_dev_status = msm_devfreq_get_dev_status,
 	.get_cur_freq = msm_devfreq_get_cur_freq,
@@ -152,7 +163,7 @@ void msm_devfreq_init(struct msm_gpu *gpu)
 	 * where due to stalling waiting for vblank we could get stuck
 	 * at (for ex) 30fps at 50% utilization.
 	 */
-	priv->gpu_devfreq_config.upthreshold = 50;
+	priv->gpu_devfreq_config.upthreshold = 30;
 	priv->gpu_devfreq_config.downdifferential = 10;
 
 	mutex_init(&df->lock);

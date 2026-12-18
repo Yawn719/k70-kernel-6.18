@@ -401,12 +401,18 @@ static int __init add_default_cma_heap(void)
 {
 	struct cma *default_cma = dev_get_cma_area(NULL);
 	const char *legacy_cma_name;
-	int ret;
+	int ret, qsee, ta;
 
-	if (!default_cma)
+	if (!default_cma) {
+		pr_notice("K70CMA: default area absent\n");
 		return 0;
+	}
 
 	ret = __add_cma_heap(default_cma, DEFAULT_CMA_NAME);
+	qsee = ret ? ret : __add_cma_heap(default_cma, "qcom,qseecom");
+	ta = ret ? ret : __add_cma_heap(default_cma, "qcom,qseecom-ta");
+	pr_notice("K70CMA: default=%lu MiB rc=%d qsee=%d ta=%d\n",
+		  cma_get_size(default_cma) >> 20, ret, qsee, ta);
 	if (ret)
 		return ret;
 

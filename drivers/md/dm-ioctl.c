@@ -17,6 +17,7 @@
 #include <linux/slab.h>
 #include <linux/rbtree.h>
 #include <linux/dm-ioctl.h>
+#include <linux/vermeer_diag.h>
 #include <linux/hdreg.h>
 #include <linux/compat.h>
 #include <linux/nospec.h>
@@ -1535,6 +1536,12 @@ static int table_load(struct file *filp, struct dm_ioctl *param, size_t param_si
 	if (!md)
 		return -ENXIO;
 
+	/* find_device() supplies the canonical name, including UUID lookups. */
+	if (!strcmp(param->name, "userdata")) {
+		vermeer_ice_note("userdata_table_requested_ro(%d); ",
+				 !!(param->flags & DM_READONLY_FLAG));
+	}
+
 	r = dm_table_create(&t, get_mode(param), param->target_count, md);
 	if (r)
 		goto err;
@@ -1596,6 +1603,8 @@ static int table_load(struct file *filp, struct dm_ioctl *param, size_t param_si
 		dm_table_destroy(old_map);
 	}
 
+	if (!strcmp(param->name, "userdata"))
+		vermeer_ice_note("userdata_table_load(rc=0); ");
 	dm_put(md);
 
 	return 0;
@@ -1605,6 +1614,8 @@ err_unlock_md_type:
 err_destroy_table:
 	dm_table_destroy(t);
 err:
+	if (!strcmp(param->name, "userdata"))
+		vermeer_ice_note("userdata_table_load(rc=%d); ", r);
 	dm_put(md);
 
 	return r;

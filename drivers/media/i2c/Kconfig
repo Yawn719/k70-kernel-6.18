@@ -41,6 +41,16 @@ config VIDEO_APTINA_PLL
 config VIDEO_CCS_PLL
 	tristate
 
+config VIDEO_VERMEER_SENSORS
+	tristate "Redmi K70 (vermeer) camera sensors support"
+	depends on I2C && VIDEO_DEV
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	help
+	  Unified V4L2 subdev driver for Xiaomi Redmi K70 (vermeer) camera
+	  sensors (OVX8000, OV16A1Q/GC16B3, IMX355, GC02M1) and GT9764 AF.
+
 config VIDEO_ALVIUM_CSI2
 	tristate "Allied Vision ALVIUM MIPI CSI-2 camera support"
 	select V4L2_CCI_I2C

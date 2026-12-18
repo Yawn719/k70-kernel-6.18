@@ -15,6 +15,7 @@
 #include <linux/uaccess.h>
 #include <linux/io.h>
 #include <linux/firmware/qcom/qcom_scm.h>
+#include <linux/uio_driver.h>
 
 #define QCOM_RMTFS_MEM_DEV_MAX	(MINORMASK + 1)
 #define NUM_MAX_VMIDS		2
@@ -168,18 +169,46 @@ static void qcom_rmtfs_mem_release_device(struct device *dev)
 	kfree(rmtfs_mem);
 }
 
+static int qcom_rmtfs_uio_mmap(struct uio_info *info,
+			       struct vm_area_struct *vma)
+{
+	struct qcom_rmtfs_mem *rmtfs_mem = info->priv;
+	unsigned long req_size = vma->vm_end - vma->vm_start;
+
+	if (req_size > rmtfs_mem->size)
+		return -EINVAL;
+
+	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+	return remap_pfn_range(vma,
+			       vma->vm_start,
+			       rmtfs_mem->addr >> PAGE_SHIFT,
+			       req_size,
+			       vma->vm_page_prot);
+}
+
 static int qcom_rmtfs_mem_probe(struct platform_device *pdev)
 {
 	struct device_node *node = pdev->dev.of_node;
 	struct qcom_scm_vmperm perms[NUM_MAX_VMIDS + 1];
 	struct reserved_mem *rmem;
 	struct qcom_rmtfs_mem *rmtfs_mem;
+	struct uio_info *uio;
+	const char *uio_name = "rmtfs";
 	u32 client_id;
 	u32 vmid[NUM_MAX_VMIDS];
 	int num_vmids;
 	int ret, i;
 
 	rmem = of_reserved_mem_lookup(node);
+	if (!rmem) {
+		struct device_node *mem_node;
+
+		mem_node = of_parse_phandle(node, "memory-region", 0);
+		if (mem_node) {
+			rmem = of_reserved_mem_lookup(mem_node);
+			of_node_put(mem_node);
+		}
+	}
 	if (!rmem) {
 		dev_err(&pdev->dev, "failed to acquire memory region\n");
 		return -EINVAL;
@@ -191,6 +220,23 @@ static int qcom_rmtfs_mem_probe(struct platform_device *pdev)
 		return ret;
 
 	}
+
+	num_vmids = of_property_count_u32_elems(node, "qcom,vmid");
+	if (num_vmids == -EINVAL) {
+		/* qcom,vmid is optional */
+		num_vmids = 0;
+	} else if (num_vmids < 0) {
+		dev_err(&pdev->dev, "failed to count qcom,vmid elements: %d\n", num_vmids);
+		return num_vmids;
+	} else if (num_vmids > NUM_MAX_VMIDS) {
+		dev_warn(&pdev->dev,
+			 "too many VMIDs (%d) specified! Only mapping first %d entries\n",
+			 num_vmids, NUM_MAX_VMIDS);
+		num_vmids = NUM_MAX_VMIDS;
+	}
+
+	if (num_vmids > 0 && !qcom_scm_is_available())
+		return -EPROBE_DEFER;
 
 	rmtfs_mem = kzalloc(sizeof(*rmtfs_mem), GFP_KERNEL);
 	if (!rmtfs_mem)
@@ -236,28 +282,10 @@ static int qcom_rmtfs_mem_probe(struct platform_device *pdev)
 		goto put_device;
 	}
 
-	num_vmids = of_property_count_u32_elems(node, "qcom,vmid");
-	if (num_vmids == -EINVAL) {
-		/* qcom,vmid is optional */
-		num_vmids = 0;
-	} else if (num_vmids < 0) {
-		dev_err(&pdev->dev, "failed to count qcom,vmid elements: %d\n", num_vmids);
-		ret = num_vmids;
-		goto remove_cdev;
-	} else if (num_vmids > NUM_MAX_VMIDS) {
-		dev_warn(&pdev->dev,
-			 "too many VMIDs (%d) specified! Only mapping first %d entries\n",
-			 num_vmids, NUM_MAX_VMIDS);
-		num_vmids = NUM_MAX_VMIDS;
-	}
-
-	ret = of_property_read_u32_array(node, "qcom,vmid", vmid, num_vmids);
-	if (ret < 0 && ret != -EINVAL) {
-		dev_err(&pdev->dev, "failed to parse qcom,vmid\n");
-		goto remove_cdev;
-	} else if (!ret) {
-		if (!qcom_scm_is_available()) {
-			ret = -EPROBE_DEFER;
+	if (num_vmids > 0) {
+		ret = of_property_read_u32_array(node, "qcom,vmid", vmid, num_vmids);
+		if (ret < 0) {
+			dev_err(&pdev->dev, "failed to parse qcom,vmid\n");
 			goto remove_cdev;
 		}
 
@@ -273,9 +301,33 @@ static int qcom_rmtfs_mem_probe(struct platform_device *pdev)
 		ret = qcom_scm_assign_mem(rmtfs_mem->addr, rmtfs_mem->size,
 					  &rmtfs_mem->perms, perms, num_vmids + 1);
 		if (ret < 0) {
-			dev_err(&pdev->dev, "assign memory failed\n");
+			dev_err(&pdev->dev, "assign memory failed: %d\n", ret);
 			goto remove_cdev;
 		}
+	}
+
+	of_property_read_string(node, "reg-names", &uio_name);
+	uio = devm_kzalloc(&pdev->dev, sizeof(*uio), GFP_KERNEL);
+	if (!uio) {
+		ret = -ENOMEM;
+		goto remove_cdev;
+	}
+	uio->name = uio_name;
+	uio->version = "1.0";
+	uio->irq = UIO_IRQ_NONE;
+	uio->priv = rmtfs_mem;
+	uio->mmap = qcom_rmtfs_uio_mmap;
+	uio->mem[0].name = uio_name;
+	uio->mem[0].addr = rmtfs_mem->addr;
+	uio->mem[0].size = rmtfs_mem->size;
+	uio->mem[0].memtype = UIO_MEM_PHYS;
+
+	ret = devm_uio_register_device(&pdev->dev, uio);
+	pr_emerg("K70MODEM: rmtfs UIO dev=%s name=%s pa=%pa sz=%pa rc=%d\n",
+		 dev_name(&pdev->dev), uio_name, &rmtfs_mem->addr, &rmtfs_mem->size, ret);
+	if (ret) {
+		dev_err(&pdev->dev, "failed to register uio device: %d\n", ret);
+		goto remove_cdev;
 	}
 
 	dev_set_drvdata(&pdev->dev, rmtfs_mem);
@@ -309,6 +361,7 @@ static void qcom_rmtfs_mem_remove(struct platform_device *pdev)
 
 static const struct of_device_id qcom_rmtfs_mem_of_match[] = {
 	{ .compatible = "qcom,rmtfs-mem" },
+	{ .compatible = "qcom,sharedmem-uio" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, qcom_rmtfs_mem_of_match);
