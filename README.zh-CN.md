@@ -101,6 +101,16 @@ make -f build.mk verify-boot ROM_DIR=/path/to/images OUT_DIR=out/os4
 
 该模式保留原厂 Boot Control HAL、init 服务和 VINTF 声明。蓝牙服务改用已停用的 MIMD 可执行文件路径。旧版临时启动覆盖层仍会禁用 Boot Control HAL。`verify-boot` 检查固定槽位参数、首阶段和 vendor 挂载表，以及蓝牙服务路径。实机还需确认 `ro.boot.slot_suffix`、`sys.boot_completed` 和 Boot Control 的启动成功标记。
 
+### 只读启动报告与内存诊断
+
+`make -f build.mk debug-report ADB=adb.exe` 使用当前 ADB 权限读取内核版本、槽位、启动完成标记及可见的固件和 GPU 日志摘要。没有调试节点或读取受限时，挂载部分仅显示当前挂载点及文件系统类型。报告不会切槽、重启或写入设备。
+
+在构建命令中加入 `VERMEER_DEBUG=1` 可编入 `CONFIG_XIAOMI_VERMEER_DEBUG`，默认关闭。该功能独立于 KernelSU 和 `VERMEER_BOOT_LOG`，不授予 Root 权限，不修改 SELinux 策略。`/sys/kernel/vermeer_debug/` 下提供三个节点。
+
+- `mounts` 记录预设挂载点的尝试次数、失败次数、最后返回码和开机以来的毫秒数。仅统计 init 的普通挂载和 `/data` 的 F2FS 挂载。未观察到的挂载点不显示，重启后记录丢失。
+- `firmware` 显示驱动使用的实时就绪标记，不能据此判断无线连接是否成功。
+- `capture` 默认值为 1。具备 `CAP_SYS_ADMIN` 且获系统授权的管理员可写入 0 暂停统计，写入 1 继续。暂停不清空计数，也不影响挂载或驱动行为。
+
 ### 重启后保留启动日志（仅限诊断）
 
 在分离镜像构建命令中加 `VERMEER_BOOT_LOG=1`，使用单独的输出目录。默认构建关闭该功能。诊断版在 PID 1 成功以读写方式挂载 F2FS 的 `/metadata` 后，尝试以 0600 权限新建 `/metadata/vermeer-boot-v3.log`。已有同名文件时不会覆盖。诊断版在开机前 60 秒放宽 PID 1 写入 `/dev/kmsg` 的默认限流，显式禁用写入时仍保持禁用。只记录部分内核和 Android 启动消息，最长 60 秒，最多 1 MiB。日志可能包含设备信息。

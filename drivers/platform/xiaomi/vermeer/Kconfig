@@ -17,6 +17,14 @@ config XIAOMI_VERMEER_VENDOR_BOOT
 
 source "drivers/platform/xiaomi/vermeer/smcinvoke/Kconfig"
 
+config XIAOMI_VERMEER_DEBUG
+	bool "Vermeer boot diagnostics in sysfs"
+	depends on SYSFS
+	help
+	  Expose selected init mount results and firmware readiness under
+	  /sys/kernel/vermeer_debug. No credentials or raw messages are
+	  recorded. This does not enable persistent boot logging.
+
 config XIAOMI_VERMEER_BOOT_LOG
 	bool "Capture one Vermeer boot in /metadata/vermeer-boot-v3.log"
 	depends on XIAOMI_VERMEER_VENDOR_BOOT && PRINTK && F2FS_FS=y

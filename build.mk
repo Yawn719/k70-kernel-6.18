@@ -10,6 +10,12 @@ JOBS ?= $(shell nproc)
 GKI_DDK_COMPAT ?= 1
 BUILD_MODULES ?= 0
 LOG_BUF_SHIFT ?= 21
+VERMEER_DEBUG ?= 0
+ifneq ($(VERMEER_DEBUG),0)
+ifneq ($(VERMEER_DEBUG),1)
+$(error VERMEER_DEBUG must be 0 or 1)
+endif
+endif
 BOOT_IMAGE_SIZE ?= 100663296
 ifneq ($(strip $(ROM_ZIP)),)
 $(foreach var,ROM_DIR VENDOR_BOOT_BASE INIT_BOOT_BASE VENDOR_IMAGE,$(if $(filter-out undefined,$(origin $(var))),$(error ROM_ZIP conflicts with $(var))))
@@ -73,7 +79,12 @@ ifeq ($(BUILD_MODULES),1)
 endif
 	@sha256sum $(if $(filter 1,$(split)),"$(out)/vendor_boot.img") "$(out)/boot.img" "$(out)/$(init_boot)"
 
+.PHONY: debug-report
+debug-report:
+	@$(ADB) shell -T sh < "$(board)/scripts/debug-report.sh"
+
 help:
+	@echo 'Boot diagnostics: VERMEER_DEBUG=1 for builds, debug-report [ADB=adb.exe] for readout'
 	@echo 'ROM_ZIP=/path/to/vermeer.zip OUT_DIR=out/os4 [extract-rom for inputs only]'
 	@echo "Default ROM inputs: $(ROM_DIR); select another with ROM_DIR=/path/to/images"
 	@echo "Standalone boot: ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone"
@@ -114,10 +125,14 @@ ifneq ($(strip $(ROM_DIR)),)
 	fi
 endif
 	@$(configure) $(if $(filter 1,$(split)),-e,-d) XIAOMI_VERMEER_VENDOR_BOOT
+	@$(configure) $(if $(filter 1,$(VERMEER_DEBUG)),-e,-d) XIAOMI_VERMEER_DEBUG
 ifeq ($(VERMEER_BOOT_LOG),1)
 	@$(configure) -e XIAOMI_VERMEER_BOOT_LOG
 endif
 	+$(kbuild) -s olddefconfig
+ifeq ($(VERMEER_DEBUG),1)
+	@grep -qx 'CONFIG_XIAOMI_VERMEER_DEBUG=y' "$(config)"
+endif
 ifeq ($(VERMEER_BOOT_LOG),1)
 	@grep -qx 'CONFIG_XIAOMI_VERMEER_BOOT_LOG=y' "$(config)"
 endif

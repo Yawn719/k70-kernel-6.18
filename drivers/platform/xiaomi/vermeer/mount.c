@@ -537,6 +537,9 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 	bool userdata_mount = !strcmp(target, "/data") &&
 			      kernel_type && !strcmp(kernel_type, "f2fs");
 
+	if ((is_global_init(current) || userdata_mount) &&
+	    !(flags & (MS_BIND | MS_REMOUNT | MS_MOVE)))
+		vermeer_debug_mount(target, ret);
 	if (userdata_mount) {
 		if (!ret) {
 			WRITE_ONCE(vermeer_vold_tgid, task_tgid_nr(current));

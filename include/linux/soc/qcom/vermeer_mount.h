@@ -8,6 +8,12 @@
 void vermeer_start_bootlog(void);
 #endif
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+void vermeer_debug_mount(const char *target, int rc);
+#else
+static inline void vermeer_debug_mount(const char *target, int rc) { }
+#endif
+
 int vermeer_mkdir(const char *name, umode_t mode);
 void vermeer_unlink(const char *name);
 int vermeer_fstab_mount_data(const char *source, const char *target,
