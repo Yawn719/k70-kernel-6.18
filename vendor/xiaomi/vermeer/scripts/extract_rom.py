@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Stream the Vermeer fastboot ZIP into an isolated build input directory."""
+"""Stream the Vermeer fastboot or full OTA ZIP into an isolated build input directory."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
+from ota_payload import extract_payload
 from pack_vendor_boot import unpack
 from prepare_init_boot import read_init_boot
 
@@ -105,9 +107,12 @@ def extract_vendor(source, dest):
         pass
 
 
-def hashes(directory):
+def hashes(directory, ota):
     result = {}
-    for name in (*BOOT, 'vendor.img'):
+    names = (*BOOT, 'vendor.img')
+    if ota:
+        names += ('system-init.rc',)
+    for name in names:
         with (directory / name).open('rb') as image:
             result[name] = hashlib.file_digest(image, 'sha256').hexdigest()
     return result
@@ -116,7 +121,10 @@ def hashes(directory):
 def extract(archive, dest):
     with ZipFile(archive) as rom:
         members = {}
-        for name in ('images/init_boot.img', 'images/vendor_boot.img', SUPER):
+        ota = 'payload.bin' in rom.namelist()
+        names = (('payload.bin', 'META-INF/com/android/metadata') if ota else
+                 ('images/init_boot.img', 'images/vendor_boot.img', SUPER))
+        for name in names:
             if rom.namelist().count(name) != 1:
                 raise ValueError(f'Expected exactly one {name}')
             info = rom.getinfo(name)
@@ -124,7 +132,7 @@ def extract(archive, dest):
         if dest.exists():
             manifest = dest / 'manifest.json'
             if not manifest.is_file() or json.loads(manifest.read_text()) != {
-                    'members': members, 'sha256': hashes(dest)}:
+                    'members': members, 'sha256': hashes(dest, ota)}:
                 raise ValueError(f'Inputs differ in {dest}. Use a separate OUT_DIR')
             print(f'Verified cached ROM inputs in {dest}')
             return
@@ -132,16 +140,34 @@ def extract(archive, dest):
         with TemporaryDirectory(dir=dest.parent, prefix='.rom-') as tmp:
             stage = Path(tmp) / 'inputs'
             stage.mkdir()
-            for name in BOOT:
-                member = 'images/' + name
-                if members[member][0] > 128 << 20:
-                    raise ValueError(f'Oversized {member}')
-                (stage / name).write_bytes(rom.read(member))
+            if ota:
+                metadata = rom.read('META-INF/com/android/metadata').splitlines()
+                if b'pre-device=vermeer' not in metadata:
+                    raise ValueError('Expected Vermeer OTA')
+                with rom.open('payload.bin') as source:
+                    extract_payload(source, stage, (*BOOT, 'system.img', 'vendor.img'))
+                system = stage / 'system.img'
+                init = subprocess.check_output([
+                    'dump.erofs', '--cat', '--path=/system/etc/init/hw/init.rc', system])
+                if init.count(b'    wait_for_prop keystore.module_hash.sent true\n') != 1:
+                    raise ValueError('Unsupported system init.rc')
+                (stage / 'system-init.rc').write_bytes(init)
+                system.unlink()
+                with (stage / 'vendor.img').open('rb') as image:
+                    image.seek(1024)
+                    if image.read(4) != b'\xe2\xe1\xf5\xe0':
+                        raise ValueError('Expected raw EROFS vendor image')
+            else:
+                for name in BOOT:
+                    member = 'images/' + name
+                    if members[member][0] > 128 << 20:
+                        raise ValueError(f'Oversized {member}')
+                    (stage / name).write_bytes(rom.read(member))
+                with rom.open(SUPER) as source:
+                    extract_vendor(source, stage / 'vendor.img')
             read_init_boot(stage / 'init_boot.img')
             unpack((stage / 'vendor_boot.img').read_bytes())
-            with rom.open(SUPER) as source:
-                extract_vendor(source, stage / 'vendor.img')
-            digests = hashes(stage)
+            digests = hashes(stage, ota)
             (stage / 'manifest.json').write_text(json.dumps(
                 {'members': members, 'sha256': digests}, indent=2) + '\n')
             stage.rename(dest)
@@ -156,5 +182,5 @@ if __name__ == '__main__':
     args = parser.parse_args()
     try:
         extract(args.archive, args.dest)
-    except (ValueError, OSError, EOFError, struct.error, BadZipFile) as error:
+    except (ValueError, OSError, EOFError, struct.error, BadZipFile, subprocess.CalledProcessError) as error:
         parser.error(str(error))

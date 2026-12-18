@@ -4,6 +4,10 @@
 
 #include <linux/types.h>
 
+#ifdef CONFIG_XIAOMI_VERMEER_BOOT_LOG
+void vermeer_start_bootlog(void);
+#endif
+
 int vermeer_mkdir(const char *name, umode_t mode);
 void vermeer_unlink(const char *name);
 int vermeer_fstab_mount_data(const char *source, const char *target,

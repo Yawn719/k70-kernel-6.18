@@ -21,9 +21,74 @@ def replace_line(path, old, new, count=-1):
     path.write_text(text.replace(old + "\n", new + "\n" if new else "", count))
 
 
-def vendor_config(image):
+def configure_os402(root, read, props):
+    # Keep the official fingerprint, patch level, radio and recovery properties.
+    # Only transplant the Vermeer graphics overrides and board-specific tail.
+    target = root / "build.prop"
+    base, marker, tail = target.read_text().partition("# Vermeer 6.18 Route-B Graphics Stack")
+    if not marker:
+        raise ValueError("Missing Vermeer property overrides")
+    keys = {
+        "ro.hwui.use_vulkan", "ro.surface_flinger.has_HDR_display",
+        "ro.surface_flinger.protected_contents", "ro.hardware.vulkan", "ro.hardware.egl",
+        "ro.gfx.driver.1", "graphics.gpu.profiler.support", "debug.sf.auto_latch_unsignaled",
+        "debug.sf.disable_client_composition_cache", "debug.sf.enable_gl_backpressure",
+        *(f"debug.sf.{phase}.{thread}.duration" for phase in ("late", "early", "earlyGl")
+          for thread in ("app", "sf")),
+    }
+    overrides = {line.partition("=")[0]: line for line in base.splitlines()
+                 if line.partition("=")[0] in keys}
+    lines = props.splitlines()
+    for key in keys:
+        if sum(line.startswith(key + "=") for line in lines) != 1:
+            raise ValueError(f"Unexpected OS4 property {key}")
+    target.write_text("\n".join(overrides.get(line.partition("=")[0], line)
+                                for line in lines) + "\n\n" + marker + tail)
+
+    # Use the ROM's type declarations and versioned attributes. Reuse only
+    # the board rules from the bundled overlay, not its OS3 platform policy.
+    policy = root / "vendor_sepolicy.cil"
+    base = policy.read_text()
+    board_rules = base[base.index("; Link lifecycle, address assignment"):]
+    stock = read("/etc/selinux/vendor_sepolicy.cil").decode()
+    policy.write_text(stock + "\n" + board_rules)
+
+    for name, marker in (("vendor_file_contexts", "# Vermeer 6.18 Route-B Graphics Stack"),
+                         ("vendor_service_contexts", "# Vermeer 6.18 Route-B AIMapper")):
+        target = root / name
+        base = target.read_text()
+        extra = base[base.index(marker):]
+        stock = read("/etc/selinux/" + name).decode()
+        if name == "vendor_file_contexts":
+            render = "/dev/dri/renderD128 "
+            stock = "\n".join(line for line in stock.splitlines() if not line.startswith(render))
+            extra += "\n".join(line for line in base.splitlines() if line.startswith(
+                (render, "/sys/devices/platform/soc/6800000.remoteproc/"))) + "\n"
+        target.write_text(stock.rstrip() + "\n\n" + extra)
+
+
+def vendor_config(image, root):
     def read(path):
         return subprocess.check_output(["dump.erofs", "--cat", "--path=" + path, image])
+
+    if (image.parent / "system-init.rc").is_file():
+        # The old temporary-boot overlay lent IBootControl's path to BT.
+        # Keep the executable in the vendor namespace and retain its xattr.
+        boot = "android.hardware.boot@1.2-service"
+        mimd = "vendor.xiaomi.hardware.mimd@2.0-service"
+        for name in (boot, mimd):
+            if (not read("/bin/hw/" + name).startswith(b"\x7fELF") or
+                    ("/vendor/bin/hw/" + name).encode() not in read("/etc/init/" + name + ".rc")):
+                raise ValueError(f"Missing vendor service {name}")
+        if b"@1.2::IBootControl/default" not in read("/etc/vintf/manifest/android.hardware.boot@1.2.xml"):
+            raise ValueError("Missing stock IBootControl declaration")
+        prefix = "service vendor.bluetooth-btlinux /vendor/bin/hw/"
+        replace_line(root / "bt_qti.rc", prefix + boot, prefix + mimd)
+        (root / "vermeer-btlinux-service").rename(root / "vermeer-btlinux-mimd")
+
+    props = read("/build.prop").decode()
+    if "ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM" in props.splitlines():
+        configure_os402(root, read, props)
 
     # Route-B binds a service, its init declaration and its VINTF fragment.
     # Stop before packaging if the vendor layout doesn't match those paths.
@@ -113,15 +178,22 @@ def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_ima
     action = """on init && property:ro.hardware.egl=angle && property:ro.hardware.vulkan=freedreno && property:ro.hwui.use_vulkan=true
     setprop debug.renderengine.backend ${debug.renderengine.backend:-skiavkthreaded}
 """
+    hevc_mount = (
+        "    mount overlay overlay /apex/com.android.media.swcodec/lib64 "
+        "ro nodev nosuid lowerdir=/second_stage_resources/vermeer-fstab/mnt/hevc-codec:"
+        "/apex/com.android.media.swcodec/lib64"
+    )
     text = system_rc.read_text()
+    if vendor_image and (vendor_image.parent / "system-init.rc").is_file():
+        text = (vendor_image.parent / "system-init.rc").read_text()
+        # Skip the bootstrap APEX stage. Mount codecs after full activation.
+        anchor = "    wait_for_prop keystore.module_hash.sent true\n    perform_apex_config\n"
+        if text.count(anchor) != 1:
+            raise ValueError("Unsupported full APEX activation sequence")
+        text = text.replace(anchor, anchor + hevc_mount + "\n")
     if action not in text:
         text = text + "\n\n" + action
     if bt_shim is not None:
-        hevc_mount = (
-            "    mount overlay overlay /apex/com.android.media.swcodec/lib64 "
-            "ro nodev nosuid lowerdir=/second_stage_resources/vermeer-fstab/mnt/hevc-codec:"
-            "/apex/com.android.media.swcodec/lib64"
-        )
         bt_mount = (
             "    mount overlay overlay /apex/com.android.bt/lib64 "
             "ro nodev nosuid lowerdir=/second_stage_resources/vermeer-fstab/mnt/bt-codec:"
@@ -132,6 +204,9 @@ def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_ima
                 raise ValueError(f"{system_rc}: missing hevc-codec overlay mount")
             text = text.replace(hevc_mount + "\n", hevc_mount + "\n" + bt_mount + "\n", 1)
     system_rc.write_text(text)
+
+    if vendor_image:
+        init, stock = vendor_config(vendor_image, root)
 
     # Software A2DP encoding defaults: mainline 6.18 has no ADSP A2DP offload,
     # and MIHC/aptX have no software encoder in stock libbluetooth_jni.so.
@@ -154,7 +229,6 @@ def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_ima
     rc = root / "init.qcom.rc"
     fstab = root / "fstab.qcom"
     if vendor_image:
-        init, stock = vendor_config(vendor_image)
         fstab.write_text(userdata_policy(fstab.read_text(), stock, allow_userdata_format))
     else:
         if allow_userdata_format:

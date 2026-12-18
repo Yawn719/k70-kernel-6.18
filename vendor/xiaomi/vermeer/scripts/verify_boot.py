@@ -3,11 +3,13 @@
 import argparse
 import ctypes
 from pathlib import Path
+import re
 import struct
 import subprocess
 
-from pack_vendor_boot import ENTRY, FDT, LIMIT, PAGE, PROP, trees, unpack
-from prepare_init_boot import align, decompress, parse_cpio
+from pack_vendor_boot import ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
+from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, decompress,
+                               parse_cpio, read_init_boot)
 
 
 def canonical(blob):
@@ -45,12 +47,91 @@ def verify_vendor(base, result, dtb, overlay):
             raise ValueError("Board tree changed beyond the Vermeer property")
 
 
+def verify_slotselect(data):
+    required = {"boot", "vendor_boot", "init_boot", "system", "vendor", "odm",
+                "product", "system_ext", "vendor_dlkm", "system_dlkm", "dtbo"}
+    seen = set()
+    for line in data.decode().splitlines():
+        row = line.partition("#")[0].split()
+        if not row:
+            continue
+        name = row[0].rsplit("/", 1)[-1]
+        if name.endswith(("_a", "_b")) and name[:-2] in required:
+            raise ValueError(f"Fixed partition slot: {name}")
+        if name in required:
+            flags = row[4].split(",") if len(row) >= 5 else []
+            if "slotselect" not in flags or "slotselect_other" in flags:
+                raise ValueError(f"Expected current slot for {name}")
+            seen.add(name)
+    if required - seen:
+        raise ValueError(f"Missing A/B entries: {sorted(required - seen)}")
+
+
+def verify_ota_slots(out, boot, vendor, overlay):
+    header, _, _, _, config = unpack(vendor)
+    init_header = (out / "init_boot.img").read_bytes()[:PAGE]
+    for args in (boot[44:1580], init_header[44:1580], header[28:2076], config,
+                 (out / ".config").read_bytes()):
+        if re.search(rb"androidboot\.slot(?:_suffix)?\s*=", args):
+            raise ValueError("Slot must come from the bootloader")
+
+    def read(path):
+        return subprocess.check_output(["dump.erofs", "--cat", "--path=/" + path, overlay])
+
+    verify_slotselect(read("fstab.qcom"))
+    rc = read("bt_qti.rc")
+    if (b"android.hardware.boot@" in rc or
+            b"vendor.bluetooth-btlinux /vendor/bin/hw/vendor.xiaomi.hardware.mimd@2.0-service" not in rc or
+            not read("vermeer-btlinux-mimd").startswith(b"\x7fELF")):
+        raise ValueError("Bluetooth overlay must leave IBootControl available")
+
+
+def verify_ota_init(base, result):
+    original, _ = read_init_boot(base)
+    entries, _ = read_init_boot(result)
+    for key, entry in original.items():
+        if key in FIRST_STAGE or key in VENDOR_MODULE_LISTS:
+            continue
+        if (key not in entries or entries[key].body != entry.body or
+                entries[key].fields[1:4] != entry.fields[1:4]):
+            raise ValueError(f"Changed OTA init_boot entry: {key!r}")
+    for key in VENDOR_MODULE_LISTS:
+        if key not in entries or entries[key].body:
+            raise ValueError(f"Unexpected stock module list: {key!r}")
+    for key in FIRST_STAGE[1:]:
+        if key not in entries or b"first_stage_mount" not in entries[key].body:
+            raise ValueError(f"Missing first-stage fstab: {key!r}")
+        verify_slotselect(entries[key].body)
+        required_late = {b"/mnt/vendor/persist", b"/mnt/vendor/qmcs"}
+        missing = required_late.copy()
+        for line in entries[key].body.splitlines():
+            row = line.partition(b"#")[0].split()
+            if len(row) != 5:
+                continue
+            flags = row[4].split(b",")
+            if row[1] in required_late:
+                if row[1] not in missing:
+                    raise ValueError(f"Duplicate OTA mount: {row[1]!r}")
+                if b"first_stage_mount" in flags or b"wait" not in flags:
+                    raise ValueError(f"Expected second-stage mount for {row[1]!r}")
+                missing.remove(row[1])
+            if row[1] in (b"/data", b"/metadata", b"/mnt/vendor/qmcs") and b"formattable" in flags:
+                raise ValueError(f"Unexpected format permission on {row[1]!r}")
+            if b"logical" in flags and not any(f.startswith(b"avb=") for f in flags):
+                raise ValueError(f"Missing OTA AVB policy for {row[0]!r}")
+        if missing:
+            raise ValueError(f"Missing OTA mounts: {sorted(missing)}")
+    if entries[FIRST_STAGE[1]].body != entries[FIRST_STAGE[2]].body:
+        raise ValueError("Mismatched first-stage fstab copies")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("dtb", type=Path)
     parser.add_argument("overlay", type=Path)
     parser.add_argument("--base", type=Path)
+    parser.add_argument("--stock-init", type=Path)
     parser.add_argument("--boot-size", type=int, required=True)
     args = parser.parse_args()
     boot = (args.out / "boot.img").read_bytes()
@@ -60,12 +141,22 @@ def main():
             or boot.count(0, PAGE + len(kernel)) != len(boot) - PAGE - len(kernel)
             or boot[PAGE:PAGE + len(kernel)] != kernel):
         raise ValueError("Invalid boot size, kernel payload or zero padding")
-    dtb, overlay = args.dtb.read_bytes(), args.overlay.read_bytes()
+    dtb, overlay = boot_dtb(args.dtb, args.base), args.overlay.read_bytes()
     if (dtb in kernel, overlay in kernel) != (not args.base, not args.base):
         raise ValueError("Wrong embedded assets for this boot mode")
     if args.base:
-        verify_vendor(args.base.read_bytes(), (args.out / "vendor_boot.img").read_bytes(),
-                      dtb, overlay)
+        vendor = (args.out / "vendor_boot.img").read_bytes()
+        verify_vendor(args.base.read_bytes(), vendor, dtb, overlay)
+    if args.stock_init and (args.stock_init.parent / "system-init.rc").is_file():
+        verify_ota_init(args.stock_init, args.out / "init_boot.img")
+        if args.base:
+            if FDT.fdt_path_offset(dtb, b"/firmware/android/fstab") >= 0:
+                raise ValueError("DT fstab shadows OTA first-stage mounts")
+            if "androidboot.fstab_suffix=" in (args.out / ".config").read_text():
+                raise ValueError("OTA fstab suffix must come from ABL")
+            verify_ota_slots(args.out, boot, vendor, args.overlay)
+            print("Verified A/B slot selection and Boot Control HAL layout")
+        print("Verified OTA init_boot files, first-stage fstab and module lists")
     print("Verified Vermeer boot layout and board assets")
 
 

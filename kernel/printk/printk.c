@@ -759,7 +759,9 @@ static ssize_t devkmsg_write(struct kiocb *iocb, struct iov_iter *from)
 		return len;
 
 	/* Ratelimit when not explicitly enabled. */
-	if (!(devkmsg_log & DEVKMSG_LOG_MASK_ON)) {
+	if (!(devkmsg_log & DEVKMSG_LOG_MASK_ON) &&
+	    !(IS_ENABLED(CONFIG_XIAOMI_VERMEER_BOOT_LOG) &&
+	      is_global_init(current) && ktime_get_boottime_seconds() < 60)) {
 		if (!___ratelimit(&user->rs, current->comm))
 			return ret;
 	}

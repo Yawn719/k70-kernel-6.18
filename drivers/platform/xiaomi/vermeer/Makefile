@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 obj-y += boot.o mount.o display.o
+obj-$(CONFIG_XIAOMI_VERMEER_BOOT_LOG) += bootlog.o
 ifneq ($(CONFIG_XIAOMI_VERMEER_VENDOR_BOOT),y)
 $(obj)/mount.o: $(objtree)/vermeer-assets/vendor-overlay.erofs
 $(obj)/boot.o: $(objtree)/vermeer-assets/vermeer.dtb

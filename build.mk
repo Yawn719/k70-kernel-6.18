@@ -108,8 +108,19 @@ ifeq ($(GKI_DDK_COMPAT),1)
 	@cmdline=$$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$$/\1/p' "$(config)"); \
 		case "$$cmdline" in *kasan=off*) ;; *) $(configure) --set-str CMDLINE "$$cmdline kasan=off";; esac
 endif
+ifneq ($(strip $(ROM_DIR)),)
+	@if test -f "$(ROM_DIR)/system-init.rc"; then \
+		sed -i '/^CONFIG_CMDLINE=/s/ androidboot.fstab_suffix=vermeer / /' "$(config)"; \
+	fi
+endif
 	@$(configure) $(if $(filter 1,$(split)),-e,-d) XIAOMI_VERMEER_VENDOR_BOOT
+ifeq ($(VERMEER_BOOT_LOG),1)
+	@$(configure) -e XIAOMI_VERMEER_BOOT_LOG
+endif
 	+$(kbuild) -s olddefconfig
+ifeq ($(VERMEER_BOOT_LOG),1)
+	@grep -qx 'CONFIG_XIAOMI_VERMEER_BOOT_LOG=y' "$(config)"
+endif
 ifeq ($(split),1)
 	@grep -qx 'CONFIG_XIAOMI_VERMEER_VENDOR_BOOT=y' "$(config)"
 endif

@@ -53,7 +53,7 @@ class Entry:
         return self.name.removeprefix(b'./')
 
     def append_to(self, output):
-        fields = (*self.fields[:11], len(self.name) + 1, 0)
+        fields = (*self.fields[:6], len(self.body), *self.fields[7:11], len(self.name) + 1, 0)
         output.extend(b'070701' + b''.join(f'{field:08x}'.encode() for field in fields))
         output.extend(self.name + b'\0')
         output.extend(bytes(-len(output) % 4))
@@ -160,6 +160,28 @@ def check_kernelsu(entries, release, symvers, skip_symbols=False, system_map=Non
         raise ValueError(f'KernelSU ABI differs for {len(incompatible)} symbols: {", ".join(incompatible[:8])}')
 
 
+def ota_fstab(vendor_boot):
+    from pack_vendor_boot import ENTRY, unpack
+
+    _, ramdisk, _, table, _ = unpack(vendor_boot.read_bytes())
+    # This OTA has a single platform ramdisk, with the stock fs_mgr policy.
+    (length, offset, kind, *_), = ENTRY.iter_unpack(table)
+    if kind not in (0, 1):
+        raise ValueError("Expected an OTA platform ramdisk")
+    files, _ = parse_cpio(decompress(ramdisk[offset:offset + length]))
+    stock = files[FIRST_STAGE[1]].body
+    # Keep the OTA's mount order. In particular, persist and qmcs use the
+    # bootdevice alias and belong to second-stage mount_all, after ueventd.
+    result = []
+    for line in stock.splitlines():
+        fields = line.partition(b"#")[0].split()
+        if len(fields) == 5 and fields[1] in (b"/data", b"/metadata", b"/mnt/vendor/qmcs"):
+            flags = [x for x in fields[4].split(b",") if x != b"formattable"]
+            line = line.replace(fields[4], b",".join(flags), 1)
+        result.append(line)
+    return b"\n".join(result) + b"\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--legacy', type=Path, required=True)
@@ -195,6 +217,10 @@ def main():
                     raise ValueError('first_stage_ramdisk must be a directory')
                 continue
             entries[name] = legacy[name]
+        if (args.base_init_boot.parent / 'system-init.rc').is_file():
+            body = ota_fstab(args.base_init_boot.with_name('vendor_boot.img'))
+            for name in FIRST_STAGE[1:]:
+                entries[name] = replace(entries[name], body=body)
     else:
         entries = {name: entry for name, entry in legacy.items()
                    if name not in (b'init.real', b'vermeer-raminit', b'heap-test')}
@@ -228,6 +254,8 @@ def main():
     for entry in entries.values():
         entry.append_to(cpio)
     trailer.append_to(cpio)
+    # Reject stale newc sizes before publishing a ramdisk.
+    parse_cpio(bytes(cpio))
     with args.output.open('wb') as output:
         subprocess.run(['lz4', '-l', '-12', '-qc'], input=cpio, check=True, stdout=output)
 

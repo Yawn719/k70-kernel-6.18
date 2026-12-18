@@ -97,4 +97,5 @@ endif
 .PHONY: verify-boot
 verify-boot:
 	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" \
+		$(if $(and $(rom_init),$(if $(ksu_args),,1)),--stock-init "$(INIT_BOOT_BASE)") \
 		--boot-size $(BOOT_IMAGE_SIZE) "$(assets)/vermeer.dtb" "$(boot_overlay)" $(if $(VENDOR_BOOT_BASE),--base "$(VENDOR_BOOT_BASE)")

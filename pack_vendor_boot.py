@@ -58,6 +58,20 @@ def trees(data):
         pos += length
 
 
+def boot_dtb(path, base):
+    dtb = path.read_bytes()
+    if not base or not (base.parent / "system-init.rc").is_file():
+        return dtb
+    # Official init reads fstab.qcom and injects mi_product before mi_ext.
+    # An active DT fstab takes precedence over the ramdisk list.
+    buf = ctypes.create_string_buffer(dtb)
+    node = FDT.fdt_path_offset(buf, b"/firmware/android/fstab")
+    if node < 0 or FDT.fdt_del_node(buf, node) or FDT.fdt_pack(buf):
+        raise ValueError("Failed to select the OTA ramdisk fstab")
+    size, = struct.unpack_from(">I", buf, 4)
+    return buf.raw[:size]
+
+
 def board_tree(tree, dtb):
     # ABL still selects the original SKU and resolves the stock DTBO symbols.
     if all(FDT.fdt_node_check_compatible(tree, 0, compat)
@@ -115,5 +129,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.output.resolve() == args.base.resolve():
         parser.error("Use a separate output for vendor_boot")
-    args.output.write_bytes(pack(args.base.read_bytes(), args.dtb.read_bytes(),
+    args.output.write_bytes(pack(args.base.read_bytes(), boot_dtb(args.dtb, args.base),
                                  args.overlay.read_bytes()))

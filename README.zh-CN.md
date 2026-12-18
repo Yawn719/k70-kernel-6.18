@@ -63,7 +63,7 @@ make -f build.mk repair-wqhd
 
 ### 按目标 ROM 拆分（实验性）
 
-可以直接传入 Vermeer 线刷 ZIP。每个 ROM 使用独立输出目录，构建会自动准备输入，`extract-rom` 仅提取和校验，不编译内核。
+可以直接传入 Vermeer 线刷 ZIP 或官方全量 OTA ZIP。每个 ROM 使用独立输出目录，构建会自动准备输入，`extract-rom` 仅提取和校验，不编译内核。
 
 ```sh
 ROM=/path/to/vermeer.zip
@@ -72,9 +72,11 @@ make -f build.mk ROM_ZIP="$ROM" OUT_DIR=out/os4 extract-rom
 make -f build.mk ROM_ZIP="$ROM" OUT_DIR=out/os4 verify-boot
 ```
 
-ZIP 模式使用 Python 3.14 及以上版本的 `compression.zstd`，并复用打包所需的 `libfdt.so.1` 和 `lz4`。支持 ZIP 中的 `images/init_boot.img`、`images/vendor_boot.img` 和根目录 `super.img.zst`。解压后的 super 须为非稀疏单设备镜像，按 LP 元数据读取 `vendor_a` 或 `vendor` 的线性区段，输出非稀疏 EROFS。不会将完整 super 写入磁盘。OTA `payload.bin`、分卷和 Android sparse super 暂不支持。
+线刷 ZIP 模式使用 Python 3.14 及以上版本的 `compression.zstd`，并复用打包所需的 `libfdt.so.1` 和 `lz4`。支持 ZIP 中的 `images/init_boot.img`、`images/vendor_boot.img` 和根目录 `super.img.zst`。解压后的 super 须为非稀疏单设备镜像，按 LP 元数据读取 `vendor_a` 或 `vendor` 的线性区段，输出非稀疏 EROFS。不会将完整 super 写入磁盘。分卷和 Android sparse super 暂不支持。
 
-提取成功后，三个镜像和 `manifest.json` 位于 `OUT_DIR/rom-inputs/`。首次读取校验 ZIP 成员 CRC、启动镜像结构和 LP 元数据校验和。重复构建比对 ZIP 成员大小、CRC 和缓存文件 SHA-256，输入变化或缓存损坏时停止，请另选 `OUT_DIR`。校验用于发现损坏和混用，不能验证 ROM 来源。`ROM_ZIP` 与 `ROM_DIR`、`INIT_BOOT_BASE`、`VENDOR_BOOT_BASE`、`VENDOR_IMAGE` 互斥。
+官方全量 OTA 已用 `OS4.0.2.0.XNKCNXM` 做离线构建验证。使用 Python 3.11+、dump.erofs、libfdt 和 lz4。读取 v2 `payload.bin` 中的原始、BZ2 和 XZ 替换操作，校验操作及目标分区 SHA-256。临时提取 system 来保存 `system-init.rc`，保留官方 APEX 启动顺序，只加入编解码器挂载与图形后端配置。该版本沿用原厂 vendor 属性和 SELinux 策略，叠加 Vermeer 图形、音频等适配。增量 OTA 不支持。使用默认的 `GKI_DDK_COMPAT=1`，分别构建并配套使用三份镜像。未实机验证开机。
+
+提取成功后，三个镜像和 `manifest.json` 位于 `OUT_DIR/rom-inputs/`。线刷包首次读取校验 ZIP 成员 CRC、启动镜像结构和 LP 元数据校验和。重复构建比对 ZIP 成员大小、CRC 和缓存文件 SHA-256，输入变化或缓存损坏时停止，请另选 `OUT_DIR`。校验用于发现损坏和混用，不能验证 ROM 来源。`ROM_ZIP` 与 `ROM_DIR`、`INIT_BOOT_BASE`、`VENDOR_BOOT_BASE`、`VENDOR_IMAGE` 互斥。
 
 手动输入时，将同一 Vermeer ROM 的原始 `vendor_boot.img`、`init_boot.img` 放在输入目录。默认目录为仓库根目录的 `rom-images/`，该目录不随 Git 提交。可同时提供从 super 提取的非稀疏 EROFS `vendor.img`，也可以单独传 `VENDOR_IMAGE=/path/to/vendor.img`。
 
@@ -88,6 +90,22 @@ make -f build.mk verify-boot ROM_DIR=/path/to/images OUT_DIR=out/os4
 - `init_boot.img` 保留 ROM 的 Android init、snapuserd 等文件，加入首阶段 fstab。自动导入遇到 KernelSU 包装时恢复 `init.real`，移除包内旧模块和配置。若需 KernelSU，另行提供匹配 6.18 的构建产物。显式传入 `INIT_BOOT_BASE` 会保留原模块并检查版本。
 
 也可以只传 `VENDOR_BOOT_BASE=/path/to/vendor_boot.img` 来拆分并使用仓库的默认 init。打包需要 Python 3.10+、libfdt.so.1、lz4，验证需要 dtc。目标是带 Kalama DTB 串和 legacy LZ4 ramdisk 的 Android vendor_boot v4。输出未签名，不复制已失效的 AVB 尾部。需要配套的 vendor_boot，原厂 vendor_boot 无法提供拆分版内核需要的资产。单独临时启动 boot 无法验证这条路径。尚未验证 ABL 对新增片段的加载、实机开机及恢复模式。
+
+### 官方 OTA 的首阶段挂载
+
+全量 OTA 构建从原厂 vendor_boot 读取 `first_stage_ramdisk/fstab.qcom`，保留动态分区的 AVB 和 `slotselect` 标志。两份首阶段挂载表内容一致。构建只对打包进 vendor_boot 的 Vermeer 设备树移除 `/firmware/android/fstab`，让官方 init 读取 ramdisk 的挂载表并自行插入 mi_product。内核命令行不再为 OTA 强制指定 fstab 后缀。persist、qmcs 跟随官方配置在第二阶段挂载，首阶段挂载表移除 /data、/metadata 和 qmcs 的 `formattable`。已在 OS4.0.2.0.XNKCNXM 的 B 槽观察到 6.18.68 完成启动，A 槽未实测。
+
+### 官方 OTA 的 A/B 槽位
+
+通过 `ROM_ZIP` 导入官方全量 OTA 并使用默认 DDK 覆盖层时，同一套三份镜像可用于匹配该 ROM 的 A 槽或 B 槽。三份镜像须位于同一个槽位。ABL 传入当前槽位，Android 按 fstab 的 `slotselect` 解析分区。构建不会切槽，也不会复制另一槽的系统或固件。
+
+该模式保留原厂 Boot Control HAL、init 服务和 VINTF 声明。蓝牙服务改用已停用的 MIMD 可执行文件路径。旧版临时启动覆盖层仍会禁用 Boot Control HAL。`verify-boot` 检查固定槽位参数、首阶段和 vendor 挂载表，以及蓝牙服务路径。实机还需确认 `ro.boot.slot_suffix`、`sys.boot_completed` 和 Boot Control 的启动成功标记。
+
+### 重启后保留启动日志（仅限诊断）
+
+在分离镜像构建命令中加 `VERMEER_BOOT_LOG=1`，使用单独的输出目录。默认构建关闭该功能。诊断版在 PID 1 成功以读写方式挂载 F2FS 的 `/metadata` 后，尝试以 0600 权限新建 `/metadata/vermeer-boot-v3.log`。已有同名文件时不会覆盖。诊断版在开机前 60 秒放宽 PID 1 写入 `/dev/kmsg` 的默认限流，显式禁用写入时仍保持禁用。只记录部分内核和 Android 启动消息，最长 60 秒，最多 1 MiB。日志可能包含设备信息。
+
+恢复可启动系统后可用 `adb exec-out "su -c 'cat /metadata/vermeer-boot-v3.log'" > vermeer-boot.log` 读取。挂载前的故障、权限拒绝、存储错误或突然掉电可能导致没有日志或缺少末尾记录。该功能不启用原始分区日志写入。
 
 ### 独立启动
 

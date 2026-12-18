@@ -17,6 +17,14 @@ config XIAOMI_VERMEER_VENDOR_BOOT
 
 source "drivers/platform/xiaomi/vermeer/smcinvoke/Kconfig"
 
+config XIAOMI_VERMEER_BOOT_LOG
+	bool "Capture one Vermeer boot in /metadata/vermeer-boot-v3.log"
+	depends on XIAOMI_VERMEER_VENDOR_BOOT && PRINTK && F2FS_FS=y
+	help
+	  Diagnostic builds only. Save selected early boot messages to a
+	  root-only file for up to 60 seconds, stopping at 1 MiB. An existing
+	  file is never overwritten. Logs may contain device information.
+
 config GOODIX_FOD
 	tristate "Goodix optical FOD fingerprint driver (Xiaomi vermeer)"
 	depends on OF && GPIOLIB && NET

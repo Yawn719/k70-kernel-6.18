@@ -139,19 +139,33 @@ static int vermeer_bind_verified(const char *src_path, const char *dst_path)
 static void vermeer_bind_audio_policy(void)
 {
 	static const char path[] = "/odm/etc/audio/sku_kalama_qssi/audio_policy_configuration.xml";
-	static const u8 expected[SHA256_DIGEST_SIZE] = {
+	static const u8 legacy[SHA256_DIGEST_SIZE] = {
 		0x54, 0x15, 0xe1, 0x32, 0xa6, 0xe1, 0xe2, 0x3b,
 		0xf2, 0xa0, 0x31, 0xd8, 0x54, 0xed, 0x03, 0x0e,
 		0x5c, 0xe6, 0xe1, 0x1b, 0x6b, 0x5c, 0xf9, 0x20,
 		0xc1, 0x32, 0xa6, 0x3b, 0xf4, 0x69, 0x6a, 0x1a,
 	};
+	static const u8 os402[SHA256_DIGEST_SIZE] = {
+		0x2a, 0xdf, 0x0c, 0x49, 0x68, 0x56, 0x46, 0x72,
+		0x3b, 0xe9, 0xd1, 0x18, 0xbd, 0x6f, 0x8e, 0x45,
+		0x71, 0x56, 0x1f, 0x9a, 0x1d, 0xa7, 0xb0, 0xfe,
+		0xb2, 0xa5, 0x0c, 0x6e, 0x9e, 0xcf, 0xf4, 0xc8,
+	};
 	struct file *file __free(fput) = filp_open(path, O_RDONLY, 0);
 	u8 *buf __free(kvfree) = NULL;
 	u8 digest[SHA256_DIGEST_SIZE];
-	const size_t size = 44431;
+	const u8 *expected;
+	loff_t size;
 	loff_t pos = 0;
 
-	if (IS_ERR(file) || i_size_read(file_inode(file)) != size)
+	if (IS_ERR(file))
+		return;
+	size = i_size_read(file_inode(file));
+	if (size == 44431)
+		expected = legacy;
+	else if (size == 44445)
+		expected = os402;
+	else
 		return;
 	buf = kvmalloc(size, GFP_KERNEL);
 	if (!buf || kernel_read(file, buf, size, &pos) != size)
@@ -214,10 +228,6 @@ static const struct vermeer_bind_entry vermeer_route_b_binds[] = {
 	  "/vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml", false },
 	{ VERMEER_FSTAB_MOUNT "/vintf_non_qmaa.xml",
 	  "/vendor/etc/vintf/manifest/manifest_non_qmaa.xml", false },
-	{ VERMEER_FSTAB_MOUNT "/vintf_non_qmaa.xml",
-	  "/vendor/etc/vintf/manifest/android.hardware.boot@1.2.xml", false },
-	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
-	  "/vendor/etc/init/android.hardware.boot@1.2-service.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
 	  "/vendor/etc/init/cnd.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/sscrpcd.rc",
@@ -293,6 +303,31 @@ static void vermeer_enable_writable_userdata(void)
 	put_device(dev);
 	pr_info("VERMEER FSTAB: userdata writable test enabled after fstab verification\n");
 	vermeer_ice_note("userdata_unlock(rc=0); ");
+}
+
+static void vermeer_bind_btlinux(void)
+{
+	const char *src = VERMEER_FSTAB_MOUNT "/vermeer-btlinux-mimd";
+	const char *dst = "/vendor/bin/hw/vendor.xiaomi.hardware.mimd@2.0-service";
+	int ret;
+
+	/*
+	 * New overlays reuse the already disabled MIMD executable, keeping
+	 * the stock IBootControl service, init file and VINTF entry intact.
+	 * Older temporary-boot overlays still name the boot HAL in bt_qti.rc.
+	 */
+	if (vermeer_check_exact_label(src, NULL) == -ENOENT) {
+		src = VERMEER_FSTAB_MOUNT "/vermeer-btlinux-service";
+		dst = "/vendor/bin/hw/android.hardware.boot@1.2-service";
+		vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/vintf_non_qmaa.xml",
+				      "/vendor/etc/vintf/manifest/android.hardware.boot@1.2.xml");
+		vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+				      "/vendor/etc/init/android.hardware.boot@1.2-service.rc");
+	}
+	ret = vermeer_check_exact_label(src, "u:object_r:hal_bluetooth_btlinux_exec:s0");
+	if (!ret)
+		ret = vermeer_fstab_mount(src, dst, NULL, MS_BIND);
+	pr_info("VERMEER FSTAB: bind btlinux to %s rc=%d\n", dst, ret);
 }
 
 static int vermeer_bind_vendor_fstab(void)
@@ -414,16 +449,7 @@ static int vermeer_bind_vendor_fstab(void)
 		}
 	}
 
-	/* Bind Linux HCI User Channel Bluetooth HAL into /vendor/bin/hw (disabled boot@1.2 slot)
-	 * so it runs inside the vendor linker namespace with hal_bluetooth_btlinux_exec label. */
-	if (!vermeer_check_exact_label(VERMEER_FSTAB_MOUNT "/vermeer-btlinux-service",
-				       "u:object_r:hal_bluetooth_btlinux_exec:s0")) {
-		int bt_rc = vermeer_fstab_mount(VERMEER_FSTAB_MOUNT "/vermeer-btlinux-service",
-						"/vendor/bin/hw/android.hardware.boot@1.2-service",
-						NULL, MS_BIND);
-		pr_emerg("VERMEER FSTAB: bind btlinux rc=%d\n", bt_rc);
-	}
-
+	vermeer_bind_btlinux();
 
 	{
 		struct file *pf = filp_open("/vendor/build.prop", O_RDONLY, 0);
@@ -524,6 +550,11 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 		vermeer_logfs_flush_now();
 	}
 	if (task_pid_nr(current) == 1) {
+#ifdef CONFIG_XIAOMI_VERMEER_BOOT_LOG
+		if (!ret && !strcmp(target, "/metadata") && kernel_type &&
+		    !strcmp(kernel_type, "f2fs") && !(flags & (MS_BIND | MS_RDONLY | MS_REMOUNT)))
+			vermeer_start_bootlog();
+#endif
 		{
 			static bool vendor_mounted, odm_mounted, gpu_probed;
 			if (!ret && !strcmp(target, "/vendor") &&
