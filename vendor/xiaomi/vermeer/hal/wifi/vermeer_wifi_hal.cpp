@@ -945,7 +945,7 @@ int HalGetLoggerFeatureSet(void * /*iface*/, unsigned int *support) {
 int HalGetDriverVersion(void * /*handle*/, char *buffer, int buffer_size) {
     if (!buffer || buffer_size <= 0)
         return kWifiErrorInvalidArgs;
-    snprintf(buffer, static_cast<size_t>(buffer_size), "ath12k-6.18.67");
+    snprintf(buffer, static_cast<size_t>(buffer_size), "ath12k-" VERMEER_KERNEL_VERSION);
     return kWifiSuccess;
 }
 

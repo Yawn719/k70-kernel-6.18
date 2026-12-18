@@ -1,6 +1,6 @@
-# Redmi K70（Vermeer）Android 17 内核 6.18.67
+# Redmi K70（Vermeer）Android 17 内核 6.18.68
 
-以 [Android Common 3a182c762](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a) 为对照。仓库中的导入提交 `b66e6aba9` 与该提交的文件树一致，`0d04c3364` 为设备合并点。设备构建使用 `arch/arm64/configs/vermeer_defconfig` 和 `fragments/vermeer_*.config`，启用 `CONFIG_XIAOMI_VERMEER`。
+以 [Android Common 32ad3c73f](https://android.googlesource.com/kernel/common/+/32ad3c73f56946fe24e5d5c8a52c197b171d0692) 为对照。根提交 `03390467cf` 与该提交的文件树一致，`15524f7e86` 开始引入 Vermeer 设备适配。设备构建使用 `arch/arm64/configs/vermeer_defconfig` 和 `fragments/vermeer_*.config`，启用 `CONFIG_XIAOMI_VERMEER`。
 
 | 位置 | 内容 |
 | --- | --- |
@@ -109,13 +109,13 @@ LKM 版将 `ksuinit` 放在 `/init`，原厂 Android init 放在 `/init.real`。
 
 兼容模式把 `CONFIG_LOG_BUF_SHIFT` 降到 21（2 MiB）。printk 的静态描述符数组随 ring 大小线性增长，8 MiB ring 会在 `.data` 中占约 28 MiB；2 MiB 时降到约 7 MiB，内核因此缩小约 21 MiB。需要更大日志时可用 `LOG_BUF_SHIFT=22 ./build.sh` 覆盖，但 boot 镜像可能超过 96 MiB。
 
-兼容模式的内核版本号为 `6.18.67-android17-<KMI>-4k-vermeer-<构建号>`，默认 `6.18.67-android17-6-4k-vermeer-300`，可用 `DDK_LOCALVERSION` 覆盖。带 `__versions` 段的模块（DDK 和本地 kbuild 默认都会生成）在比较 vermagic 时只比较空格后的 `SMP preempt mod_unload modversions aarch64` 部分，内核版本前缀不参与比较，因此 DDK 预编译模块的 `-dirty` 版本不会导致拒绝；不带该段的模块才需要完整版本一致。KASAN 只编译进内核，内置命令行追加 `kasan=off`，运行时保持关闭。EROFS 内 15 个模块用同一版本字符串重建，ABI 与内核一致。对通用 DDK `kernelsu.ko` 的静态核验：257 个强引用全部可解析，38 个可比较的 KCFI 类型 ID 与本地同源构建逐项一致。
+兼容模式的内核版本号为 `6.18.68-android17-<KMI>-4k-vermeer-<构建号>`，默认 `6.18.68-android17-6-4k-vermeer-300`，可用 `DDK_LOCALVERSION` 覆盖。带 `__versions` 段的模块（DDK 和本地 kbuild 默认都会生成）在比较 vermagic 时只比较空格后的 `SMP preempt mod_unload modversions aarch64` 部分，内核版本前缀不参与比较，因此 DDK 预编译模块的 `-dirty` 版本不会导致拒绝；不带该段的模块才需要完整版本一致。KASAN 只编译进内核，内置命令行追加 `kasan=off`，运行时保持关闭。EROFS 内 15 个模块用同一版本字符串重建，ABI 与内核一致。对通用 DDK `kernelsu.ko` 的静态核验：257 个强引用全部可解析，38 个可比较的 KCFI 类型 ID 与本地同源构建逐项一致。
 
 此模式需要支持 Zstandard 的 `mkfs.erofs` 和 `fsck.erofs`；缺少时 `erofs-tools` 目标会用 apt 尝试安装 `erofs-utils`，也可以用 `EROFS_TOOLS=/path/to/tools` 指定自带工具目录。生成的 `boot.img` 与同目录的 `init_boot.img` 配套；`init_boot.img` 仍按现有 `KSU_INIT` 和 `KSU_MODULE` 参数选择是否包含模块。
 
 ## Android 17 LTS 合并基线
 
-当前内核基于 Android Common Kernel `android17-6.18-lts` 的 `3a182c7628ca`（Linux 6.18.67），保留 Vermeer 的设备树、低位 DMA、UFS/HWKM 和分离启动适配。三方合并使用最接近原树的 Android 17 6.18.32 ACK 发布源码 `3bdb5dacc0fd` 作为比较基线。
+当前内核基于 Android Common Kernel `android17-6.18-lts` 的 `32ad3c73f569`（Linux 6.18.68），保留 Vermeer 的设备树、低位 DMA、UFS/HWKM 和分离启动适配。设备提交线性叠加在纯净的 ACK 快照上。使用 `git diff $(git rev-list --max-parents=0 HEAD) HEAD` 查看全部设备改动。
 
 使用 `./build.sh` 构建配套启动镜像。DDK 模式从 `build.config.constants` 读取 KMI 代数，并重编 EROFS 内的 IPA、相机和媒体模块。历史 #270 r4 实机记录和原始校验值适用于该版本的参考镜像。
 

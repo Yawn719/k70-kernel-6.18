@@ -73,6 +73,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--kernel-version", required=True)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -91,6 +92,7 @@ def main():
             "clang++", f"--target={TARGET}", "-ffreestanding", "-O2", "-fPIC",
             "-fno-exceptions", "-fno-rtti", "-fno-sized-deallocation",
             "-mbranch-protection=standard", "-Wall", "-Wextra", "-Werror",
+            f'-DVERMEER_KERNEL_VERSION="{args.kernel_version}"',
             "-c", str(args.source), "-o", str(obj),
         ], check=True)
         subprocess.run([

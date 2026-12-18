@@ -47,8 +47,9 @@ release_files := $(addprefix $(modules)/,$(release_modules))
 $(release_files): vendor-modules
 	@test -f "$@"
 
-$(out)/hal/libwifi-hal.so: $(wifi_hal_src) $(board)/scripts/build_wifi_hal.py | toolchain
-	python3 "$(board)/scripts/build_wifi_hal.py" "$(wifi_hal_src)" "$@"
+$(out)/hal/libwifi-hal.so: $(wifi_hal_src) $(board)/scripts/build_wifi_hal.py $(root)/Makefile | toolchain
+	+@version=$$($(MAKE) -s --no-print-directory -C $(root) kernelversion) && \
+		python3 "$(board)/scripts/build_wifi_hal.py" "$(wifi_hal_src)" "$@" --kernel-version "$$version"
 
 $(out)/hal/vendor.qti.hardware.btconfigstore@1.0.so: $(bt_hal_srcs) $(board)/scripts/build_bt_hal.py | toolchain
 	python3 "$(board)/scripts/build_bt_hal.py" "$(bt_hal_dir)" --bt-shim "$@"
