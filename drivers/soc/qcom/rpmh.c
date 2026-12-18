@@ -102,7 +102,7 @@ static bool mc_programmed;
 static bool mc_idle_m3;
 static bool mc_fault;
 
-#ifdef CONFIG_ATH12K
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_ATH12K)
 /* WCN7850 enters idle M3 before noirq and leaves after the idle loop. */
 void vermeer_mc_idle_m3(bool active)
 {

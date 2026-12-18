@@ -11,6 +11,7 @@
 #include <linux/kernel.h>
 #include <linux/moduleparam.h>
 #include <linux/of.h>
+#include <media/vermeer-sensors.h>
 
 #include "camss.h"
 #include "camss-csid.h"
@@ -18,8 +19,6 @@
 
 static unsigned int csid_rx_cfg1_extra = BIT(6);
 module_param(csid_rx_cfg1_extra, uint, 0644);
-
-extern int vermeer_cphy_variant;
 
 #define CSID_IO_PATH_CFG0(csid)		(0x4 * (csid))
 #define		OUTPUT_IFE_EN			0x100
@@ -129,7 +128,7 @@ static void __csid_configure_rx(struct csid_device *csid,
 	if (vc > 3)
 		val |= CSI2_RX_CFG1_VC_MODE;
 	if (phy->bus_type == V4L2_MBUS_CSI2_CPHY) {
-		int var = vermeer_cphy_variant;
+		int var = vermeer_get_cphy_variant();
 
 		if (var == 1)
 			val |= BIT(8); /* EPD */
@@ -147,7 +146,7 @@ static void __csid_configure_rx(struct csid_device *csid,
 		/* Enable packet header capture for VC=0 DT=0x2B (LONG/SHORT/CPHY) */
 		writel(0x02B002B7, csid->base + 0x208);
 		pr_emerg("K70CAM: csid%u CPHY var=%d rx_cfg0=0x%08x rx_cfg1=0x%08x rdi0_cfg0=0x%08x rdi0_cfg1=0x%08x\n",
-			 csid->id, vermeer_cphy_variant,
+			 csid->id, vermeer_get_cphy_variant(),
 			 readl(csid->base + CSID_CSI2_RX_CFG0),
 			 readl(csid->base + CSID_CSI2_RX_CFG1),
 			 readl(csid->base + CSID_RDI_CFG0(0)),
@@ -207,7 +206,7 @@ static void __csid_configure_rdi_stream(struct csid_device *csid, u8 enable, u8 
 	val = RDI_CFG0_TIMESTAMP_EN;
 	val |= RDI_CFG0_TIMESTAMP_STB_SEL;
 	/* note: for non-RDI path, this should be format->decode_format */
-	if (csid->phy.bus_type == V4L2_MBUS_CSI2_CPHY && vermeer_cphy_variant == 7)
+	if (csid->phy.bus_type == V4L2_MBUS_CSI2_CPHY && vermeer_get_cphy_variant() == 7)
 		val |= format->decode_format << RDI_CFG0_DECODE_FORMAT;
 	else
 		val |= DECODE_FORMAT_PAYLOAD_ONLY << RDI_CFG0_DECODE_FORMAT;

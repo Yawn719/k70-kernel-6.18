@@ -20,6 +20,8 @@
 #include <media/v4l2-fwnode.h>
 #include <media/v4l2-subdev.h>
 
+#include <media/vermeer-sensors.h>
+
 #include "vermeer_sensor_regs.h"
 
 static char vcam_probe_log[512];
@@ -823,8 +825,8 @@ static int vcam_s_ctrl(struct v4l2_ctrl *ctrl)
 					     ctrl_handler);
 
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE && ctrl->val >= 900 && ctrl->val <= 920) {
-		vermeer_cphy_variant = ctrl->val - 900;
-		pr_emerg("K70CAM: set vermeer_cphy_variant=%d\n", vermeer_cphy_variant);
+		WRITE_ONCE(vermeer_cphy_variant, ctrl->val - 900);
+		pr_emerg("K70CAM: set vermeer_cphy_variant=%d\n", ctrl->val - 900);
 		return 0;
 	}
 

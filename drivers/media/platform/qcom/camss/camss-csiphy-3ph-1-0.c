@@ -15,6 +15,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/moduleparam.h>
+#include <media/vermeer-sensors.h>
 
 static unsigned int cphy_settle = 0x14;
 module_param(cphy_settle, uint, 0644);
@@ -24,8 +25,6 @@ module_param(cphy_lane_mask_override, uint, 0644);
 
 static unsigned int cphy_reset_exit = 0x02;
 module_param(cphy_reset_exit, uint, 0644);
-
-extern int vermeer_cphy_variant;
 
 #define CSIPHY_3PH_LNn_CFG1(n)			(0x000 + 0x100 * (n))
 #define CSIPHY_3PH_LNn_CFG1_SWI_REC_DLY_PRG	(BIT(7) | BIT(6))
@@ -1072,7 +1071,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	if (csiphy->camss->res->version == CAMSS_8550 &&
 	    cfg->csi2->bus_type == V4L2_MBUS_CSI2_CPHY) {
 		u8 lane_en;
-		int var = vermeer_cphy_variant;
+		int var = vermeer_get_cphy_variant();
 
 		settle_cnt = cphy_settle ? cphy_settle :
 			     csiphy_settle_cnt_calc(link_freq, csiphy->timer_clk_rate);
