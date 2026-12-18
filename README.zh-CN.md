@@ -29,7 +29,7 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 
 [build.mk](build.mk) 是设备入口。根 `Makefile` 保持 ACK 的 Kbuild 行为。`./build.sh "${args[@]}"` 可替代完整构建命令，默认把日志写入 `build.log`，可设置 `BUILD_LOG` 和 `JOBS`。
 
-在终端执行 `./build.sh` 或 `./build.sh ROM_ZIP="$ROM"`，回车或输入 `1` 选择普通版（`out/release`），输入 `2` 选择调试版（`out/debug`），输入 `q` 取消。普通版关闭两项诊断，调试版开启 `VERMEER_DEBUG`，拆分模式还开启 `VERMEER_BOOT_LOG`。显式指定的 `OUT_DIR` 和调试开关优先。
+在终端执行 `./build.sh` 或 `./build.sh ROM_ZIP="$ROM"`，回车或输入 `1` 选择普通版（`out/release`），输入 `2` 选择调试版（`out/debug`），输入 `3` 或 `4` 分别选择带 KernelSU 的普通版和调试版，输入 `q` 取消。普通版关闭两项诊断，调试版开启 `VERMEER_DEBUG`，拆分模式还开启 `VERMEER_BOOT_LOG`。显式指定的 `OUT_DIR` 和调试开关优先。
 
 可把 `--release` 或 `--debug` 放在第一个参数直接选版，例如 `./build.sh --debug config ROM_ZIP="$ROM"`。非交互运行、已指定调试开关或仅执行帮助、检查和校验时跳过菜单，未选版时沿用 `build.mk` 默认值。校验时使用相同版本和输入，例如 `./build.sh --debug verify-boot verify-modules ROM_ZIP="$ROM"`。
 
@@ -39,10 +39,28 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 | `config` | 合并 GKI 和板级配置，运行 `olddefconfig` 并验证请求值 |
 | `kernel`、`vendor-modules` | 编译内核和符号表，再按依赖编译外部模块 |
 | `overlay`、`image` | 制作 EROFS 或生成最终内核载荷。单独执行 `image` 不会生成三份启动镜像 |
-| `images`、`all` | 生成镜像。默认 `all` 还输出 SHA-256。`BUILD_MODULES=1` 同时编译、安装树内模块到输出目录 |
+| `images`、`all` | 生成镜像。默认 `all` 还输出 SHA-256，拆分模式同时生成 AnyKernel3 ZIP。`BUILD_MODULES=1` 同时编译、安装树内模块到输出目录 |
+| `anykernel` | 从本轮拆分镜像生成当前槽三分区刷机包。仅需裸镜像可用 `images` |
 | `check-vermeer` | 主机单元测试、WALT 算术边界、配置清单、规则入口、Git 基线及选定 ACK 文件。源码归档会跳过 Git 检查 |
 | `check-board-off` | 复制已有 `.config` 到临时目录，关闭 Vermeer，编译抽样公共对象并检查板级符号引用 |
 | `verify-boot`、`verify-modules` | 从已完成的构建回读校验镜像和 EROFS 模块。校验时沿用构建参数，避免与构建并行运行 |
+
+### AnyKernel3 与可选 KernelSU
+
+```bash
+./build.sh --release ROM_ZIP="$ROM"
+./build.sh --debug ROM_ZIP="$ROM"
+./build.sh --release --ksu ROM_ZIP="$ROM"
+./build.sh --debug --ksu ROM_ZIP="$ROM"
+```
+
+输出目录和包名分别为 `out/<版本>/AnyKernel3-vermeer-<版本>.zip`，版本为 `release`、`debug`、`release-ksu` 或 `debug-ksu`。`OUT_DIR` 可以覆盖输出目录。`--ksu` 使用本地 `ksu/ksuinit` 和 `ksu/kernelsu.ko`，也可显式传入 `KSU_INIT` 和 `KSU_MODULE`。构建会检查模块所需符号及可用 CRC，失败时停止。KSU 包从已校验的 `init_boot-kernelsu.img` 中提取 `ksuinit` 和模块，安装时要求干净的 init。校验时沿用原有开关，例如 `./build.sh --release --ksu verify-boot verify-modules ROM_ZIP="$ROM"`。
+
+构建 ZIP 需要 `aarch64-linux-gnu-gcc` 和静态 libc，可通过 `AK3_CC` 选择交叉编译器。ZIP 携带内核、DTB、覆盖层、两份 fstab 和修补工具，不携带完整分区镜像。`images` 目标仍可单独生成裸镜像。
+
+在支持 AnyKernel3 的 arm64 Recovery 中选择一个 ZIP 即可安装。安装器检查 `vermeer`、当前槽、三个分区的实际名称、容量和载荷 SHA-256，先临时备份，使用当前槽镜像完成全部修补，再依次写入 `vendor_boot`、`init_boot`、`boot` 并回读比对。只处理当前槽，不切槽，不支持 OTA postinstall。独立模式没有配套的 `vendor_boot.img`，因此不生成 ZIP。
+
+**手动核对目标槽的 ROM 和固件版本，提前另存可恢复的三份原始镜像。** 安装器无法确认 ROM 版本。`boot` 保留 v4 头并更换内核。`vendor_boot` 保留原厂片段和 bootconfig，更新各选板树中的 Vermeer 属性和末尾覆盖层。`init_boot` 保留现有 init 和其他文件，更新首阶段 fstab 并清空旧模块列表。签名失效，第三方补丁兼容性未验证。Skyward Recovery 中安装器保留原有挂载，支持 96 MiB 的 OTA boot 镜像对应 192 MiB 物理分区，按实际分区大小备份和回读。设置 `VERMEER_DRY_RUN=1` 执行安装器可仅修补并输出哈希。检测到旧 KernelSU 模块时，安装器先核对 `init.real` 与构建 ROM 中 init 的 SHA-256，一致后移除旧模块并恢复 init，否则终止。非 KSU 包不会保留旧 Root。临时备份与新镜像约占 400 至 592 MiB，另需载荷解包空间和修补程序内存。写入或回读失败会尝试恢复已写分区，断电或恢复失败仍可能导致无法启动。临时备份随安装目录清理。ZIP 未签名，校验和只用于检测损坏。
 
 ## 2. 输入格式与输出目录
 
@@ -102,7 +120,7 @@ make -f build.mk adb-root ADB=adb.exe
 make -f build.mk adb-unroot ADB=adb.exe
 ```
 
-官方 `user` 系统的 `ro.debuggable=0`，普通镜像和诊断镜像都不会为它安装 `su` 或改变 adbd 的授权策略。可对照 [AOSP 的调试包清单](https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/base_system.mk) 与 [adbd 权限说明](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/root.md)。旧的 `VERMEER_DEBUG_SU` 是独立的可选 KernelSU LKM 打包路径，默认关闭。显式提供 `KSU_INIT` 和 `KSU_MODULE` 时会选择该路径，输出 `init_boot-kernelsu.img`。只编译原生调试功能时无需这些参数。
+官方 `user` 系统的 `ro.debuggable=0`，普通镜像和诊断镜像都不会为它安装 `su` 或改变 adbd 的授权策略。可对照 [AOSP 的调试包清单](https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/base_system.mk) 与 [adbd 权限说明](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/root.md)。`VERMEER_DEBUG_SU` 是独立的可选 KernelSU LKM 打包路径，默认关闭。显式提供 `KSU_INIT` 和 `KSU_MODULE` 时会选择该路径，输出 `init_boot-kernelsu.img`。只编译原生调试功能时无需这些参数。
 
 ### 启动阶段诊断
 

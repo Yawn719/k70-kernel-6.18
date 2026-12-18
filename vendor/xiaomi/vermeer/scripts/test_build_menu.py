@@ -50,3 +50,10 @@ class BuildMenuTest(unittest.TestCase):
         args = self.invoke('--debug', 'ROM_DIR=', 'OUT_DIR=custom')
         self.assertIn('VERMEER_BOOT_LOG=0', args)
         self.assertEqual(args[-1], 'OUT_DIR=custom')
+
+    def test_ksu(self):
+        for key, mode in ((b'3\n', 'release'), (b'4\n', 'debug')):
+            args = self.invoke(keys=key)
+            self.assertEqual(args, self.invoke('--' + mode, '--ksu'))
+            self.assertIn(f'OUT_DIR={ROOT}/out/{mode}-ksu', args)
+            self.assertIn('VERMEER_DEBUG_SU=1', args)

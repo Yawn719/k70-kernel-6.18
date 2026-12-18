@@ -76,7 +76,11 @@ include $(board)/build/images.mk
 include $(board)/build/display.mk
 
 .PHONY: all help config prepare-config kernel image
+ifeq ($(split),1)
+all: anykernel
+else
 all: images
+endif
 ifeq ($(BUILD_MODULES),1)
 	+$(kbuild) INSTALL_MOD_PATH="$(out)/modules" INSTALL_MOD_STRIP=1 modules_install
 endif
@@ -90,13 +94,14 @@ debug-report:
 	@$(ADB) shell -T sh < "$(board)/scripts/debug-report.sh"
 
 help:
+	@echo './build.sh [--release|--debug] [--ksu]  (split builds include AnyKernel3 by default)'
 	@echo 'Device only: debug-status | su | adb-root | adb-unroot [ADB=adb.exe] (native Android debug builds)'
 	@echo 'Boot diagnostics: VERMEER_DEBUG=1 for builds, debug-report [ADB=adb.exe] for readout'
 	@echo 'ROM_ZIP=/path/to/vermeer.zip OUT_DIR=out/os4 [extract-rom for inputs only]'
 	@echo "Default ROM inputs: $(ROM_DIR); select another with ROM_DIR=/path/to/images"
 	@echo "Standalone boot: ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone"
 	@echo "Device only: make -f build.mk repair-wqhd [ADB=adb.exe]"
-	@echo 'make -f build.mk [-jN] [all|config|kernel|vendor-modules|overlay|image|images]'
+	@echo 'make -f build.mk [-jN] [all|config|kernel|vendor-modules|overlay|image|images|anykernel]'
 	@echo 'OUT_DIR=$(out) GKI_DDK_COMPAT=$(GKI_DDK_COMPAT) BUILD_MODULES=$(BUILD_MODULES)'
 
 # Use the previous overlay for the first link when available. Changing

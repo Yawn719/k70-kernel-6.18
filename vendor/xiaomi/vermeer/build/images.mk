@@ -106,3 +106,20 @@ verify-boot:
 		$(if $(rom_init),--stock-init "$(INIT_BOOT_BASE)") $(ksu_args) \
 		$(if $(ksu_args),--symvers "$(symvers)") \
 		--boot-size $(BOOT_IMAGE_SIZE) "$(assets)/vermeer.dtb" "$(boot_overlay)" $(if $(VENDOR_BOOT_BASE),--base "$(VENDOR_BOOT_BASE)")
+
+.PHONY: anykernel
+ifeq ($(split),1)
+anykernel_mode := $(if $(filter 1,$(VERMEER_DEBUG) $(VERMEER_BOOT_LOG)),debug,release)
+AK3_CC ?= aarch64-linux-gnu-gcc
+ak3_fdt := $(root)/scripts/dtc/libfdt
+$(out)/patch-boot: $(board)/scripts/patch_boot.c $(addprefix $(ak3_fdt)/,fdt.c fdt_ro.c fdt_rw.c fdt_wip.c) $(wildcard $(ak3_fdt)/*.h)
+	@mkdir -p "$(out)"
+	$(AK3_CC) -static -O2 -Wall -s -I$(ak3_fdt) $(filter %.c,$^) -o "$@"
+
+anykernel: images $(out)/patch-boot
+	PYTHONPATH="$(root)" python3 "$(board)/scripts/anykernel.py" "$(out)" $(anykernel_mode) $(if $(ksu_args),--ksu)
+	@sha256sum "$(out)/AnyKernel3-vermeer-$(anykernel_mode)$(if $(ksu_args),-ksu).zip"
+else
+anykernel:
+	@echo 'AnyKernel3 requires a split build with vendor_boot' >&2; exit 1
+endif

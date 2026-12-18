@@ -25,6 +25,12 @@ The build writes `boot.img`, `vendor_boot.img` and `init_boot.img` to `$OUT`. Us
 
 `verify-boot` inspects the packed images, including the full OTA's first-stage fstab and Boot Control layout. `verify-modules` compares the 15 packaged modules with local build outputs and checks their version strings and imported symbol CRCs. `check-board-off` compiles selected shared objects in an isolated directory with Vermeer disabled. These checks cannot establish that Android will boot or that a HAL works on hardware.
 
+## AnyKernel3 packages
+
+Split builds now produce `AnyKernel3-vermeer-<variant>.zip` alongside the three images. Use `images` for raw images only. Menu choices `3` and `4` add KernelSU to release and debug respectively. Pass `--ksu` with `--release` or `--debug` to select them directly. These builds use separate `out/release-ksu` and `out/debug-ksu` directories and require compatible `ksu/ksuinit` and `ksu/kernelsu.ko` inputs. The ZIP carries individual payloads and tools. Building the static recovery helper requires `aarch64-linux-gnu-gcc` with static libc (`AK3_CC` overrides the compiler).
+
+Use a compatible arm64 recovery and verify the ROM and firmware yourself. The installer checks the device, active slot, partition names, sizes and checksums. It reads all three active-slot images, updates the vendor trees and overlay, edits the current init ramdisk and replaces the kernel. It prepares all outputs before writing and compares each write. Existing signatures become invalid. Skyward Recovery keeps its own mounts. A 96 MiB OTA boot image may use a 192 MiB physical partition. Allow 592 MiB for backups and outputs plus unpacking space. The installer restores a previous KernelSU wrapper’s original init only after matching its hash to the build ROM and removes the old module. Set `VERMEER_DRY_RUN=1` to prepare and hash outputs without writing partitions. Keep independent backups. Temporary copies support best-effort rollback on a write error and cannot protect against power loss. Standalone builds and OTA postinstall are unsupported for this installer.
+
 ## Debug access
 
 Run `make -f build.mk debug-status` on an authorized device to check its Android build type, ADB UID and system `su` path. Use `ADB=adb.exe` when calling Windows platform tools from WSL. `debug-report` reads the current boot state. Both commands use existing permissions.
