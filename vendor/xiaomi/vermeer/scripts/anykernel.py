@@ -14,7 +14,7 @@ FILES = ('LICENSE', 'anykernel.sh', 'tools/ak3-core.sh', 'tools/busybox',
 
 def payloads(out, tmp, ksu):
     from pack_vendor_boot import ENTRY, PROP, FDT, trees, unpack
-    from prepare_init_boot import KSU_KMI, KSU_MODULE_SHA256, kmi, read_init_boot
+    from prepare_init_boot import kmi, read_init_boot
     import ctypes
 
     init = out / ('init_boot-sukisu.img' if ksu else 'init_boot.img')
@@ -35,7 +35,6 @@ def payloads(out, tmp, ksu):
     stock = entries.get(b'init.real', entries[b'init']).body
     target = kmi((out / 'include/config/kernel.release').read_text().strip())
     data['target.kmi'] = ((target or 'unknown') + '\n').encode()
-    data['known-ksu.sha256'] = ((KSU_MODULE_SHA256 if target == KSU_KMI else 'unknown') + '\n').encode()
     data['stock-init.sha256'] = (hashlib.sha256(stock).hexdigest() + '  saved-init\n').encode()
     if ksu:
         from prepare_init_boot import archive_entry, check_kernelsu, require_init
@@ -55,7 +54,7 @@ def payloads(out, tmp, ksu):
     data['Image.xz'] = lzma.compress(image, preset=6)
     data['Image.sha256'] = (hashlib.sha256(image).hexdigest() + '  Image\n').encode()
     files = {'tools/patch-boot': out / 'patch-boot'}
-    for name in ('tools/magiskboot', 'tools/patch.sh', 'tools/ksu-kmi.sh'):
+    for name in ('tools/magiskboot', 'tools/patch.sh'):
         files[name] = TEMPLATE / name
     for name, body in data.items():
         files[name] = tmp / name

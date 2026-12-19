@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Recovery-side Android v4 patcher. All inputs and outputs are regular files. */
+#include <elf.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <libfdt.h>
@@ -42,6 +43,61 @@ static void save(const char *path, const void *data, size_t size)
 	FILE *f = fopen(path, "wb");
 
 	check(f && fwrite(data, 1, size, f) == size && !fclose(f), path);
+}
+
+static const char *module_vermagic(const unsigned char *data, size_t size)
+{
+	static const char section_name[] = ".modinfo";
+	static const char tag[] = "vermagic=";
+	Elf64_Ehdr hdr;
+	Elf64_Shdr names, section;
+	const unsigned char *sections;
+	const char *entry, *end, *magic = NULL;
+	unsigned int i;
+
+	if (size < sizeof(hdr))
+		return NULL;
+	memcpy(&hdr, data, sizeof(hdr));
+	if (memcmp(hdr.e_ident, ELFMAG, SELFMAG) ||
+	    hdr.e_ident[EI_CLASS] != ELFCLASS64 || hdr.e_ident[EI_DATA] != ELFDATA2LSB ||
+	    hdr.e_type != ET_REL || hdr.e_machine != EM_AARCH64 ||
+	    hdr.e_ehsize != sizeof(hdr) || hdr.e_shentsize != sizeof(section) ||
+	    hdr.e_shstrndx == SHN_UNDEF ||
+	    hdr.e_shstrndx >= hdr.e_shnum || hdr.e_shoff > size ||
+	    hdr.e_shnum > (size - hdr.e_shoff) / sizeof(section))
+		return NULL;
+	sections = data + hdr.e_shoff;
+	memcpy(&names, sections + hdr.e_shstrndx * sizeof(names), sizeof(names));
+	if (names.sh_type != SHT_STRTAB || names.sh_offset > size ||
+	    names.sh_size > size - names.sh_offset)
+		return NULL;
+
+	for (i = 1; i < hdr.e_shnum; i++) {
+		memcpy(&section, sections + i * sizeof(section), sizeof(section));
+		if (section.sh_name <= names.sh_size &&
+		    sizeof(section_name) <= names.sh_size - section.sh_name &&
+		    !memcmp(data + names.sh_offset + section.sh_name, section_name, sizeof(section_name)))
+			break;
+	}
+	if (i == hdr.e_shnum || section.sh_type != SHT_PROGBITS ||
+	    section.sh_offset > size || section.sh_size > size - section.sh_offset)
+		return NULL;
+
+	entry = (const char *)data + section.sh_offset;
+	end = entry + section.sh_size;
+	while (entry < end) {
+		const char *next = memchr(entry, '\0', end - entry);
+
+		if (!next)
+			return NULL;
+		if ((size_t)(next - entry) >= sizeof(tag) - 1 && !memcmp(entry, tag, sizeof(tag) - 1)) {
+			if (magic)
+				return NULL;
+			magic = entry + sizeof(tag) - 1;
+		}
+		entry = next + 1;
+	}
+	return magic;
 }
 
 static void android_boot(int init)
@@ -152,8 +208,22 @@ static void vendor_boot(void)
 	free(base);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+	if (argc == 3 && !strcmp(argv[1], "--module-release")) {
+		size_t size;
+		unsigned char *data = load(argv[2], SIZE_MAX, &size);
+		const char *magic = module_vermagic(data, size);
+
+		if (magic) {
+			size_t len = strcspn(magic, " \t\r\n");
+
+			check(fwrite(magic, 1, len, stdout) == len && !fflush(stdout), "module release");
+		}
+		free(data);
+		return 0;
+	}
+	check(argc == 1, "usage: patch-boot [--module-release FILE]");
 	android_boot(0);
 	android_boot(1);
 	vendor_boot();

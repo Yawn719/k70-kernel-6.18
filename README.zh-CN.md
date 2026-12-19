@@ -54,7 +54,7 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 ./build.sh --debug --sukisu ROM_ZIP="$ROM"
 ```
 
-拆分构建默认只编译一次内核，在同一输出目录生成 `AnyKernel3-vermeer-<模式>.zip` 和 `AnyKernel3-vermeer-<模式>-sukisu.zip`，模式为 `release` 或 `debug`。两包共用 `boot.img` 和 `vendor_boot.img`，分别对应 `init_boot.img` 和 `init_boot-sukisu.img`。`verify-boot` 默认校验两份。无模块包保留设备已有的同 KMI 模块，不用于卸载 SukiSU。
+拆分构建默认只编译一次内核，在同一输出目录生成 `AnyKernel3-vermeer-<模式>.zip` 和 `AnyKernel3-vermeer-<模式>-sukisu.zip`，模式为 `release` 或 `debug`。两包共用 `boot.img` 和 `vendor_boot.img`，分别对应 `init_boot.img` 和 `init_boot-sukisu.img`。`verify-boot` 默认校验两份。无模块包保留设备已有的同 KMI 模块，移除不同或未知 KMI 的旧模块。
 
 `--sukisu`（兼容 `--ksu`）只生成带模块的包，默认目录为 `out/release-sukisu` 或 `out/debug-sukisu`。`--no-ksu` 只生成无模块包。`OUT_DIR` 可覆盖输出目录。双包和带模块的构建需要 `ksu/ksuinit` 与 `ksu/kernelsu.ko`，也可指定 `KSU_INIT` 与 `KSU_MODULE`。缺少文件时可用 `--no-ksu`。直接调用 `make -f build.mk` 时，`VERMEER_DEBUG_SU=both`、`1`、`0` 分别对应双包、仅带模块、仅无模块。
 
@@ -64,7 +64,7 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 
 在支持 AnyKernel3 的 arm64 Recovery 中选择一个 ZIP 即可安装。安装器检查 `vermeer`、当前槽、三个分区的实际名称、容量和载荷 SHA-256，先临时备份，使用当前槽镜像完成全部修补，再依次写入 `vendor_boot`、`init_boot`、`boot` 并回读比对。只处理当前槽，不切槽，不支持 OTA postinstall。独立模式没有配套的 `vendor_boot.img`，因此不生成 ZIP。
 
-**手动核对目标槽的 ROM 和固件版本，提前另存可恢复的三份原始镜像。** 安装器无法确认 ROM 版本。`boot` 保留 v4 头并更换内核。`vendor_boot` 保留原厂片段和 bootconfig，更新各选板树中的 Vermeer 属性和末尾覆盖层。`init_boot` 保留现有 init 和其他文件，更新首阶段 fstab 并清空旧模块列表。签名失效，第三方补丁兼容性未验证。Skyward Recovery 中安装器保留原有挂载，支持 96 MiB 的 OTA boot 镜像对应 192 MiB 物理分区，按实际分区大小备份和回读。设置 `VERMEER_DRY_RUN=1` 执行安装器可仅修补并输出哈希。Recovery 解压并校验内核后仍使用原始 ARM64 Image。已有 KernelSU 与目标的内核主次版本、Android 版本和 KMI 代数一致时，所有版本均保留现有 init、模块和配置，忽略补丁号。无法确认同系列模块代数时停止，已知 KG6 附件按哈希识别。不同 KMI 时先核对 `init.real` 与构建 ROM 中 init 的 SHA-256，一致后移除旧模块并恢复 init，否则终止。仅 KSU 版在没有匹配模块时安装包内文件。临时备份与新镜像约占 400 至 592 MiB，另需载荷解包空间和修补程序内存。写入或回读失败会尝试恢复已写分区，断电或恢复失败仍可能导致无法启动。临时备份随安装目录清理。ZIP 未签名，校验和只用于检测损坏。
+**手动核对目标槽的 ROM 和固件版本，提前另存可恢复的三份原始镜像。** 安装器无法确认 ROM 版本。`boot` 保留 v4 头并更换内核。`vendor_boot` 保留原厂片段和 bootconfig，更新各选板树中的 Vermeer 属性和末尾覆盖层。`init_boot` 保留现有 init 和其他文件，更新首阶段 fstab 并清空旧模块列表。签名失效，第三方补丁兼容性未验证。Skyward Recovery 中安装器保留原有挂载，支持 96 MiB 的 OTA boot 镜像对应 192 MiB 物理分区，按实际分区大小备份和回读。设置 `VERMEER_DRY_RUN=1` 执行安装器可仅修补并输出哈希。Recovery 解压并校验内核后仍使用原始 ARM64 Image。安装器读取旧 `kernelsu.ko` 的 ELF `.modinfo` 段中的 `vermagic`。KMI 与目标一致时保留现有 init、模块和配置，忽略内核补丁号。不同或无法识别的 KMI 均先核对 `init.real` 与构建 ROM 中 init 的 SHA-256，校验通过后恢复原厂 init 并移除旧模块及其配置。SukiSU 包随后安装随包的模块与 init，校验失败时写入前终止。临时备份与新镜像约占 400 至 592 MiB，另需载荷解包空间和修补程序内存。写入或回读失败会尝试恢复已写分区，断电或恢复失败仍可能导致无法启动。临时备份随安装目录清理。ZIP 未签名，校验和只用于检测损坏。
 
 ## 2. 输入格式与输出目录
 
