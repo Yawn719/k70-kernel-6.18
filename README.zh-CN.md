@@ -208,6 +208,10 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | 媒体与供电 | 首次及再次打开相机、视频录制与播放、扬声器、充电状态、温度和 NFC |
 | USB 与存储 | OTG 挂载和安全移除、重插 ADB、`/proc/swaps` 与 `/sys/block/zram0/comp_algorithm`。不要重置正在使用的交换盘 |
 
+### 文件选择器等待冻结应用
+
+在已授权的调试机上检查 `getprop init.svc.millet_monitor` 和 `cat /proc/millet/millet_stat`。服务运行且 `binder_registered 1` 时，记录打开文件选择器前后的 `reports`、`sent`、`dropped` 增量。握手不计入这三项。发送成功只说明内核已交给 Netlink，还需核对目标应用的 cgroup 是否解冻、对应 Binder 等待是否结束。解锁后桌面卡住时也需单独核对等待链。
+
 ### WQHD+ 和刷新率
 
 [N11 面板](drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c) 用 DDIC 命令调整扫描频率，DSI 链路维持 120 Hz。[display.c](drivers/platform/xiaomi/vermeer/display.c) 同步 DPU tearcheck，恢复时重新应用保存值。重点检查 60 Hz 下是否出现重复 vblank。

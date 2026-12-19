@@ -128,6 +128,7 @@ OS4.0.2.0 保留原厂 `CameraMode::canDoSr()` 变焦判断与 ArcSoft 多帧超
 
 - `drivers/platform/xiaomi/vermeer/iorap.c` 对接 ROM 的 `iorapd` v2 顺序预读接口。系统用户通过 `/dev/iorap_dev` 控制采样，`/proc/iorap_node/collect` 仅显示采样状态和缓存数量。采样最多持续 10 秒，每次最多记录 64 个文件，内存缓存保留 16 份启动记录。由原厂守护进程执行预读。保留 `persist.sys.stability.PrereadEnable` 原值。未实现 v3 实时时序和热启动 PTE 接口。
 - `minet.c` 与 `minet_wire.h` 基于 [kurukurunel-xaga 的 GPL-2.0-only 实现](https://github.com/lordkryzen/kurukurunel-xaga/commit/59e5d19da3167df692656921db93e49599cafcea)，按 6.18 套接字接口适配。流量分类消息布局参考 [dada-closed-modules](https://github.com/klarnet2009/dada-closed-modules/tree/052862f0c48b492fccd05a9848f389ce06c7f3b4/ported/minet)。`minet_genl` 配置及 `minet_event` 订阅需要 `CAP_NET_ADMIN`。最多跟踪 64 个 UID 和 256 条流，按需汇报，支持 `wlan0` 活动与 3 秒空闲通知。保留系统开关和原有网络标记，未加载 ROM 内的 5.15 模块。
-- 这两项是兼容实现。实机分别检查服务注册、冷启动后缓存数量、MiNet 订阅和通知。原厂用户态未开启时，节点存在也不会主动采集。
+- `millet.c` 与 `millet_wire.h` 提供原厂 Millet 的 Binder 冻结通知兼容层。它监听 Netlink 31 的注册握手，并在 跨进程 Binder 请求或回复指向已请求冻结的应用（各用户下的应用 ID 为 10000–19999）时发送 144 字节 Binder 记录。检查 v1 的 `cgroup_freezing()` 和 v2 的 `CGRP_FREEZE`。仅接受 root 或系统 UID 的注册，未实现信号、网络包和 Binder 状态查询。内核只发送通知，不直接解冻进程或写入 cgroup。`/proc/millet/version` 和 `/proc/millet/millet_stat` 可用于确认节点和发送计数。需要 ROM 自带的 `millet_monitor` 与 `libmillet_comm.so`，用户态未注册时不会产生通知。
+- 这些板级功能是兼容实现。实机分别检查服务注册、冷启动后缓存数量、MiNet 订阅和 Millet Binder 通知。原厂用户态未开启时，节点存在也不会主动采集。
 - OS4 覆盖层沿用 ROM 的 SurfaceFlinger 时间预算和背压配置，移除强制跳过超广角防畸变的 `LDC.debug=192` 默认值。已有持久属性仍可覆盖默认值。用相同亮度和刷新率对比 GPU 错帧增量，检查超广角取景和成片。高亮验证要同时记录环境光、温控、HBM 模式和面板背光，14 位 `brightness_clone` 是反馈值。
 - QC2 对大帧按完整色度行分块，CPU 将 RGBA 转为线性 NV12。录像中，Route-B 分配器将相机的灵活 YUV 420（`0x23`）按线性 NV12 排布。转换为 Venus NV12（`0x7fa30c04`）时，仅在尺寸、步幅、扫描行、分配大小和偏移符合该布局时直接复制亮度及交错色度。1080p 的色度从第 1088 行后开始。其他布局交给原厂转换器。妙享回归时核对硬件 HEVC 编码器、帧率与 CPU 占用。HDR10+ 另需验证 10 位输入和成片动态元数据。

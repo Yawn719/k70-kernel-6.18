@@ -242,7 +242,11 @@ def userdata_policy(text, stock, allow_format):
     return text.replace(line, line.rstrip() + extra, 1)
 
 
-def configure_init(text):
+def configure_init(text, *, bundled=False):
+    if bundled:
+        # Only the bundled base has our old, appended monitor override.
+        text = text.rstrip().removesuffix("\non property:sys.millet.monitor=2\n    stop millet_monitor")
+
     oneshot = {"vendor.ss_ramdump", "vendor.msm_irqbalance", "time_daemon"}
     lines = text.splitlines()
     output = []
@@ -270,8 +274,6 @@ def configure_init(text):
                 output.append("    oneshot")
     if not scaling:
         raise ValueError("No vendor.display.mixer_resolution action in init.qcom.rc")
-    if "on property:sys.millet.monitor=2" not in output:
-        output.extend(["", "on property:sys.millet.monitor=2", "    stop millet_monitor"])
     restore = (BOARD / "init/restore-wqhd.rc").read_text().strip()
     result = "\n".join(output) + "\n"
     if restore not in result:
@@ -348,7 +350,7 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
         if allow_userdata_format:
             raise ValueError("Formatting requires a matching vendor image")
         init = rc.read_text()
-    rc.write_text(configure_init(init))
+    rc.write_text(configure_init(init, bundled=not vendor_image))
 
     # This DT exposes the DWC3 directly under soc, without the downstream ssusb bus.
     old_bus = "/devices/platform/soc/*.ssusb/*.dwc3/"

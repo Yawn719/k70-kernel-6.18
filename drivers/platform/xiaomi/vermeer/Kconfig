@@ -25,6 +25,15 @@ config XIAOMI_VERMEER_DEBUG
 	  /sys/kernel/vermeer_debug. No credentials or raw messages are
 	  recorded. This does not enable persistent boot logging.
 
+config XIAOMI_VERMEER_MILLET
+	bool "Vermeer Millet Binder freeze notifications"
+	depends on ANDROID_BINDER_IPC && ANDROID_VENDOR_HOOKS && CGROUP_FREEZER && NET
+	default y
+	help
+	  Report Binder transactions targeting a cgroup-frozen application to the
+	  stock Millet userspace monitor. The kernel only sends notifications and
+	  never changes freezer state itself.
+
 config XIAOMI_VERMEER_BOOT_LOG
 	bool "Capture one Vermeer boot in /metadata/vermeer-boot-v3.log"
 	depends on XIAOMI_VERMEER_VENDOR_BOOT && PRINTK && F2FS_FS=y && TRACEPOINTS

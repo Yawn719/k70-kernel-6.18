@@ -27,6 +27,7 @@ obj-$(CONFIG_SUSPEND) += lpass.o
 endif
 obj-$(CONFIG_XIAOMI_VERMEER_NFC) += nxp/
 obj-$(CONFIG_ANDROID_VENDOR_HOOKS) += iorap.o
+obj-$(CONFIG_XIAOMI_VERMEER_MILLET) += millet.o
 ifeq ($(CONFIG_NF_SOCKET_IPV4)$(CONFIG_NF_SOCKET_IPV6),yy)
 obj-y += minet.o
 endif

@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from overlay import preserve_boot_control
+from overlay import configure_init, preserve_boot_control
 from prepare_init_boot import first_stage_fstab
 
 
@@ -14,6 +14,16 @@ SYSTEM = b'system /system erofs ro wait,slotselect,avb=vbmeta_system,logical,fir
 
 
 class RomLayoutTests(unittest.TestCase):
+    def test_millet_monitor_policy(self):
+        base = 'on boot\n    setprop vendor.display.mixer_resolution 1440x3200\n'
+        start = 'on property:sys.millet.monitor=1\n    start millet_monitor\n'
+        stop = 'on property:sys.millet.monitor=2\n    stop millet_monitor\n'
+        self.assertIn(start, configure_init(base + start))
+        self.assertNotIn('stop millet_monitor', configure_init(base + start))
+        self.assertIn(stop, configure_init(base + stop))
+        self.assertNotIn('stop millet_monitor', configure_init(base + stop, bundled=True))
+        self.assertIn(stop + start, configure_init(base + stop + start, bundled=True))
+
     def test_paired_images_enable_verification_without_system_rc(self):
         with tempfile.TemporaryDirectory() as tmp:
             def commands(*args):
