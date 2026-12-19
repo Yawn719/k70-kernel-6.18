@@ -100,16 +100,20 @@ if [ "$1" = boot-hal ]; then
     /skyward/vermeer-boot/busybox awk '/ shared:/ { exit 1 }' /proc/self/mountinfo
     # The private APEX mount can outlive Skyward's switch to the RAM copy.
     # Drop the inherited loop before its system_ext backing mount.
-    # An inherited read-only F2FS mount also pins metadata across OTA.
-    for path in /vendor/firmware /vendor/firmware_mnt /vendor \
-                /apex/com.android.vndk.v33 /mnt/system_ext /metadata; do
+    # Skyward removes the logical devices before running ZIP scripts.
+    # A private copy of any of these mounts keeps its dm device open.
+    set -- /vendor/firmware /vendor/firmware_mnt /vendor \
+           /apex/com.android.vndk.v33 /mnt/system_ext /metadata \
+           /vendor_dlkm /system_dlkm /mnt/mi_ext /mnt/mi_product \
+           /mnt/system /mnt/product /odm
+    for path do
         if grep -Fq " $path " /proc/self/mountinfo; then
             umount "$path"
         fi
     done
-    /skyward/vermeer-boot/busybox awk '
-        $5 == "/vendor" || $5 == "/apex/com.android.vndk.v33" ||
-        $5 == "/mnt/system_ext" || $5 == "/metadata" { exit 1 }
+    /skyward/vermeer-boot/busybox awk -v paths="$*" '
+        BEGIN { n = split(paths, list, " "); for (i = 1; i <= n; i++) drop[list[i]] = 1 }
+        $5 in drop { exit 1 }
     ' /proc/self/mountinfo
     [ -r /system/lib64/hw/android.hardware.boot@1.0-impl-1.2-qti.so ] || exit 1
     exec /skyward/vermeer-boot/boot-hal

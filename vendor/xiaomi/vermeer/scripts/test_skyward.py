@@ -335,6 +335,25 @@ umount() {
             self.assertEqual(calls.read_text().splitlines()[-2:], ['/metadata', 'started'])
             self.assertNotIn(' /metadata ', info.read_text())
 
+            # Skyward removes these dm devices before launching update-binary.
+            logical = ['/vendor_dlkm', '/system_dlkm', '/mnt/mi_ext', '/mnt/mi_product',
+                       '/mnt/system', '/mnt/product', '/odm']
+            data = '90 54 253:9 / /data rw - f2fs /dev/block/dm-9 rw\n'
+            dlkm = '82 54 253:3 / /system_dlkm ro - erofs /dev/block/dm-3 ro\n'
+            info.write_text(dlkm + data)
+            calls.unlink()
+            (root / 'retained').touch()
+            self.assertNotEqual(subprocess.run(cmd, cwd=root).returncode, 0)
+            self.assertEqual(calls.read_text().splitlines(), ['/system_dlkm'])
+            (root / 'retained').unlink()
+            calls.unlink()
+            info.write_text(data + ''.join(
+                f'{70+i} 54 253:{i} / {path} ro - erofs /dev/block/dm-{i} ro\n'
+                for i, path in enumerate(logical)))
+            subprocess.run(cmd, cwd=root, check=True)
+            self.assertEqual(calls.read_text().splitlines(), logical + ['started'])
+            self.assertEqual(info.read_text(), data)
+
     def test_boot_control_after_unmount(self):
         script = (RECOVERY / 'vermeer-skyward.sh').read_text()
         with tempfile.TemporaryDirectory() as tmp:

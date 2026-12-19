@@ -115,6 +115,7 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 - ZIP 安装完成后，用 Skyward CLI 的 `slot` 核对下次启动槽。查询失败时检查 `getprop hwservicemanager.ready` 和 `getprop init.svc.vermeer-boot-hal`。不要按当前槽推断回刷目标。Boot HAL 仅在独立挂载空间内释放挂载，不自动刷写分区。
 - 在匹配的 Skyward 中，[OTA 脚本](vendor/xiaomi/vermeer/recovery/vermeer-ota.sh) 在更新引擎成功退出后、Skyward 回刷前，核对本次安装计划的源槽、目标槽和分区名，仅恢复目标槽 `recovery`、`boot`、`init_boot`、`vendor_boot` 的读写状态。只读标志的变更仅在本次 Recovery 会话内有效。可在 `/skyward/run/update_engine.log` 搜索 `writable on _a` 或 `writable on _b`。若缺少记录，检查更新引擎版本、安装计划和 `blockdev --getro` 读数。该脚本不改变 Android 系统更新流程。
 - 安装失败时先查 `/skyward/run/recovery.log`，再查 `/skyward/run/update_engine.log` 的首个错误。遇到 `Device or resource busy`，检查服务的 `/proc/<pid>/maps`、`mountinfo` 和 `/sys/block/loop*/loop/backing_file`。VNDK v33 的内存副本约占 55 MiB，确认 Boot HAL 未保留指向 `/mnt/system_ext` 的旧 APEX。不要强制卸载。
+- 若安装 ZIP 时出现 `remove device-mapper device system_dlkm_a` 或 `system_dlkm_b` 报忙，用 `/sys/block/dm-*/dm/name` 确认映射，再按设备号查看各进程的 `mountinfo`。Boot HAL 在独立挂载空间释放从 Skyward 继承的逻辑分区挂载，保留主挂载空间和 `/data`。不要强制删除映射。
 - 若重新挂载 `/metadata` 报 `Device or resource busy`，检查 Boot HAL 的 `/proc/<pid>/mountinfo` 是否仍保留只读 F2FS 挂载。Boot HAL 启动前仅在其独立挂载空间释放 `/metadata`，不改变 Skyward 的挂载或共享分区的读写标志。
 - 遇到 `Engine(7)`，若前面有 `Can't open COW device`，核对映射的主次设备号和内核日志中的 `Vermeer: timed out waiting for`。检查快照和合并状态，不要手删快照或切到安装未完成的槽。合并状态写入仅限 `misc` 偏移 32 KiB 处经校验的单个 4 KiB 块。
 - 若 `Engine(5)` 前出现 `Failed to switch xbl boot partition`，检查目标 XBL 所在磁盘的 `/sys/block/<磁盘>/device/scsi_generic`、对应的 `/dev/sg*` 和 `/dev/ufs-bsg*`。写入进度达到 100% 后仍需确认安装结果和下次启动槽。
