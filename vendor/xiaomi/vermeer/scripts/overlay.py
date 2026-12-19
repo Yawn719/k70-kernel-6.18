@@ -50,6 +50,25 @@ def placement_action():
 """
 
 
+def boot_dexopt_actions():
+    # Configure ART before zygote. PackageManager owns boot reason detection,
+    # cache validity and Xiaomi's boot progress callbacks. Never start a second
+    # dexopt job from init while PackageManager is still scanning packages.
+    target = ("on init && property:ro.product.device=vermeer"
+              " && property:ro.board.platform=kalama"
+              " && property:ro.build.version.incremental=OS4.0.2.0.XNKCNXM"
+              " && property:ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM")
+    # OS4 defaults to four concurrent boot jobs with six threads per compiler.
+    # Keep OTA's verify filter: Miui ART upgrades selected packages itself.
+    return f"""{target} && property:pm.dexopt.first-boot=verify
+    setprop pm.dexopt.first-boot.concurrency ${{pm.dexopt.first-boot.concurrency:-2}}
+    setprop pm.dexopt.first-boot speed-profile
+
+{target} && property:pm.dexopt.boot-after-ota=verify && property:pm.dexopt.boot-after-ota.concurrency=4
+    setprop pm.dexopt.boot-after-ota.concurrency 2
+"""
+
+
 def renderengine_actions():
     # init runs matching actions in file order. OS4.0.2's automatic selector
     # checks the Graphite opt-in only when no specific Skia backend is forced.
@@ -262,7 +281,7 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
         text = text.replace(anchor, anchor + hevc_mount + "\n")
     if iorap not in text:
         text += "\n" + iorap
-    for block in (action, placement_action()):
+    for block in (action, placement_action(), boot_dexopt_actions()):
         if block not in text:
             text += "\n\n" + block
     if bt_shim is not None:

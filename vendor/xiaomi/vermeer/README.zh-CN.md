@@ -71,6 +71,18 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 复测时用 `workqueue_queue_work` 确认 `commit_work` 的队列名称，用 `workqueue_execute_start` 匹配执行线程。对下一帧已经在等上一帧传输完成的情况，将 `dpu_enc_phys_cmd_pp_tx_done` 到下一次 `dpu_enc_kickoff` 之间的 `sched_waking`、`sched_switch` 与 `dpu_crtc_vblank_cb` 对齐。分别比较可运行等待、实际执行时间及连续传输完成间隔，并复查触控延迟、功耗和息屏唤醒。`dpu_enc_kickoff` 是驱动进入启动流程的时间，实际硬件启动还要查看 `dpu_enc_trigger_start`。
 
+### 开机动画期间的应用优化
+
+系统和 vendor 同为 `OS4.0.2.0.XNKCNXM` 的 Vermeer 在 `on init` 阶段配置 ART。由系统的 `DexOptHelper.performPackageDexOptUpgradeIfNeeded` 判断启动原因，调用 `ArtManagerLocal.onBoot` 和小米的 `ArtPolicyStub.notifyBootDexoptProgress` 进度回调。是否展示进度由 ROM 决定。普通重启、仅更新内核或刷入 AK3 不会因此触发首次安装流程。
+
+- 首次安装系统时，原厂 `pm.dexopt.first-boot=verify` 改为 `speed-profile`。ART 依据有效的配置文件编译热点代码，缺少有效配置时可回退到 `verify`。保留已指定的并发数，未指定时从 ART 默认的 4 降为 2。首次进入桌面可能更晚，编译产物也可能占用更多空间。
+- OTA 后保留 `boot-after-ota=verify` 和小米内置的应用筛选、时间与温度限制。默认并发从 4 降为 2，减少六线程编译进程同时运行时的 CPU 竞争。小米选择升级编译的应用可显示 `boot-after-ota-ex`。保留系统的持久开关、后台优化和 Mainline 更新策略。
+- ART 和 `odsign` 负责校验及更新编译缓存。没有独立脚本清空应用数据、删除 dalvik-cache、强制全量编译或修改小米完成标记。
+
+用 `getprop pm.dexopt.first-boot` 和 `getprop pm.dexopt.boot-after-ota.concurrency` 验证策略，用 `pm art dump-bgdexopt-ext` 查看小米策略及历史记录，用 `dumpsys package dexopt` 核对具体应用的 `status` 和 `reason`。属性值只说明参数已加载。验证实际执行还需在对应启动时检查 `onBoot: reason=` 日志和编译产物，普通重启不应重复启动批量优化。分享记录前去除应用使用历史等个人信息。
+
+### 显示合成和滑动诊断
+
 当 EGL 为 ANGLE、Vulkan 为 Freedreno 且 HWUI 启用 Vulkan 时，init 保留显式的 `debug.renderengine.backend`。系统与 vendor 版本同时为 `OS4.0.2.0.XNKCNXM` 时，默认设置 `debug.renderengine.graphite_desktop_optin=true`，用 `backend=default` 让该版 SurfaceFlinger 选择 Vulkan Graphite。其他版本继续使用 `skiavkthreaded`，避免切换到曾在纹理预热时退出的 GL 后端。要明确选回 Vulkan Ganesh，在 init 选择后端之前指定 `debug.renderengine.backend=skiavkthreaded`。
 
 用 `adb shell dumpsys SurfaceFlinger | grep 'RE Vulkan'` 核实实际后端。相同设置列表滑动测试中，Ganesh 在每帧提交 GPU 后调用两次 `ShaderCache::store`，Graphite 消除了这组重复调用。比较 Perfetto 中主屏 `drawLayersInternal` 耗时和设置图层 FrameTimeline 的实际呈现间隔，另测冷启动、模糊、HDR 和投屏。排查预热退出时保留 EGL、纹理分配及 RenderEngine 日志。
