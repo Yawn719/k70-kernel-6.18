@@ -3,6 +3,7 @@
 import argparse
 import filecmp
 import hashlib
+from functools import partial
 from pathlib import Path
 import shutil
 import subprocess
@@ -168,24 +169,29 @@ def configure_os402(root, read, props):
         target.write_text(stock.rstrip() + "\n\n" + extra)
 
 
-def vendor_config(image, root):
-    def read(path):
-        return subprocess.check_output(["dump.erofs", "--cat", "--path=" + path, image])
+def read_vendor_file(image, path):
+    return subprocess.check_output(["dump.erofs", "--cat", "--path=" + path, image])
 
-    if (image.parent / "system-init.rc").is_file():
-        # The old temporary-boot overlay lent IBootControl's path to BT.
-        # Keep the executable in the vendor namespace and retain its xattr.
-        boot = "android.hardware.boot@1.2-service"
-        mimd = "vendor.xiaomi.hardware.mimd@2.0-service"
+
+def preserve_boot_control(root, image):
+    # Keep Bluetooth off the Boot HAL path even with the bundled vendor files.
+    boot = "android.hardware.boot@1.2-service"
+    mimd = "vendor.xiaomi.hardware.mimd@2.0-service"
+    if image:
+        read = partial(read_vendor_file, image)
         for name in (boot, mimd):
             if (not read("/bin/hw/" + name).startswith(b"\x7fELF") or
                     ("/vendor/bin/hw/" + name).encode() not in read("/etc/init/" + name + ".rc")):
                 raise ValueError(f"Missing vendor service {name}")
         if b"@1.2::IBootControl/default" not in read("/etc/vintf/manifest/android.hardware.boot@1.2.xml"):
             raise ValueError("Missing stock IBootControl declaration")
-        prefix = "service vendor.bluetooth-btlinux /vendor/bin/hw/"
-        replace_line(root / "bt_qti.rc", prefix + boot, prefix + mimd)
-        (root / "vermeer-btlinux-service").rename(root / "vermeer-btlinux-mimd")
+    prefix = "service vendor.bluetooth-btlinux /vendor/bin/hw/"
+    replace_line(root / "bt_qti.rc", prefix + boot, prefix + mimd)
+    (root / "vermeer-btlinux-service").rename(root / "vermeer-btlinux-mimd")
+
+
+def vendor_config(image, root):
+    read = partial(read_vendor_file, image)
 
     props = read("/build.prop").decode()
     if OS402 in props.splitlines():
@@ -274,7 +280,7 @@ def configure_init(text):
 
 
 def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
-                 allow_userdata_format):
+                 allow_userdata_format, rom_layout):
     # System init owns debug.renderengine.*. Select the default before
     # SurfaceFlinger primes image textures, preserving an explicit backend.
     system_rc = root / "hevc-init.rc"
@@ -311,6 +317,8 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
             text = text.replace(hevc_mount + "\n", hevc_mount + "\n" + bt_mount + "\n", 1)
     system_rc.write_text(text)
 
+    if rom_layout:
+        preserve_boot_control(root, vendor_image)
     if vendor_image:
         init, stock = vendor_config(vendor_image, root)
 
@@ -446,7 +454,7 @@ def install_modules(root, sources, module_dir):
 
 
 def main(out, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
-         allow_userdata_format):
+         allow_userdata_format, rom_layout):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
         raise ValueError("Duplicate vendor module names")
@@ -462,7 +470,7 @@ def main(out, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, mod
         if "failed to change ownership" in result.stderr.lower():
             raise RuntimeError("Cannot preserve EROFS ownership")
         patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2,
-                     vendor_image, allow_userdata_format)
+                     vendor_image, allow_userdata_format, rom_layout)
         if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
             camera = root / 'camera.xiaomi.so'
             camera.write_bytes(preserve_video_stabilization(camera.read_bytes()))
@@ -496,6 +504,7 @@ if __name__ == "__main__":
     parser.add_argument("--btaudio-fix", type=Path)
     parser.add_argument("--qc2", type=Path, required=True)
     parser.add_argument("--vendor-image", type=Path)
+    parser.add_argument("--rom-layout", action="store_true")
     parser.add_argument("--allow-userdata-format", action="store_true",
                         help="Allow Android to format userdata on mount failure (data loss risk)")
     parser.add_argument("modules", nargs="+")

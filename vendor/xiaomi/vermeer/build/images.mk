@@ -84,7 +84,7 @@ $(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WI
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools
-	python3 "$(board)/scripts/overlay.py" $(userdata_args) --composer "$(COMPOSER3_SERVICE)" \
+	python3 "$(board)/scripts/overlay.py" $(userdata_args) $(if $(rom_layout),--rom-layout) --composer "$(COMPOSER3_SERVICE)" \
 		--displayfeature "$(DISPLAYFEATURE_SERVICE)" \
 		--qc2 "$(qc2_lib)" --wifi-hal "$(WIFI_HAL_LIB)" --bt-shim "$(BT_SHIM_LIB)" --btaudio-fix "$(BTAUDIO_FIX_LIB)" \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
@@ -101,7 +101,7 @@ define pack_init
 	python3 "$(root)/prepare_init_boot.py" --legacy "$(assets)/initramfs.cpio.gz" \
 		--kernel-release "$$(cat $(out)/include/config/kernel.release)" \
 		--symvers "$(symvers)" --output "$(out)/boot-pack/$(1).lz4" $(args_$(1)) \
-		$(if $(INIT_BOOT_BASE),--base-init-boot "$(INIT_BOOT_BASE)" $(rom_init))
+		$(if $(INIT_BOOT_BASE),--base-init-boot "$(INIT_BOOT_BASE)" $(rom_init)) $(if $(rom_layout),--vendor-boot "$(VENDOR_BOOT_BASE)")
 	$(pack) - "$(out)/boot-pack/$(init_$(1))" --ramdisk "$(out)/boot-pack/$(1).lz4"
 endef
 
@@ -112,7 +112,7 @@ images: image $(if $(filter 11,$(split)$(GKI_DDK_COMPAT)),overlay)
 	$(pack) --pad-to $(BOOT_IMAGE_SIZE) \
 		"$(image)" "$(out)/boot-pack/boot.img"
 ifeq ($(split),1)
-	python3 "$(root)/pack_vendor_boot.py" "$(VENDOR_BOOT_BASE)" "$(assets)/vermeer.dtb" \
+	python3 "$(root)/pack_vendor_boot.py" $(if $(rom_layout),--rom-layout) "$(VENDOR_BOOT_BASE)" "$(assets)/vermeer.dtb" \
 		"$(boot_overlay)" \
 		"$(out)/boot-pack/vendor_boot.img"
 	@mv "$(out)/boot-pack/vendor_boot.img" "$(out)/vendor_boot.img"
@@ -122,7 +122,7 @@ endif
 
 define verify_init
 	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" \
-		$(if $(rom_init),--stock-init "$(INIT_BOOT_BASE)") $(args_$(1)) \
+		$(if $(rom_layout),--stock-init "$(INIT_BOOT_BASE)") $(args_$(1)) \
 		$(if $(args_$(1)),--symvers "$(symvers)") \
 		--boot-size $(BOOT_IMAGE_SIZE) "$(assets)/vermeer.dtb" "$(boot_overlay)" $(if $(VENDOR_BOOT_BASE),--base "$(VENDOR_BOOT_BASE)")
 

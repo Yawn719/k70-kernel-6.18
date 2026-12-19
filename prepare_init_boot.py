@@ -206,15 +206,36 @@ def ota_fstab(vendor_boot):
         raise ValueError("Expected an OTA platform ramdisk")
     files, _ = parse_cpio(decompress(ramdisk[offset:offset + length]))
     stock = files[FIRST_STAGE[1]].body
+    return first_stage_fstab(stock)
+
+
+def first_stage_fstab(stock):
     # Keep the OTA's mount order. In particular, persist and qmcs use the
     # bootdevice alias and belong to second-stage mount_all, after ueventd.
     result = []
+    has_system = False
     for line in stock.splitlines():
         fields = line.partition(b"#")[0].split()
-        if len(fields) == 5 and fields[1] in (b"/data", b"/metadata", b"/mnt/vendor/qmcs"):
-            flags = [x for x in fields[4].split(b",") if x != b"formattable"]
-            line = line.replace(fields[4], b",".join(flags), 1)
+        if not fields:
+            result.append(line)
+            continue
+        if len(fields) != 5:
+            raise ValueError(f"Malformed vendor_boot fstab entry: {fields[0]!r}")
+        flags = fields[4].split(b",")
+        if b"logical" in flags:
+            avb = [flag for flag in flags if flag.startswith(b"avb=")]
+            if len(avb) != 1 or avb[0] == b"avb=":
+                raise ValueError(f"Missing or ambiguous AVB policy for {fields[0]!r}")
+            if b"slotselect" not in flags or b"slotselect_other" in flags:
+                raise ValueError(f"Expected current slot for {fields[0]!r}")
+            if fields[1] == b"/system":
+                has_system = True
+        if fields[1] in (b"/data", b"/metadata", b"/mnt/vendor/qmcs"):
+            clean = b",".join(x for x in flags if x != b"formattable")
+            line = line.replace(fields[4], clean, 1)
         result.append(line)
+    if not has_system:
+        raise ValueError("Missing logical /system in vendor_boot fstab")
     return b"\n".join(result) + b"\n"
 
 
@@ -222,6 +243,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--legacy', type=Path, required=True)
     parser.add_argument('--base-init-boot', type=Path)
+    parser.add_argument('--vendor-boot', type=Path)
     parser.add_argument('--stock-init', action='store_true',
                         help='restore Android init from a ROM with a KernelSU wrapper')
     parser.add_argument('--ksu-init', type=Path)
@@ -256,8 +278,8 @@ def main():
                     raise ValueError('first_stage_ramdisk must be a directory')
                 continue
             entries[name] = legacy[name]
-        if (args.base_init_boot.parent / 'system-init.rc').is_file():
-            body = ota_fstab(args.base_init_boot.with_name('vendor_boot.img'))
+        if args.vendor_boot:
+            body = ota_fstab(args.vendor_boot)
             for name in FIRST_STAGE[1:]:
                 entries[name] = replace(entries[name], body=body)
     else:

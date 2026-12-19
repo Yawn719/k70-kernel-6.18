@@ -13,7 +13,7 @@ from config import read, verify_overlay_capacity
 from overlay import perf_ready_action
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
-                               parse_cpio, read_init_boot, require_init, same_ksu_kmi)
+                               ota_fstab, parse_cpio, read_init_boot, require_init, same_ksu_kmi)
 
 
 def canonical(blob):
@@ -112,7 +112,7 @@ def verify_ota_slots(out, boot, vendor, overlay, init_image):
         raise ValueError("Bluetooth overlay must leave IBootControl available")
 
 
-def verify_ota_init(base, result, debug_su=False):
+def verify_ota_init(base, result, debug_su=False, vendor_boot=None):
     original, _ = read_init_boot(base)
     entries, _ = read_init_boot(result)
     if b"kernelsu.ko" in original and b"kernelsu.ko" in entries and original[b"kernelsu.ko"].body == entries[b"kernelsu.ko"].body:
@@ -156,6 +156,8 @@ def verify_ota_init(base, result, debug_su=False):
             raise ValueError(f"Missing OTA mounts: {sorted(missing)}")
     if entries[FIRST_STAGE[1]].body != entries[FIRST_STAGE[2]].body:
         raise ValueError("Mismatched first-stage fstab copies")
+    if vendor_boot and entries[FIRST_STAGE[1]].body != ota_fstab(vendor_boot):
+        raise ValueError("First-stage fstab differs from the ROM mount policy")
 
 
 def main():
@@ -194,7 +196,7 @@ def main():
             or boot.count(0, PAGE + len(kernel)) != len(boot) - PAGE - len(kernel)
             or boot[PAGE:PAGE + len(kernel)] != kernel):
         raise ValueError("Invalid boot size, kernel payload or zero padding")
-    dtb, overlay = boot_dtb(args.dtb, args.base), args.overlay.read_bytes()
+    dtb, overlay = boot_dtb(args.dtb, bool(args.stock_init)), args.overlay.read_bytes()
     config = read([args.out / ".config"])
     verify_overlay_capacity(config, len(overlay))
     verify_camera_compat(args.overlay, args.out)
@@ -224,8 +226,8 @@ def main():
     if args.base:
         vendor = (args.out / "vendor_boot.img").read_bytes()
         verify_vendor(args.base.read_bytes(), vendor, dtb, overlay)
-    if args.stock_init and (args.stock_init.parent / "system-init.rc").is_file():
-        verify_ota_init(args.stock_init, init_image, bool(args.ksu_init))
+    if args.stock_init:
+        verify_ota_init(args.stock_init, init_image, bool(args.ksu_init), args.base)
         if args.base:
             if FDT.fdt_path_offset(dtb, b"/firmware/android/fstab") >= 0:
                 raise ValueError("DT fstab shadows OTA first-stage mounts")

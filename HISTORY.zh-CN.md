@@ -14,11 +14,12 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 
 ## 尚未提交
 
-- **Skyward 重新挂载 metadata 报忙**。OS4.0.2.0.XNKCNXM 的 B 槽 Recovery 中，metadata 块设备可写，只有 Boot HAL 保留了只读 F2FS 挂载。重启该服务后旧挂载释放，Boot Control 重新注册。启动脚本现主动释放独立挂载空间内的 `/metadata` 并复查。
-- **Skyward OTA 后恢复目标分区读写**。OS4.0.2.0.XNKCNXM 从 B 更新到 A 成功后，目标槽四个启动分区仍只读，Skyward 回刷 recovery_a 返回 EPERM。实机已确认可单独恢复这四个分区的读写，设置只读标志的进程尚未追踪。为已核对哈希的更新引擎加入同步收尾脚本，保留引擎退出码，避免旧日志触发操作。
+- **原厂镜像目录缺少 system-init.rc 时的启动布局**。OS4.0.2.0.XNKCNXM 的 A 槽调试镜像使用了旧版首阶段 fstab。启动日志显示找不到 `vbmeta_system_a`，`mi_product` 挂载失败后 init 继续执行，未记录最终重启原因。配套镜像现在从原厂 vendor_boot 生成挂载表，移除会覆盖它的 DT fstab 和固定后缀，并在校验时与源挂载策略比对。故障镜像回读样本未通过 AVB 检查。
 
 ## 启动与 OTA 修复记录
 
+- `3f3163faf7ec` **Skyward 重新挂载 metadata 报忙**。OS4.0.2.0.XNKCNXM 的 B 槽 Recovery 中，metadata 块设备可写，只有 Boot HAL 保留了只读 F2FS 挂载。重启该服务后旧挂载释放，Boot Control 重新注册。启动脚本现主动释放独立挂载空间内的 `/metadata` 并复查。
+- `3f3163faf7ec` **Skyward OTA 后恢复目标分区读写**。OS4.0.2.0.XNKCNXM 从 B 更新到 A 成功后，目标槽四个启动分区仍只读，Skyward 回刷 recovery_a 返回 EPERM。实机已确认可单独恢复这四个分区的读写，设置只读标志的进程尚未追踪。为已核对哈希的更新引擎加入同步收尾脚本，保留引擎退出码，避免旧日志触发操作。
 - `33c101b54e1b` **Recovery 安装 OTA**。Skyward 切换到内存 VNDK 后，Boot HAL 独立挂载空间仍持有旧 APEX，导致 `unmount /mnt/system_ext: Device or resource busy`。在 [启动脚本](vendor/xiaomi/vermeer/recovery/vermeer-skyward.sh) 内先释放该空间的 VNDK v33，再释放 `/mnt/system_ext`。在 OS4.0.2.0.XNKCNXM 的 B 槽 Recovery 临时重启 Boot HAL 后，旧 loop 已释放，服务重新注册，重试通过 DownloadAction 和 FilesystemVerifierAction。重启进入新版调试内核的 Recovery 后，Boot HAL 正常注册，独立挂载空间已释放旧 APEX 和厂商挂载。
 - **OTA 完成写入后出现 `Engine(5)`**。同次重试中，Boot Control 尝试选择 A 槽 XBL 时找不到 `/sys/block/sdb/device/scsi_generic`，`PostinstallRunnerAction` 随后失败。调试版和发布版均缺少 SCSI 通用字符设备驱动。[存储配置](arch/arm64/configs/vermeer/storage.config) 增加 `CONFIG_CHR_DEV_SG=y`。两版构建和镜像检查通过。B 槽新版调试内核在 Recovery 和 Android 均出现 sg4 和 sg5。Android 启动后，旧快照记录从 9 条降到 0，合并状态为 none。完整 OTA 选槽和合并仍待复测。
 - `848d66a13d09` **正常启动**。保留日志显示 `/odm` 下 CIT 服务配置已绑定成功，重复探测 `/system/odm` 返回 `-ENOENT`，触发 `VERMEER FSTAB: label verification failed`。[挂载逻辑](drivers/platform/xiaomi/vermeer/mount.c) 改为只校验实际挂载路径。两种路径和两种挂载顺序已做主机模拟。B 槽 Android 已完成启动，首屏提示仍待复核。

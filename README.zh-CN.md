@@ -74,7 +74,7 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 
 两种输入都使用 `ROM_ZIP`。缓存目录 `OUT_DIR/rom-inputs/` 保存 `init_boot.img`、`vendor_boot.img`、`vendor.img` 和 `manifest.json`。重复构建核对 ZIP 成员大小、CRC 和缓存文件 SHA-256。输入不一致时改用新输出目录。校验只能发现损坏或混用，ROM 来源需另行确认。
 
-**已提取的镜像** 可用 `ROM_DIR=/path/to/images`，默认是仓库下的 `rom-images/`。使用同一 ROM 的原始 `vendor_boot.img`、`init_boot.img`，建议同时提供 `vendor.img`。复用官方 OTA 缓存时保留同目录的 `system-init.rc`，它决定是否启用官方启动布局。`ROM_ZIP` 与 `ROM_DIR`、`VENDOR_IMAGE`、`VENDOR_BOOT_BASE`、`INIT_BOOT_BASE` 互斥。
+**已提取的镜像** 可用 `ROM_DIR=/path/to/images`，默认是仓库下的 `rom-images/`。使用同一 ROM 的原始 `vendor_boot.img`、`init_boot.img`，建议同时提供 `vendor.img`。配套提供两份启动镜像就会启用原厂首阶段挂载布局和 A/B 校验。复用全量 OTA 缓存时保留与 `vendor.img` 同目录的 `system-init.rc`，用于沿用该版本的系统 init 和 APEX 激活顺序。缺少此文件时使用随仓库提供的系统启动脚本。`ROM_ZIP` 与 `ROM_DIR`、`VENDOR_IMAGE`、`VENDOR_BOOT_BASE`、`INIT_BOOT_BASE` 互斥。
 
 ```bash
 make -f build.mk ROM_DIR=/path/to/images OUT_DIR=out/manual
@@ -100,7 +100,7 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 
 - ABL 提供当前槽位、initrd 地址和启动参数，Android 通过 `slotselect` 选择分区。官方模式保留 Boot Control 服务与 VINTF 声明，蓝牙改用已停用的 MIMD 路径。`verify-boot` 检查固定槽位参数、两阶段 fstab 和服务布局。
 - 从原厂 vendor_boot 的 `first_stage_ramdisk/fstab.qcom` 生成挂载表，保留逻辑分区的 AVB 标志。打包时去掉板级树中会覆盖 ramdisk 的 DT fstab，官方模式不强制 `androidboot.fstab_suffix`。`persist` 与 `qmcs` 留到第二阶段挂载。
-- 首阶段移除 `/metadata`、`/data` 和 `qmcs` 的 `formattable`。第二阶段沿用匹配的 F2FS 加密、密钥目录和 `inlinecrypt` 策略。默认 `ALLOW_USERDATA_FORMAT=0`。手工开启格式化选项可能导致挂载失败时丢失全部数据，且会随镜像持续生效。
+- `verify-boot` 回读两份首阶段 fstab 并与原厂挂载策略逐字节比对。首阶段移除 `/metadata`、`/data` 和 `qmcs` 的 `formattable`。第二阶段沿用匹配的 F2FS 加密、密钥目录和 `inlinecrypt` 策略。默认 `ALLOW_USERDATA_FORMAT=0`。手工开启格式化选项可能导致挂载失败时丢失全部数据，且会随镜像持续生效。
 - Skyward Recovery 通过 `enable_touch_raw` 写入 `0` 选择 Goodix 已使用的直接坐标上报模式，驱动拒绝开启原始帧。`msm_drm.dsi_display0` 只读参数保留引导程序传入的面板名。`verify-boot` 检查 N11 面板在 `/soc/qcom,mdss_mdp@ae00000/` 下的原厂路径和背光上限。
 - [首屏](drivers/platform/xiaomi/vermeer/bootscreen.c) 显示内核版本和最近 44 条日志摘要。蓝、绿、黄、红分别表示信息、就绪、警告和错误。启动画面在用户空间接管显示、挂起或满 30 秒后停止更新。关机日志需要 init 关机标记和可用的显示设备，最多刷新 15 秒。
 - 首屏黑屏时，对照调试版日志中的 `K70DISP: N11`，检查复位、点亮命令和首次亮度更新。分别观察冷启动、热重启和进入 Recovery 的首帧及画面交接。

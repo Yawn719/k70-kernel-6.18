@@ -48,6 +48,9 @@ rom_init := --stock-init
 endif
 endif
 split := $(if $(strip $(VENDOR_BOOT_BASE)),1,0)
+# The paired boot images supply the first-stage layout. system-init.rc
+# only supplies the optional second-stage init actions.
+rom_layout := $(and $(strip $(INIT_BOOT_BASE)),$(strip $(VENDOR_BOOT_BASE)))
 
 include $(root)/build.config.constants
 export KBUILD_BUILD_VERSION ?= v1

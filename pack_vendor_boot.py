@@ -58,9 +58,9 @@ def trees(data):
         pos += length
 
 
-def boot_dtb(path, base):
+def boot_dtb(path, rom_layout):
     dtb = path.read_bytes()
-    if not base or not (base.parent / "system-init.rc").is_file():
+    if not rom_layout:
         return dtb
     # Official init reads fstab.qcom and injects mi_product before mi_ext.
     # An active DT fstab takes precedence over the ramdisk list.
@@ -135,10 +135,11 @@ def pack(base, dtb, overlay):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rom-layout", action="store_true")
     for name in ("base", "dtb", "overlay", "output"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
     if args.output.resolve() == args.base.resolve():
         parser.error("Use a separate output for vendor_boot")
-    args.output.write_bytes(pack(args.base.read_bytes(), boot_dtb(args.dtb, args.base),
+    args.output.write_bytes(pack(args.base.read_bytes(), boot_dtb(args.dtb, args.rom_layout),
                                  args.overlay.read_bytes()))

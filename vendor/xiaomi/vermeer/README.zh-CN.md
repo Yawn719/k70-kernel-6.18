@@ -44,7 +44,7 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 ## ROM 与数据策略
 
-官方 OTA 模式需要同一 ROM 的 `vendor.img` 和 `system-init.rc`。脚本检查 Composer 服务路径及 VINTF，保留 Boot Control 服务和 APEX 激活次序。OS4.0.2.0 使用原厂版本属性、SELinux 类型与上下文，并补充本板的显示等规则。其他版本若出现服务声明或加密配置不匹配，应先核对目标 ROM 的实际内容。
+配套的原厂 `init_boot.img` 和 `vendor_boot.img` 启用原厂挂载布局并保留 Boot Control 服务。提供同版本 `vendor.img` 时检查 Composer 和 Boot Control 服务路径及 VINTF。其同目录的 `system-init.rc` 用于保留原厂 APEX 激活次序。OS4.0.2.0 使用原厂版本属性、SELinux 类型与上下文，并补充本板的显示等规则。其他版本若出现服务声明或加密配置不匹配，应先核对目标 ROM 的实际内容。
 
 - F2FS `/data` 必须使用预期的 userdata 设备和 `inlinecrypt`。`fileencryption`、`metadata_encryption`、`keydirectory` 逐项对照 ROM，并引入 `check`、`quota`、`checkpoint=fs`。默认不把 `formattable` 加入 `/data`，不要用格式化选项处理挂载故障。
 - EROFS 解包需要保留属主、权限及 `security.selinux`。脚本在已有 inode 上更新文件，新增文件继承同类文件标签，最后由 `fsck.erofs` 检查。依赖见 [工具说明](../../../tools/erofs/README.md)。
