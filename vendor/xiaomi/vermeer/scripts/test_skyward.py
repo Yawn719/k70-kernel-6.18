@@ -127,6 +127,32 @@ umount() {
             self.assertIn('mount -t ext4 -o ro,noload /dev/block/loop8 ./apex/com.android.vndk.v33', calls)
             self.assertEqual(list((root / 'skyward').iterdir()), [])
 
+    def test_manifest_before_decryption(self):
+        script = (RECOVERY / 'vermeer-skyward.sh').read_text()
+        start = script.index('        if [ ! -s "$manifest" ]')
+        publish = script[start:script.index('        [ -c /dev/binderfs/', start)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'stage').mkdir()
+            target = root / 'manifest.xml'
+            setup = 'set -eu; stage=stage; manifest=manifest.xml; export TMPDIR=./missing\n'
+
+            def run(mock=''):
+                return subprocess.run(['sh', '-c', setup + mock + publish], cwd=root,
+                                      capture_output=True)
+
+            # A failed rename must not expose an empty file to servicemanager.
+            self.assertNotEqual(run('mv() { return 1; }\n').returncode, 0)
+            self.assertFalse(target.exists())
+            ET.parse(root / 'stage/manifest.xml')
+            target.touch()
+            run().check_returncode()
+            self.assertEqual(ET.parse(target).getroot().get('type'), 'framework')
+            existing = b'<manifest version="1.0" type="framework"/>'
+            target.write_bytes(existing)
+            run().check_returncode()
+            self.assertEqual(target.read_bytes(), existing)
+
     def test_boot_control_after_unmount(self):
         script = (RECOVERY / 'vermeer-skyward.sh').read_text()
         with tempfile.TemporaryDirectory() as tmp:

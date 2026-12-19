@@ -878,6 +878,9 @@ static int vermeer_n11_prepare(struct drm_panel *panel)
 		goto unlock;
 	}
 
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
+		dev_info_ratelimited(&dsi->dev, "K70DISP: N11 rails ready, reset asserted=%d\n",
+				     gpiod_get_value_cansleep(ctx->reset_gpio));
 	vermeer_n11_reset(ctx);
 
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
@@ -911,6 +914,8 @@ static int vermeer_n11_prepare(struct drm_panel *panel)
 	ctx->em_32pulse = false;
 	ctx->gamma_update_pending = false;
 	WRITE_ONCE(ctx->prepared, true);
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
+		dev_info_ratelimited(&dsi->dev, "K70DISP: N11 display on and PPS sent\n");
 	vermeer_ice_note("n11_prep(rc=0); ");
 	ret = 0;
 	goto unlock;
@@ -1046,6 +1051,9 @@ static int vermeer_n11_bl_update_status(struct backlight_device *bl)
 
 	if (!ctx->bl_logged) {
 		ctx->bl_logged = true;
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
+			dev_info(&ctx->dsi->dev, "K70DISP: N11 first backlight level=%u rc=%d\n",
+				 brightness, ret);
 		vermeer_ice_note("n11_bl(v=%u,rc=%d); ", brightness, ret);
 	}
 	return ret;
@@ -1613,7 +1621,12 @@ static int vermeer_n11_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->vci))
 		return dev_err_probe(dev, PTR_ERR(ctx->vci), "Failed to get vci\n");
 
-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
+	/*
+	 * Match unprepare() on the first modeset. GPIO 133 is active low:
+	 * assert reset while the host takes over from ABL and the supplies
+	 * settle. Only vermeer_n11_reset() should release it after power-on.
+	 */
+	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");

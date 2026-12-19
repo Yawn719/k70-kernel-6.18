@@ -113,9 +113,10 @@ if [ "$1" = hwmanager ]; then
         fi
         # This recovery only supplies manifest fragments. hwservicemanager
         # needs a base framework manifest or it disables itself at startup.
-        if [ ! -e "$manifest" ]; then
-            cat > "$manifest" <<'XML'
-<manifest version="1.0" type="framework">
+        # Recovery mksh may spool a here-document to /data/local/tmp
+        # before decryption. Publish only complete XML from the same ramdisk.
+        if [ ! -s "$manifest" ]; then
+            printf '%s\n' '<manifest version="1.0" type="framework">
     <hal format="hidl">
         <name>android.hidl.manager</name>
         <transport>hwbinder</transport>
@@ -131,8 +132,9 @@ if [ "$1" = hwmanager ]; then
         <transport>hwbinder</transport>
         <fqname>@1.2::IBootControl/default</fqname>
     </hal>
-</manifest>
-XML
+</manifest>' > "$stage/manifest.xml"
+            chmod 644 "$stage/manifest.xml"
+            mv "$stage/manifest.xml" "$manifest"
         fi
         [ -c /dev/binderfs/hwbinder ] || exit 1
         [ -e /dev/hwbinder ] || ln -s /dev/binderfs/hwbinder /dev/hwbinder
