@@ -2,7 +2,11 @@
 /* Guard the physical partitions during Vermeer first-stage init. */
 #include <crypto/sha2.h>
 #include <linux/bio.h>
+#include <linux/delay.h>
+#include <linux/device-mapper.h>
 #include <linux/file.h>
+#include <linux/sched/signal.h>
+#include <linux/task_work.h>
 #include <linux/init_syscalls.h>
 #include <linux/soc/qcom/vermeer.h>
 #include <linux/blkdev.h>
@@ -40,6 +44,77 @@ bool vermeer_cycle_dm_minors(void)
 {
 	return READ_ONCE(vermeer_skyward_verified);
 }
+
+#if IS_BUILTIN(CONFIG_BLK_DEV_DM)
+struct vermeer_cow_work {
+	struct callback_head work;
+	dev_t dev;
+};
+
+static bool vermeer_cow_name(const char *name)
+{
+	const char *suffix = strstr(name, "-cow");
+
+	return suffix && suffix != name &&
+	       (!strcmp(suffix, "-cow-img") || !strcmp(suffix, "-cow"));
+}
+
+static bool vermeer_cow_ready(const char *node, dev_t dev)
+{
+	struct path path;
+	struct inode *inode;
+	bool ready;
+
+	if (kern_path(node, LOOKUP_NO_SYMLINKS, &path))
+		return false;
+	inode = d_inode(path.dentry);
+	ready = S_ISBLK(inode->i_mode) && inode->i_rdev == dev;
+	path_put(&path);
+	return ready;
+}
+
+/*
+ * do_resume() emits KOBJ_CHANGE after dm_resume(). Wait on the way back
+ * to userspace so ueventd can query DM without contending with the ioctl.
+ * Keep only the device number, never a pointer to the mapping or its table.
+ */
+static void vermeer_wait_cow(struct callback_head *work)
+{
+	struct vermeer_cow_work *cow = container_of(work, struct vermeer_cow_work, work);
+	unsigned long deadline = jiffies + msecs_to_jiffies(1000);
+	char node[sizeof("/dev/block/dm-") + 10];
+
+	snprintf(node, sizeof(node), "/dev/block/dm-%u", MINOR(cow->dev));
+	while (!(current->flags & PF_EXITING) && !fatal_signal_pending(current)) {
+		if (vermeer_cow_ready(node, cow->dev))
+			break;
+		if (time_after_eq(jiffies, deadline)) {
+			pr_warn_ratelimited("Vermeer: timed out waiting for %s\n", node);
+			break;
+		}
+		usleep_range(1000, 2000);
+	}
+	kfree(cow);
+}
+
+void vermeer_dm_resumed(struct mapped_device *md)
+{
+	struct vermeer_cow_work *cow;
+	char name[DM_NAME_LEN];
+
+	if (!READ_ONCE(vermeer_skyward_verified) || !current->mm ||
+	    dm_copy_name_and_uuid(md, name, NULL) || !vermeer_cow_name(name))
+		return;
+
+	cow = kmalloc(sizeof(*cow), GFP_KERNEL);
+	if (!cow)
+		return;
+	cow->dev = disk_devt(dm_disk(md));
+	init_task_work(&cow->work, vermeer_wait_cow);
+	if (task_work_add(current, &cow->work, TWA_RESUME))
+		kfree(cow);
+}
+#endif
 
 static bool __init vermeer_ramdisk_matches(const char *name, const char *hash)
 {

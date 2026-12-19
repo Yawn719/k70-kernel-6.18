@@ -273,3 +273,84 @@ C
 } | "${HOSTCC:-cc}" -Wall -Wextra -Werror -std=gnu11 -x c - -o "$bin"
 "$bin"
 echo 'Recovery misc protection tests passed'
+# Exercise the board's actual return-to-userspace callback with a fake clock.
+{
+cat <<'C'
+#include <assert.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+struct callback_head { void (*fn)(struct callback_head *); };
+struct mapped_device { const char *name; dev_t dev; };
+struct inode { mode_t i_mode; dev_t i_rdev; };
+struct path { struct inode *dentry; };
+static struct inode node;
+static struct { int flags, mm; } task = {0, 1};
+static struct callback_head *queued;
+static bool vermeer_skyward_verified, interrupted;
+static unsigned long jiffies;
+static int warnings, puts_count, attempts;
+#define current (&task)
+#define DM_NAME_LEN 128
+#define PF_EXITING 1
+#define READ_ONCE(x) (x)
+#define MINOR(d) ((unsigned)(d) & 255)
+#define LOOKUP_NO_SYMLINKS 1
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+#define msecs_to_jiffies(ms) (ms)
+#define time_after_eq(a,b) ((a) >= (b))
+#define fatal_signal_pending(t) interrupted
+#define pr_warn_ratelimited(...) warnings++
+#define usleep_range(a,b) (jiffies++)
+#define kmalloc(n,flags) malloc(n)
+#define kfree free
+#define init_task_work(w,func) ((w)->fn = (func))
+#define task_work_add(t,w,mode) (queued = (w), 0)
+#define dm_copy_name_and_uuid(md,namebuf,uuid) (strcpy(namebuf,(md)->name),0)
+#define disk_devt(d) ((d)->dev)
+#define dm_disk(md) (md)
+#define d_inode(d) (d)
+#define path_put(p) puts_count++
+static int kern_path(const char *s, int flags, struct path *p)
+{
+        assert(!strcmp(s, "/dev/block/dm-12") && flags == LOOKUP_NO_SYMLINKS);
+        attempts++;
+        if (!jiffies) return -1;
+        p->dentry = &node;
+        node.i_mode = jiffies == 1 ? S_IFREG : S_IFBLK;
+        node.i_rdev = jiffies == 2 ? 11 : 12;
+        return 0;
+}
+C
+sed -n '/^struct vermeer_cow_work {/,/^#endif/{ /^#endif/!p; }' drivers/platform/xiaomi/vermeer/storage.c
+cat <<'C'
+int main(void)
+{
+        struct mapped_device md = { "product_a-cow-img", 12 };
+        vermeer_dm_resumed(&md);
+        assert(!queued);
+        vermeer_skyward_verified = true;
+        assert(!vermeer_cow_name("userdata") && !vermeer_cow_name("system_a-cow-other"));
+        assert(vermeer_cow_name("odm_a-cow"));
+        vermeer_dm_resumed(&md);
+        assert(queued && !attempts);
+        md.dev = 13;
+        queued->fn(queued);
+        assert(attempts == 4 && puts_count == 3 && !warnings);
+        md.dev = 268; /* same minor, different major */
+        vermeer_dm_resumed(&md);
+        queued->fn(queued);
+        assert(jiffies == 1003 && warnings == 1);
+        interrupted = true;
+        vermeer_dm_resumed(&md);
+        queued->fn(queued);
+        assert(jiffies == 1003 && warnings == 1);
+}
+C
+} | "${HOSTCC:-cc}" -Wall -Wextra -Werror -std=gnu11 -x c - -o "$bin"
+"$bin"
+echo 'Skyward COW node tests passed'

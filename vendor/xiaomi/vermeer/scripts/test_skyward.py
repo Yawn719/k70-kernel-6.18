@@ -175,6 +175,9 @@ umount() {
                 (root / folder).mkdir(parents=True)
             (root / '1/ns/mnt').write_text('init')
             (root / 'android.hardware.boot@1.0-impl-1.2-qti.so').touch()
+            busybox = root / 'vermeer-boot/busybox'
+            busybox.write_text('#!/bin/sh\n[ "$1" = awk ] || exit 127\necho awk >> applets\nexec "$@"\n')
+            busybox.chmod(0o755)
             hal = root / 'vermeer-boot/boot-hal'
             hal.write_text('#!/bin/sh\necho started >> calls\n')
             hal.chmod(0o755)
@@ -201,6 +204,7 @@ umount() {
             calls.unlink()
             subprocess.run(cmd, cwd=root, check=True)
             subprocess.run(cmd, cwd=root, check=True)
+            self.assertIn('awk', (root / 'applets').read_text().splitlines())
             self.assertEqual(calls.read_text().splitlines(), [
                 '/vendor/firmware', '/vendor/firmware_mnt', '/vendor', 'started', 'started'])
 

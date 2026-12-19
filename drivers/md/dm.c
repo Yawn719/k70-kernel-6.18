@@ -3157,6 +3157,9 @@ retry:
 out:
 	mutex_unlock(&md->suspend_lock);
 
+	/* Recovery may open a COW node as soon as the resume ioctl returns. */
+	if (!r)
+		vermeer_dm_resumed(md);
 	return r;
 }
 

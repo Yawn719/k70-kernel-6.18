@@ -86,13 +86,13 @@ if [ "$1" = boot-hal ]; then
     self=$(readlink /proc/self/ns/mnt)
     init=$(readlink /proc/1/ns/mnt)
     [ -n "$self" ] && [ -n "$init" ] && [ "$self" != "$init" ] || exit 1
-    awk '/ shared:/ { exit 1 }' /proc/self/mountinfo
+    /skyward/vermeer-boot/busybox awk '/ shared:/ { exit 1 }' /proc/self/mountinfo
     for path in /vendor/firmware /vendor/firmware_mnt /vendor; do
         if grep -q " $path " /proc/self/mountinfo; then
             umount "$path"
         fi
     done
-    awk '$5 == "/vendor" { exit 1 }' /proc/self/mountinfo
+    /skyward/vermeer-boot/busybox awk '$5 == "/vendor" { exit 1 }' /proc/self/mountinfo
     [ -r /system/lib64/hw/android.hardware.boot@1.0-impl-1.2-qti.so ] || exit 1
     exec /skyward/vermeer-boot/boot-hal
 fi
