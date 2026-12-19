@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Kalama perf HAL requests for Vermeer. */
+#include <linux/cgroup.h>
+#include <linux/cpufreq.h>
+#include <linux/init.h>
+#include <linux/kobject.h>
+#include <linux/of.h>
+#include <linux/sched/topology.h>
+#include <linux/sysctl.h>
+#include <linux/vermeer_perf.h>
+
+static DEFINE_MUTEX(perf_lock);
+static int boost_mode __read_mostly;
+static unsigned int votes[3];
+
+static int update_boost(int value)
+{
+	unsigned int i;
+
+	if (value < -3 || value > 3)
+		return -EINVAL;
+	if (!value) {
+		memset(votes, 0, sizeof(votes));
+	} else if (value < 0) {
+		if (votes[-value - 1])
+			votes[-value - 1]--;
+	} else {
+		if (votes[value - 1] == UINT_MAX)
+			return -EOVERFLOW;
+		votes[value - 1]++;
+	}
+	for (i = 0; i < ARRAY_SIZE(votes); i++)
+		if (votes[i])
+			break;
+	WRITE_ONCE(boost_mode, i == ARRAY_SIZE(votes) ? 0 : i + 1);
+	return 0;
+}
+
+static int boost_handler(const struct ctl_table *table, int write, void *buf,
+			 size_t *lenp, loff_t *pos)
+{
+	int value, ret;
+	const struct ctl_table tmp = { .data = &value, .maxlen = sizeof(value) };
+	size_t count = *lenp;
+
+	guard(mutex)(&perf_lock);
+	value = boost_mode;
+	if (write && (*pos || !*lenp))
+		return -EINVAL;
+	ret = proc_dointvec(&tmp, write, buf, lenp, pos);
+	if (ret || !write)
+		return ret;
+	if (*lenp != count)
+		return -EINVAL;
+	return update_boost(value);
+}
+
+static const struct ctl_table boost_table[] = {
+	{
+		.procname = "sched_boost",
+		.data = &boost_mode,
+		.maxlen = sizeof(int),
+		.mode = 0644,
+		.proc_handler = boost_handler,
+	},
+};
+
+/* Called under RCU in EAS. Bias placement, never change affinity or PELT. */
+unsigned long vermeer_boost_demand(struct task_struct *p, unsigned long demand)
+{
+#ifdef CONFIG_CPUSETS
+	int mode = READ_ONCE(boost_mode);
+	char name[sizeof("top-app")];
+
+	if (!mode || (mode == 2 && !demand) || (mode == 3 && !thread_group_leader(p)))
+		return demand;
+	if (cgroup_name(task_cgroup(p, cpuset_cgrp_id), name, sizeof(name)) < 0 ||
+	    strcmp(name, "top-app"))
+		return demand;
+	/* CPU0 belongs to the little cluster. Let EAS pick a fitting larger CPU. */
+	demand = max(demand, arch_scale_cpu_capacity(0));
+#endif
+	return demand;
+}
+
+/* Per-CPU votes aggregate naturally on each shared policy's QoS lists. */
+struct perf_limit {
+	struct freq_qos_request req[2];
+};
+
+static struct perf_limit limits[NR_CPUS];
+
+static int policy_event(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct cpufreq_policy *policy = data;
+	int cpu, ret;
+
+	guard(mutex)(&perf_lock);
+	for_each_cpu(cpu, policy->related_cpus) {
+		struct freq_qos_request *req = limits[cpu].req;
+
+		if (event == CPUFREQ_CREATE_POLICY) {
+			ret = freq_qos_add_request(&policy->constraints, &req[0],
+						   FREQ_QOS_MIN, FREQ_QOS_MIN_DEFAULT_VALUE);
+			if (ret < 0)
+				goto remove;
+			ret = freq_qos_add_request(&policy->constraints, &req[1],
+						   FREQ_QOS_MAX, FREQ_QOS_MAX_DEFAULT_VALUE);
+			if (ret < 0)
+				goto remove;
+			continue;
+		}
+remove:
+		if (event == CPUFREQ_CREATE_POLICY)
+			pr_warn("vermeer: CPU%d frequency vote failed: %d\n", cpu, ret);
+		if (freq_qos_request_active(&req[0]))
+			freq_qos_remove_request(&req[0]);
+		if (freq_qos_request_active(&req[1]))
+			freq_qos_remove_request(&req[1]);
+	}
+	return NOTIFY_OK;
+}
+
+static struct notifier_block policy_nb = { .notifier_call = policy_event };
+
+static struct kobj_attribute cpu_min_freq, cpu_max_freq;
+
+static ssize_t limit_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	int cpu, len = 0;
+	bool upper = attr == &cpu_max_freq;
+
+	guard(mutex)(&perf_lock);
+	for_each_present_cpu(cpu) {
+		struct freq_qos_request *req = &limits[cpu].req[upper];
+
+		if (freq_qos_request_active(req))
+			len += sysfs_emit_at(buf, len, "%d:%d ", cpu, req->pnode.prio);
+	}
+	return len + sysfs_emit_at(buf, len, "\n");
+}
+
+static int parse_limits(char *buf, bool upper, int *values)
+{
+	char *pair, *key;
+	unsigned int cpu, freq;
+	bool found = false;
+
+	while ((pair = strsep(&buf, " \t\n"))) {
+		if (!*pair)
+			continue;
+		key = strsep(&pair, ":");
+		if (!pair || kstrtouint(key, 10, &cpu) || cpu >= nr_cpu_ids ||
+		    !cpu_present(cpu) || kstrtouint(pair, 10, &freq))
+			return -EINVAL;
+		if (upper && (!freq || freq == UINT_MAX))
+			freq = FREQ_QOS_MAX_DEFAULT_VALUE;
+		if (freq > INT_MAX)
+			return -ERANGE;
+		values[cpu] = freq;
+		found = true;
+	}
+	return found ? 0 : -EINVAL;
+}
+
+static ssize_t limit_store(struct kobject *kobj, struct kobj_attribute *attr,
+			   const char *buf, size_t count)
+{
+	char *copy __free(kfree) = NULL;
+	bool upper = attr == &cpu_max_freq;
+	int values[NR_CPUS], cpu, ret;
+
+	if (memchr(buf, '\0', count))
+		return -EINVAL;
+	copy = kstrdup(buf, GFP_KERNEL);
+
+	if (!copy)
+		return -ENOMEM;
+	memset(values, -1, sizeof(values));
+	ret = parse_limits(copy, upper, values);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&perf_lock);
+	for_each_present_cpu(cpu)
+		if (values[cpu] >= 0 && !freq_qos_request_active(&limits[cpu].req[upper]))
+			return -ENODEV;
+	for_each_present_cpu(cpu) {
+		if (values[cpu] < 0)
+			continue;
+		ret = freq_qos_update_request(&limits[cpu].req[upper], values[cpu]);
+		if (ret < 0)
+			return ret;
+	}
+	return count;
+}
+
+static struct kobj_attribute cpu_min_freq = __ATTR(cpu_min_freq, 0644, limit_show, limit_store);
+static struct kobj_attribute cpu_max_freq = __ATTR(cpu_max_freq, 0644, limit_show, limit_store);
+static struct attribute *perf_attrs[] = {
+	&cpu_min_freq.attr, &cpu_max_freq.attr, NULL,
+};
+static const struct attribute_group perf_group = {
+	.name = "parameters",
+	.attrs = perf_attrs,
+};
+
+static int __init vermeer_perf_init(void)
+{
+	struct kobject *kobj;
+	int ret;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return 0;
+	kobj = kobject_create_and_add("msm_performance", kernel_kobj);
+	if (!kobj)
+		return -ENOMEM;
+	ret = sysfs_create_group(kobj, &perf_group);
+	if (ret)
+		goto put;
+	ret = cpufreq_register_notifier(&policy_nb, CPUFREQ_POLICY_NOTIFIER);
+	if (ret) {
+		sysfs_remove_group(kobj, &perf_group);
+		goto put;
+	}
+	register_sysctl_init("walt", boost_table);
+	return 0;
+put:
+	kobject_put(kobj);
+	return ret;
+}
+/* Before qcom-cpufreq-hw registers at postcore_initcall. */
+core_initcall_sync(vermeer_perf_init);

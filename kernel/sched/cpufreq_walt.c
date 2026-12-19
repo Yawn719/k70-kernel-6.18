@@ -8,6 +8,8 @@
  * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/vermeer_perf.h>
+
 #define WALT_WINDOW_NS	(20 * NSEC_PER_MSEC)
 
 struct walt_rq_load {
@@ -75,13 +77,12 @@ static void walt_account_task(struct task_struct *p, int cpu, u64 start,
 }
 
 /* TTWU has waited for the task to leave its old CPU before selecting a CPU. */
-unsigned long walt_wakeup_util(struct task_struct *p)
+static unsigned long walt_recent_util(struct task_struct *p)
 {
 	struct walt_task_load *load = walt_task(p);
 	u32 id, age, busy, history, sum;
 
-	if (!READ_ONCE(sysctl_sched_walt_wakeup) ||
-	    !READ_ONCE(per_cpu(walt_rq_load, task_cpu(p)).enabled))
+	if (!READ_ONCE(per_cpu(walt_rq_load, task_cpu(p)).enabled))
 		return 0;
 	id = div_u64(sched_clock_cpu(task_cpu(p)), WALT_WINDOW_NS);
 	age = id - load->window_id;
@@ -102,6 +103,13 @@ unsigned long walt_wakeup_util(struct task_struct *p)
 		busy = max(busy, sum / 5);
 	}
 	return div_u64((u64)busy * SCHED_CAPACITY_SCALE, WALT_WINDOW_NS);
+}
+
+unsigned long walt_wakeup_util(struct task_struct *p)
+{
+	if (!READ_ONCE(sysctl_sched_walt_wakeup))
+		return 0;
+	return vermeer_boost_demand(p, walt_recent_util(p));
 }
 #endif
 

@@ -40,5 +40,6 @@ check-board-off: toolchain
 check-vermeer:
 	@python3 -m unittest discover -b -s "$(board)/scripts"
 	@bash "$(board)/scripts/test_walt_margin.sh"
+	@bash "$(board)/scripts/test_perf.sh"
 	@bash "$(board)/scripts/test_recovery_misc.sh"
 	@python3 "$(board)/scripts/check_tree.py" $(fragments)

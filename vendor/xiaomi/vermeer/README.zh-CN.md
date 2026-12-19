@@ -61,6 +61,13 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 | [蓝牙与音频](hal/bluetooth/) | 生成 A2DP 软件编码适配库及 `audio.primary.kalama.so` 包装库，保留原始音频 HAL。使用 `BT_SHIM_LIB`、`BTAUDIO_FIX_LIB` 选择自定义输入 | 音频路由、通话切换、LHDC/LDAC 播放和重连 |
 | [视频适配](hal/video/qc2.cpp) | `libvermeer_qc2.so` 使用当次内核导出的 DMA-BUF UAPI，配合线性 NV12，统一编码器预处理插件路径 | 编解码、首帧和长时间录制 |
 
+[Kalama 启动加速](../../../drivers/platform/xiaomi/vermeer/perf.c) 按 `OS4.0.2.0.XNKCNXM` 的 `/vendor/etc/perf/targetresourceconfigs.xml` 提供三个节点。仅在 Vermeer 启用 WALT 时注册，初始没有加速请求。
+
+- `/proc/sys/walt/sched_boost` 接受 `1`、`2`、`3`，相应负数释放一次请求，`0` 清空，读回当前优先级最高的模式（1 优先）。这是本板的兼容映射。模式 1 作用于 `top-app`，模式 2 只处理其中有近期 WALT 负载的线程，模式 3 只处理该组进程主线程。启用 `sched_walt_wakeup` 时，EAS 唤醒选核用小核容量作为这些线程的最低需求，保留更高的实测需求和原有亲和性。
+- `/sys/kernel/msm_performance/parameters/` 下的 `cpu_min_freq` 和 `cpu_max_freq` 接受空格分隔的 `CPU:频率`（kHz），允许只更新部分 CPU。共享策略通过频率 QoS 聚合下限最大值和上限最小值。`0` 释放对应请求，上限也接受 `4294967295`。频率限制作用于整个簇，仍受热控上限约束。
+
+请求持续时间由 perf HAL 管理。实机验证要在启动前、启动中和结束后分别检查三个节点、`policy*/scaling_{min,max}_freq` 和 `sched_switch`，确认有请求且及时释放，并比较同温度下的冷启动首帧。服务日志中的启动提示本身不能证明写入成功。
+
 `OS4.0.2.0.XNKCNXM` 的 `init.kernel.post_boot-kalama.sh` 在设置 cpuset 前用 `/proc/sys/walt/sched_upmigrate` 和 `sched_downmigrate` 做除法。6.18 缺少这两个旧接口，脚本提前退出。Vermeer 的系统 init 覆盖层在 `boot` 阶段一次性写入该版本的三项默认值。后台应用 `background` 使用 CPU 0–2，系统后台 `system-background` 使用 0–3，前台加速子组 `foreground/boost` 使用 4–7。普通前台和 `top-app` 保留全核范围，Android 仍负责切换任务组，后续 Power HAL 可以调整范围。保留 6.18 的调频延迟和最低频率。
 
 启动后检查 `/dev/cpuset/<组名>/cpus`，切换应用时对照 `/proc/<pid>/task/<tid>/cpuset` 与 `status` 的 `Cpus_allowed_list`。范围只限定可选 CPU，实际放置还要查看 `sched_switch`。此兼容处理只恢复分组，原厂脚本后面的其他命令仍可能跳过。
