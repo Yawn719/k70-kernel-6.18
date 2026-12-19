@@ -19,6 +19,7 @@
 #include <uapi/linux/major.h>
 #include <uapi/linux/mount.h>
 
+#define VERMEER_CIT_RC "/etc/init/vendor.xiaomi.sensor.citsensorservice@2.0-service.rc"
 #define VERMEER_FSTAB_IMAGE "vermeer-assets/vendor-overlay.erofs"
 bool vermeer_fw_ready;
 EXPORT_SYMBOL_GPL(vermeer_fw_ready);
@@ -559,7 +560,9 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 			vermeer_start_bootlog();
 #endif
 		{
-			static bool vendor_mounted, odm_mounted, gpu_probed;
+			static bool vendor_mounted, gpu_probed;
+			static const char *odm_cit_rc;
+
 			if (!ret && !strcmp(target, "/vendor") &&
 			    kernel_type && !strcmp(kernel_type, "erofs")) {
 				int bind_rc = vermeer_bind_vendor_fstab();
@@ -574,23 +577,19 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 					pr_emerg("K70DIAG: after vendor mount v0_avail=%d\n", v0);
 				}
 			}
-			if (!ret && (!strcmp(target, "/odm") || !strcmp(target, "/system/odm")) &&
-			    kernel_type && !strcmp(kernel_type, "erofs"))
-				odm_mounted = true;
-			if (vendor_mounted && odm_mounted && !gpu_probed) {
-				static const char *const odm_dis[] = {
-					"/odm/etc/init/vendor.xiaomi.sensor.citsensorservice@2.0-service.rc",
-					"/system/odm/etc/init/vendor.xiaomi.sensor.citsensorservice@2.0-service.rc",
-				};
-				size_t di;
-				int d_ok = 0, cam_ok = 0;
+			/* Remember the actual ODM mount even when vendor mounts last. */
+			if (!ret && kernel_type && !strcmp(kernel_type, "erofs")) {
+				if (!strcmp(target, "/odm"))
+					odm_cit_rc = "/odm" VERMEER_CIT_RC;
+				else if (!strcmp(target, "/system/odm"))
+					odm_cit_rc = "/system/odm" VERMEER_CIT_RC;
+			}
+			if (vendor_mounted && odm_cit_rc && !gpu_probed) {
+				int d_ok, cam_ok = 0;
 
 				vermeer_bind_audio_policy();
-				for (di = 0; di < ARRAY_SIZE(odm_dis); di++) {
-					if (!vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
-								   odm_dis[di]))
-						d_ok++;
-				}
+				d_ok = !vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+							      odm_cit_rc);
 				vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/camxoverridesettings.txt",
 						      "/odm/etc/camera/camxoverridesettings.txt");
 				vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/media_profiles_kalama.xml",
