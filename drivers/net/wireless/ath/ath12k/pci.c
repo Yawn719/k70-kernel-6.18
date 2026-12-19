@@ -10,6 +10,7 @@
 #include <linux/of.h>
 #include <linux/suspend.h>
 #include <linux/vermeer_diag.h>
+#include <linux/vermeer_wifi.h>
 #include <linux/time.h>
 #include <linux/vmalloc.h>
 
@@ -1806,6 +1807,12 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 		goto err_free_irq;
 	}
 
+	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20) {
+		ret = vermeer_wifi_setup_wake_irq(ab->dev);
+		if (ret)
+			ath12k_warn(ab, "PCIe WAKE# unavailable: %d\n", ret);
+	}
+
 	ret = ath12k_core_init(ab);
 	if (ret) {
 		pr_emerg("K70CONN: ath12k_core_init fail rc=%d\n", ret);
@@ -1956,7 +1963,7 @@ static int ath12k_pci_try_idle_m3(struct ath12k_base *ab)
 
 	ath12k_hif_irq_disable(ab);
 	ath12k_hif_ce_irq_disable(ab);
-	ret = ath12k_mhi_idle_pm(ap, true);
+	ret = ath12k_mhi_suspend(ap);
 	if (!ret) {
 		set_bit(ATH12K_PCI_FLAG_IDLE_M3, &ap->flags);
 		return 0;
@@ -1982,7 +1989,7 @@ static int ath12k_pci_leave_idle_m3(struct ath12k_base *ab)
 	struct ath12k_pci *ap = ath12k_pci_priv(ab);
 	int ret;
 
-	ret = ath12k_mhi_idle_pm(ap, false);
+	ret = ath12k_mhi_resume(ap);
 	ath12k_hif_ce_irq_enable(ab);
 	ath12k_hif_irq_enable(ab);
 	if (!ret)

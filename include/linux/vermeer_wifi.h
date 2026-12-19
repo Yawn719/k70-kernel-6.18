@@ -5,6 +5,9 @@
 #include <linux/kconfig.h>
 #include <linux/types.h>
 
+struct cfg80211_pkt_pattern;
+struct cfg80211_wowlan;
+struct ethhdr;
 struct device;
 struct wiphy;
 struct net_device;
@@ -21,6 +24,11 @@ void vermeer_wifi_load_mac(void);
 u32 vermeer_wifi_max_sta_ifaces(struct device *dev);
 void vermeer_wifi_setup_wiphy_addrs(struct device *dev, struct wiphy *wiphy,
 				    u8 *perm_addr);
+int vermeer_wifi_sta_patterns(const struct ieee80211_vif *vif,
+			      const struct cfg80211_wowlan *wowlan,
+			      struct cfg80211_pkt_pattern *patterns,
+			      struct ethhdr *frames, unsigned int capacity);
+int vermeer_wifi_setup_wake_irq(struct device *dev);
 bool vermeer_wifi_force_sta_wow_wakeups(struct device *dev);
 void vermeer_wifi_filter_ap_vht(struct ieee80211_vif *vif, struct sk_buff *skb,
 				struct ieee80211_mutable_offsets *offs);
@@ -41,6 +49,20 @@ static inline void vermeer_wifi_setup_wiphy_addrs(struct device *dev,
 						  struct wiphy *wiphy,
 						  u8 *perm_addr)
 {
+}
+
+static inline int
+vermeer_wifi_sta_patterns(const struct ieee80211_vif *vif,
+			  const struct cfg80211_wowlan *wowlan,
+			  struct cfg80211_pkt_pattern *patterns,
+			  struct ethhdr *frames, unsigned int capacity)
+{
+	return 0;
+}
+
+static inline int vermeer_wifi_setup_wake_irq(struct device *dev)
+{
+	return 0;
 }
 
 static inline bool vermeer_wifi_force_sta_wow_wakeups(struct device *dev)

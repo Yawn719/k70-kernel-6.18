@@ -6,6 +6,7 @@
 
 #include <linux/delay.h>
 #include <linux/inetdevice.h>
+#include <linux/of.h>
 #include <linux/vermeer_wifi.h>
 #include <net/addrconf.h>
 #include <net/if_inet6.h>
@@ -362,6 +363,9 @@ static int ath12k_wow_vif_set_wakeups(struct ath12k_link_vif *arvif,
 {
 	const struct cfg80211_pkt_pattern *patterns = wowlan->patterns;
 	struct ath12k *ar = arvif->ar;
+	struct ethhdr frames[2] = {};
+	struct cfg80211_pkt_pattern unicast[ARRAY_SIZE(frames)];
+	int n_patterns = wowlan->n_patterns;
 	unsigned long wow_mask = 0;
 	int pattern_id = 0;
 	int ret, i, j;
@@ -384,6 +388,15 @@ static int ath12k_wow_vif_set_wakeups(struct ath12k_link_vif *arvif,
 		bool force_sta_wakeups =
 			arvif->is_up &&
 			vermeer_wifi_force_sta_wow_wakeups(ar->ab->dev);
+
+		if (force_sta_wakeups && !n_patterns) {
+			n_patterns = vermeer_wifi_sta_patterns(arvif->ahvif->vif, wowlan,
+							       unicast, frames,
+							       min(ar->wow.max_num_patterns,
+								   ARRAY_SIZE(frames)));
+			if (n_patterns)
+				patterns = unicast;
+		}
 
 		if (wowlan->disconnect || force_sta_wakeups) {
 			__set_bit(WOW_DEAUTH_RECVD_EVENT, &wow_mask);
@@ -431,7 +444,7 @@ static int ath12k_wow_vif_set_wakeups(struct ath12k_link_vif *arvif,
 		break;
 	}
 
-	for (i = 0; i < wowlan->n_patterns; i++) {
+	for (i = 0; i < n_patterns; i++) {
 		const struct cfg80211_pkt_pattern *eth_pattern = &patterns[i];
 		struct ath12k_pkt_pattern new_pattern = {};
 
@@ -897,6 +910,9 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 {
 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
 	struct ath12k *ar = ath12k_ah_to_ar(ah, 0);
+	bool vermeer = IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+		       ar->ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+		       of_machine_is_compatible("xiaomi,vermeer");
 	int ret;
 
 	lockdep_assert_wiphy(hw->wiphy);
@@ -963,10 +979,15 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 wakeup:
 	ath12k_hif_ce_irq_enable(ar->ab);
 	ath12k_hif_irq_enable(ar->ab);
-	if (ath12k_wow_wakeup(ar)) {
+	/* Only -EBUSY guarantees that MHI never started entering M3.
+	 * Do not send a WMI command over a stalled Vermeer transport.
+	 */
+	if ((vermeer && ret != -EBUSY) || ath12k_wow_wakeup(ar)) {
 		if (!test_bit(ATH12K_FLAG_UNREGISTERING, &ar->ab->dev_flags) &&
 		    !test_and_set_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags))
 			queue_work(ar->ab->workqueue_aux, &ar->ab->reset_work);
+		if (vermeer)
+			return -EIO;
 		goto exit;
 	}
 
@@ -985,6 +1006,9 @@ cleanup:
 	ath12k_wow_cleanup(ar);
 
 exit:
+	/* A positive return makes cfg80211 disconnect all interfaces. */
+	if (vermeer && ret == -EBUSY)
+		return ret;
 	return ret ? 1 : 0;
 }
 

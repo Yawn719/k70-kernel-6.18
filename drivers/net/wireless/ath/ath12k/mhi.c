@@ -667,16 +667,20 @@ void ath12k_mhi_stop(struct ath12k_pci *ab_pci, bool is_suspend)
 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
 }
 
-int ath12k_mhi_idle_pm(struct ath12k_pci *ab_pci, bool suspend)
+static int ath12k_mhi_pm(struct ath12k_pci *ab_pci, enum ath12k_mhi_state state)
 {
 	struct mhi_controller *ctrl = ab_pci->mhi_ctrl;
 	u32 saved = READ_ONCE(ctrl->timeout_ms);
 	int ret;
 
-	/* Bound idle M3 transitions without shortening firmware download. */
+	/* WoWLAN and idle M3 must not inherit the 90s firmware timeout. */
+	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) ||
+	    ab_pci->ab->hw_rev != ATH12K_HW_WCN7850_HW20 ||
+	    !of_machine_is_compatible("xiaomi,vermeer"))
+		return ath12k_mhi_set_state(ab_pci, state);
+
 	WRITE_ONCE(ctrl->timeout_ms, ath12k_mhi_config_wcn7850.timeout_ms);
-	ret = ath12k_mhi_set_state(ab_pci, suspend ? ATH12K_MHI_SUSPEND :
-				   ATH12K_MHI_RESUME);
+	ret = ath12k_mhi_set_state(ab_pci, state);
 	WRITE_ONCE(ctrl->timeout_ms, saved);
 
 	return ret;
@@ -684,12 +688,12 @@ int ath12k_mhi_idle_pm(struct ath12k_pci *ab_pci, bool suspend)
 
 int ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 {
-	return ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
+	return ath12k_mhi_pm(ab_pci, ATH12K_MHI_SUSPEND);
 }
 
 int ath12k_mhi_resume(struct ath12k_pci *ab_pci)
 {
-	return ath12k_mhi_set_state(ab_pci, ATH12K_MHI_RESUME);
+	return ath12k_mhi_pm(ab_pci, ATH12K_MHI_RESUME);
 }
 
 void ath12k_mhi_coredump(struct mhi_controller *mhi_ctrl, bool in_panic)

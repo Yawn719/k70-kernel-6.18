@@ -220,6 +220,12 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 
 记录 `/sys/power/suspend_stats/` 和 `vermeer-usb-session` 事件计数，熄屏后停止轮询，稍后发起一次有超时的查询。对比启动 ID、唤醒来源和 USB 枚举状态，再测拔线待机。保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y` 以完成 UART 探测及关联驱动的 `sync_state()`，由 ABL 的 `qcom_geni_serial.con_enabled=0` 控制常规串口输出。
 
+### Wi-Fi 待机收信
+
+WCN7850 关联路由器后，若系统启用魔术包唤醒且未提供自定义包过滤器，内核为当前 STA 地址添加 IPv4 和 IPv6 单播唤醒。广播、多播和 ARP 不匹配这两条规则。单播流量频繁时唤醒次数可能增加。应用通知仍受 Android 后台策略和推送连接状态影响。
+
+测试时关闭热点，拔掉 USB，分别在 WPA2 和 WPA3 网络上熄屏待机。先测无流量时的休眠次数与耗电，再从另一台设备通过已建立的连接发送消息，记录到达时间。唤醒后对比 `/proc/interrupts` 中的 `vermeer-wlan-wake`、`/sys/power/suspend_stats/` 和启动 ID。若出现 `PCIe WAKE# unavailable`，检查 RC0 的 GPIO96 和中断占用。若发生重启，先保存 `/sys/fs/pstore/` 和启动原因，核对首次 MHI、PCIe 或看门狗异常。
+
 ### WALT 调频与选核
 
 默认 governor 为 `walt`，通过 `android_rvh_update_rq_clock_pelt` 获取时钟增量，使用 20 ms 窗口。检查 `/sys/devices/system/cpu/cpufreq/policy*/scaling_governor` 和对应 `walt/` 参数。`walt/target_load_thresh` 默认按当前簇归一化容量的 75% 向下取整，读取时显示生效值。写入 0–1024 使用指定的绝对阈值，写入 `-1` 恢复自动计算。任务负载使用 `task_struct.android_oem_data1[4]`、`[5]`，其他模块要避开这两个槽位。

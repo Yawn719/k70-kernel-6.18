@@ -28,7 +28,8 @@ objects=(
     drivers/media/platform/qcom/camss/camss-csid-gen3.o
     drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.o
     drivers/base/firmware_loader/main.o drivers/bluetooth/hci_qca.o
-    drivers/net/wireless/ath/ath12k/pci.o sound/soc/qcom/sc8280xp.o
+    drivers/net/wireless/ath/ath12k/pci.o
+    drivers/net/wireless/ath/ath12k/{mhi,wow}.o sound/soc/qcom/sc8280xp.o
     sound/soc/qcom/qdsp6/topology.o sound/soc/codecs/aw88261.o kernel/sched/build_utility.o
 )
 make -s O="$tmp" ARCH=arm64 LLVM=1 "${objects[@]}"

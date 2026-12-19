@@ -14,10 +14,12 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 
 ## 尚未提交
 
-- **Skyward 安装 ZIP 时 system_dlkm 忙**。A 槽 Recovery 在执行安装脚本前移除 `system_dlkm_a` 失败。主挂载空间已卸载该分区，Boot HAL 仍保留私有挂载。启动脚本增加对其余系统逻辑分区的释放和复查。实机临时更新脚本并重启该服务后，残留挂载消失，Boot Control 重新注册，PID 1 的挂载表未变。
-- **原厂镜像目录缺少 system-init.rc 时的启动布局**。OS4.0.2.0.XNKCNXM 的 A 槽调试镜像使用了旧版首阶段 fstab。启动日志显示找不到 `vbmeta_system_a`，`mi_product` 挂载失败后 init 继续执行，未记录最终重启原因。配套镜像现在从原厂 vendor_boot 生成挂载表，移除会覆盖它的 DT fstab 和固定后缀，并在校验时与源挂载策略比对。故障镜像回读样本未通过 AVB 检查。
+- **WCN7850 待机收信与恢复**。本地原厂 vendor 配置仅请求 `magic_pkt`。原有断线和密钥事件无法覆盖普通单播，RC0 的 WAKE# 也未绑定到无线设备。增加 STA 单播匹配和受设备唤醒开关控制的 GPIO 中断。联网待机沿用空闲 M3 的每次等待 2 秒上限，避免继承固件下载的 90 秒超时。短暂忙时取消本轮休眠，MHI 状态不确定时请求恢复。实际耗电、消息延迟与偶发重启原因仍待实机核对。
 
 ## 启动与 OTA 修复记录
+
+- `cd82c916e00a` **Skyward 安装 ZIP 时 system_dlkm 忙**。A 槽 Recovery 在执行安装脚本前移除 `system_dlkm_a` 失败。主挂载空间已卸载该分区，Boot HAL 仍保留私有挂载。启动脚本增加对其余系统逻辑分区的释放和复查。实机临时更新脚本并重启该服务后，残留挂载消失，Boot Control 重新注册，PID 1 的挂载表未变。
+- `850945b14ca7` **原厂镜像目录缺少 system-init.rc 时的启动布局**。OS4.0.2.0.XNKCNXM 的 A 槽调试镜像使用了旧版首阶段 fstab。启动日志显示找不到 `vbmeta_system_a`，`mi_product` 挂载失败后 init 继续执行，未记录最终重启原因。配套镜像现在从原厂 vendor_boot 生成挂载表，移除会覆盖它的 DT fstab 和固定后缀，并在校验时与源挂载策略比对。故障镜像回读样本未通过 AVB 检查。
 
 - `3f3163faf7ec` **Skyward 重新挂载 metadata 报忙**。OS4.0.2.0.XNKCNXM 的 B 槽 Recovery 中，metadata 块设备可写，只有 Boot HAL 保留了只读 F2FS 挂载。重启该服务后旧挂载释放，Boot Control 重新注册。启动脚本现主动释放独立挂载空间内的 `/metadata` 并复查。
 - `3f3163faf7ec` **Skyward OTA 后恢复目标分区读写**。OS4.0.2.0.XNKCNXM 从 B 更新到 A 成功后，目标槽四个启动分区仍只读，Skyward 回刷 recovery_a 返回 EPERM。实机已确认可单独恢复这四个分区的读写，设置只读标志的进程尚未追踪。为已核对哈希的更新引擎加入同步收尾脚本，保留引擎退出码，避免旧日志触发操作。

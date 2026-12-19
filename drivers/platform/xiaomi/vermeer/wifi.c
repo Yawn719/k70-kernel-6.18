@@ -5,7 +5,11 @@
 #include <linux/export.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/gpio/consumer.h>
+#include <linux/interrupt.h>
 #include <linux/of.h>
+#include <linux/pci.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/pm_wakeup.h>
 #include <linux/vermeer_wifi.h>
 #include <net/cfg80211.h>
@@ -110,6 +114,55 @@ void vermeer_wifi_setup_wiphy_addrs(struct device *dev, struct wiphy *wiphy,
 }
 EXPORT_SYMBOL_GPL(vermeer_wifi_setup_wiphy_addrs);
 
+#ifdef CONFIG_PCI
+static irqreturn_t vermeer_wifi_wake(int irq, void *data)
+{
+	struct device *dev = data;
+
+	/* Cover a falling edge before noirq and allow RX after resume. */
+	if (device_may_wakeup(dev))
+		pm_wakeup_event(dev, 1000);
+	return IRQ_HANDLED;
+}
+#endif
+
+int vermeer_wifi_setup_wake_irq(struct device *dev)
+{
+#ifdef CONFIG_PCI
+	struct pci_host_bridge *host;
+	struct device *rc;
+	struct gpio_desc *wake;
+	int irq, ret;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer") || !dev_is_pci(dev))
+		return 0;
+
+	host = pci_find_host_bridge(to_pci_dev(dev)->bus);
+	rc = host->dev.parent;
+	if (!rc || !of_device_is_compatible(rc->of_node, "qcom,pcie-sm8550"))
+		return 0;
+
+	/* RC0 describes WAKE# but the endpoint owns WoWLAN wake policy. */
+	wake = devm_fwnode_gpiod_get(dev, dev_fwnode(rc), "wake", GPIOD_IN,
+				    "vermeer-wlan-wake");
+	if (IS_ERR(wake))
+		return PTR_ERR(wake);
+	irq = gpiod_to_irq(wake);
+	if (irq < 0)
+		return irq;
+
+	ret = devm_request_irq(dev, irq, vermeer_wifi_wake, IRQF_TRIGGER_FALLING,
+			       "vermeer-wlan-wake", dev);
+	if (ret)
+		return ret;
+
+	return devm_pm_set_wake_irq(dev, irq);
+#else
+	return 0;
+#endif
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_setup_wake_irq);
+
 /*
  * Stock HyperOS wpa_supplicant_overlay.conf only requests magic_pkt WoWLAN
  * triggers, leaving disconnect and GTK/EAPOL rekey wakeups unset. Arm them
@@ -121,6 +174,35 @@ bool vermeer_wifi_force_sta_wow_wakeups(struct device *dev)
 	return of_machine_is_compatible("xiaomi,vermeer");
 }
 EXPORT_SYMBOL_GPL(vermeer_wifi_force_sta_wow_wakeups);
+
+/* Called for an up Vermeer STA. Keep the supplicant's explicit filters.
+ * Match only the current destination and EtherType, ignoring the gateway.
+ */
+int vermeer_wifi_sta_patterns(const struct ieee80211_vif *vif,
+			      const struct cfg80211_wowlan *wowlan,
+			      struct cfg80211_pkt_pattern *patterns,
+			      struct ethhdr *frames, unsigned int capacity)
+{
+	static const u8 mask[] = { 0x3f, 0x30 };
+	static const __be16 types[] = { htons(ETH_P_IP), htons(ETH_P_IPV6) };
+	unsigned int i;
+
+	if (!vif->cfg.assoc || vif->p2p || !wowlan->magic_pkt ||
+	    wowlan->n_patterns || capacity < ARRAY_SIZE(types))
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(types); i++) {
+		ether_addr_copy(frames[i].h_dest, vif->addr);
+		frames[i].h_proto = types[i];
+		patterns[i] = (struct cfg80211_pkt_pattern) {
+			.mask = mask,
+			.pattern = (const u8 *)&frames[i],
+			.pattern_len = ETH_HLEN,
+		};
+	}
+	return ARRAY_SIZE(types);
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_sta_patterns);
 
 /* WCN7850 rejects WoWLAN with a beaconing AP. The subsequent cfg80211
  * fallback tears down both the hotspot and the upstream association.

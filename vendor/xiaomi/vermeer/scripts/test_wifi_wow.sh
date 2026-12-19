@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Exercise the board policy and MHI timeout restoration without a radio.
+set -euo pipefail
+cd "$(dirname "$0")/../../../.."
+bin=$(mktemp)
+trap 'rm -f -- "$bin"' EXIT
+{
+cat <<'C'
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+#include <linux/if_ether.h>
+#include <endian.h>
+typedef unsigned char u8;
+typedef unsigned int u32;
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#if __BYTE_ORDER == __LITTLE_ENDIAN
+#define htons(x) __builtin_bswap16(x)
+#else
+#define htons(x) (x)
+#endif
+#define ether_addr_copy(d, s) memcpy(d, s, ETH_ALEN)
+struct ieee80211_vif { struct { bool assoc; } cfg; bool p2p; u8 addr[6]; };
+struct cfg80211_wowlan { bool magic_pkt; int n_patterns; };
+struct cfg80211_pkt_pattern { const u8 *mask, *pattern; int pattern_len, pkt_offset; };
+C
+sed -n '/^int vermeer_wifi_sta_patterns(/,/^}/p' drivers/platform/xiaomi/vermeer/wifi.c
+cat <<'C'
+static bool matches(struct cfg80211_pkt_pattern *p, struct ethhdr *packet)
+{
+        assert(p->pattern_len == ETH_HLEN && !p->pkt_offset);
+        for (int i = 0; i < ETH_HLEN; i++)
+                if ((p->mask[i / 8] & (1 << (i % 8))) &&
+                    p->pattern[i] != ((u8 *)packet)[i])
+                        return false;
+        return true;
+}
+
+#define IS_ENABLED(x) 1
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, v) ((x) = (v))
+#define ATH12K_HW_WCN7850_HW20 1
+enum ath12k_mhi_state { SUSPEND, RESUME };
+struct mhi_controller { u32 timeout_ms; };
+struct base { int hw_rev; };
+struct ath12k_pci { struct mhi_controller *mhi_ctrl; struct base *ab; };
+static struct mhi_controller ath12k_mhi_config_wcn7850 = {2000};
+static bool board;
+#define of_machine_is_compatible(x) board
+static int ath12k_mhi_set_state(struct ath12k_pci *ap, enum ath12k_mhi_state state)
+{
+        assert(ap->mhi_ctrl->timeout_ms == (board && ap->ab->hw_rev ? 2000 : 90000));
+        return state == SUSPEND ? -5 : 0;
+}
+C
+sed -n '/^static int ath12k_mhi_pm(/,/^}/p' drivers/net/wireless/ath/ath12k/mhi.c
+cat <<'C'
+int main(void)
+{
+        struct ieee80211_vif vif = { .cfg.assoc = true, .addr = {2,1,2,3,4,5} };
+        struct cfg80211_wowlan wow = { .magic_pkt = true };
+        struct cfg80211_pkt_pattern p[2];
+        struct ethhdr frames[2] = {}, packet = { .h_source = {2,9,8,7,6,5} };
+        struct mhi_controller ctrl = {90000};
+        struct base ab = {1};
+        struct ath12k_pci ap = {&ctrl, &ab};
+
+        assert(vermeer_wifi_sta_patterns(&vif, &wow, p, frames, 1) == 0);
+#define filters() vermeer_wifi_sta_patterns(&vif, &wow, p, frames, 2)
+        assert(filters() == 2);
+        for (int i = 0; i < 2; i++) {
+                memcpy(packet.h_dest, vif.addr, ETH_ALEN);
+                packet.h_proto = htons(i ? ETH_P_IPV6 : ETH_P_IP);
+                assert(matches(&p[i], &packet) && !matches(&p[!i], &packet));
+                packet.h_dest[5]++;
+                assert(!matches(&p[i], &packet));
+                memset(packet.h_dest, 0xff, ETH_ALEN);
+                assert(!matches(&p[i], &packet));
+                packet.h_dest[0] = 0x33;
+                assert(!matches(&p[i], &packet));
+                memcpy(packet.h_dest, vif.addr, ETH_ALEN);
+                packet.h_proto = htons(ETH_P_ARP);
+                assert(!matches(&p[i], &packet));
+        }
+        wow.n_patterns = 1;
+        assert(!filters());
+        wow.n_patterns = 0;
+        wow.magic_pkt = false;
+        assert(!filters());
+        wow.magic_pkt = true;
+        vif.p2p = true;
+        assert(!filters());
+        vif.p2p = false;
+        vif.cfg.assoc = false;
+        assert(!filters());
+
+        for (int i = 0; i < 4; i++) {
+                board = i & 1;
+                ab.hw_rev = i >> 1;
+                assert(ath12k_mhi_pm(&ap, SUSPEND) == -5 && ctrl.timeout_ms == 90000);
+                assert(!ath12k_mhi_pm(&ap, RESUME) && ctrl.timeout_ms == 90000);
+        }
+}
+C
+} | "${HOSTCC:-cc}" -Wall -Werror -x c - -o "$bin"
+"$bin"
+echo 'Vermeer WoWLAN and MHI tests passed'
