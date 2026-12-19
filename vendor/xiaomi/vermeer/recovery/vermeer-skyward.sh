@@ -80,6 +80,23 @@ if [ "${1:-}" = vndk ]; then
     exit 0
 fi
 
+# HIDL searches /vendor/lib64/hw before /system/lib64/hw at runtime.
+# Hide vendor only in the Boot HAL namespace created by the init service.
+if [ "$1" = boot-hal ]; then
+    self=$(readlink /proc/self/ns/mnt)
+    init=$(readlink /proc/1/ns/mnt)
+    [ -n "$self" ] && [ -n "$init" ] && [ "$self" != "$init" ] || exit 1
+    awk '/ shared:/ { exit 1 }' /proc/self/mountinfo
+    for path in /vendor/firmware /vendor/firmware_mnt /vendor; do
+        if grep -q " $path " /proc/self/mountinfo; then
+            umount "$path"
+        fi
+    done
+    awk '$5 == "/vendor" { exit 1 }' /proc/self/mountinfo
+    [ -r /system/lib64/hw/android.hardware.boot@1.0-impl-1.2-qti.so ] || exit 1
+    exec /skyward/vermeer-boot/boot-hal
+fi
+
 # Skyward first asks AIDL, then HIDL 1.2 for the *next* boot slot. Keep
 # both HIDL processes independent of the partitions the installer releases.
 if [ "$1" = hwmanager ]; then
@@ -100,8 +117,9 @@ if [ "$1" = hwmanager ]; then
         trap 'rm -rf "$stage"' EXIT
         cp "$manager" "$stage/hwservicemanager"
         cp "$boot" "$stage/boot-hal"
+        cp /vermeer-boot-busybox "$stage/busybox"
         cp -L "$system/lib64/android.hidl.token@1.0.so" "$system/lib64/libc++.so" "$stage/"
-        chmod 755 "$stage" "$stage/hwservicemanager" "$stage/boot-hal"
+        chmod 755 "$stage" "$stage/hwservicemanager" "$stage/boot-hal" "$stage/busybox"
         chmod 644 "$stage"/*.so
         LD_LIBRARY_PATH="$stage:/system/lib64" /system/bin/linker64 --list "$stage/hwservicemanager" > "$stage/deps"
         LD_LIBRARY_PATH=/system/lib64 /system/bin/linker64 --list "$stage/boot-hal" >> "$stage/deps"

@@ -46,7 +46,7 @@ service vermeer-hwmanager /system/bin/sh /vermeer-skyward.sh hwmanager
     oneshot
     seclabel u:r:recovery:s0
 
-service vermeer-boot-hal /skyward/vermeer-boot/boot-hal
+service vermeer-boot-hal /skyward/vermeer-boot/busybox unshare -m --propagation slave /system/bin/sh /vermeer-skyward.sh boot-hal
     disabled
     oneshot
     seclabel u:r:recovery:s0

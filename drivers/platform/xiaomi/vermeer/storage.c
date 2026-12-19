@@ -115,7 +115,7 @@ void vermeer_protect_userdata(struct block_device *bdev)
 		pr_info("Vermeer: %pg protected until fstab is verified\n", bdev);
 }
 
-static int vermeer_is_userdata(struct device *dev, const void *name)
+static int vermeer_is_partition_named(struct device *dev, const void *name)
 {
 	struct block_device *bdev = dev_to_bdev(dev);
 
@@ -123,18 +123,65 @@ static int vermeer_is_userdata(struct device *dev, const void *name)
 	       !strcmp(bdev->bd_meta_info->volname, name);
 }
 
+#define VERMEER_VAB_SECTOR (SZ_32K >> SECTOR_SHIFT)
+
+static dev_t vermeer_misc_dev;
+static const u8 *vermeer_misc_block;
+
+/*
+ * PID 1 runs this after vendor fstab verification, outside mount locks.
+ * Other misc records share the UFS block. Read them once from the device,
+ * not from a potentially dirty page cache or inside submit_bio().
+ */
+static int vermeer_prepare_misc(void)
+{
+	struct file *file __free(fput) = NULL;
+	u8 *block __free(kfree) = NULL;
+	struct device *dev;
+	dev_t devt;
+	int ret;
+
+	if (READ_ONCE(vermeer_misc_block))
+		return 0;
+	dev = class_find_device(&block_class, NULL, "misc", vermeer_is_partition_named);
+	if (!dev)
+		return -ENODEV;
+	devt = dev_to_bdev(dev)->bd_dev;
+	put_device(dev);
+
+	file = bdev_file_open_by_dev(devt, BLK_OPEN_READ, NULL, NULL);
+	if (IS_ERR(file))
+		return PTR_ERR(file);
+	block = kmalloc(SZ_4K, GFP_KERNEL);
+	if (!block)
+		return -ENOMEM;
+	ret = bdev_rw_virt(file_bdev(file), VERMEER_VAB_SECTOR, block, SZ_4K, REQ_OP_READ);
+	if (ret)
+		return ret;
+
+	/* Single writer, immutable for the rest of this boot. */
+	vermeer_misc_dev = devt;
+	smp_store_release(&vermeer_misc_block, no_free_ptr(block));
+	return 0;
+}
+
 void vermeer_enable_writable_userdata(void)
 {
 	struct device *dev;
 
-	dev = class_find_device(&block_class, NULL, "userdata", vermeer_is_userdata);
+	dev = class_find_device(&block_class, NULL, "userdata", vermeer_is_partition_named);
 	if (!dev) {
 		vermeer_ice_note("userdata_unlock(rc=%d); ", -ENODEV);
 		return;
 	}
 	bdev_clear_flag(dev_to_bdev(dev), BD_VERMEER_USERDATA);
-	if (!READ_ONCE(vermeer_recovery))
+	if (!READ_ONCE(vermeer_recovery)) {
+		int ret = vermeer_prepare_misc();
+
+		if (ret)
+			pr_warn("Vermeer: misc read failed (%d), keeping merge status protected\n", ret);
 		WRITE_ONCE(vermeer_android_ready, true);
+	}
 	put_device(dev);
 	pr_info("VERMEER FSTAB: userdata writable after fstab verification\n");
 	vermeer_ice_note("userdata_unlock(rc=0); ");
@@ -216,6 +263,26 @@ static bool vermeer_android_recovery(struct bio *bio)
 	return !memchr_inv(end, 0, data + SZ_4K - end);
 }
 
+/* Android misc_virtual_ab_message v2, packed little-endian header. */
+static bool vermeer_android_merge(struct bio *bio)
+{
+	static const u8 header[] = { 2, 0xb0, 0x0a, 0x74, 0x56 };
+	const u8 *saved = smp_load_acquire(&vermeer_misc_block);
+	const u8 *data;
+
+	if (!saved || !READ_ONCE(vermeer_android_ready) ||
+	    bio->bi_bdev->bd_dev != vermeer_misc_dev || bio_iovec(bio).bv_len != SZ_4K)
+		return false;
+	data = bio_data(bio);
+	if (!data || memcmp(data, header, sizeof(header)))
+		return false;
+	/* IBootControl 1.1 MergeStatus NONE..CANCELLED and source slot A/B. */
+	if (data[5] > 4 || data[6] > 1)
+		return false;
+	/* Preserve all reserved bytes and adjacent system-space records. */
+	return !memcmp(data + 7, saved + 7, SZ_4K - 7);
+}
+
 static bool bio_writes_vermeer_protected_partition(struct bio *bio)
 {
 	struct block_device *bdev = bio->bi_bdev;
@@ -232,7 +299,7 @@ static bool bio_writes_vermeer_protected_partition(struct bio *bio)
 		if (unlikely(READ_ONCE(vermeer_skyward_verified)) &&
 		    bdev_test_flag(bdev, BD_VERMEER_USERDATA))
 			return false;
-		if (unlikely(!sector || sector == (SZ_32K >> SECTOR_SHIFT)) &&
+		if (unlikely(!sector || sector == VERMEER_VAB_SECTOR) &&
 		    bio_op(bio) == REQ_OP_WRITE && bdev->bd_meta_info &&
 		    !strcmp(bdev->bd_meta_info->volname, "misc")) {
 			/* The bootloader message shares the first UFS block. */
@@ -240,10 +307,11 @@ static bool bio_writes_vermeer_protected_partition(struct bio *bio)
 				return !READ_ONCE(vermeer_recovery) &&
 				       !vermeer_android_recovery(bio);
 			/* Virtual A/B merge status starts at misc system space. */
-			if (READ_ONCE(vermeer_recovery) && READ_ONCE(vermeer_skyward_verified) &&
-			    sector == (SZ_32K >> SECTOR_SHIFT) &&
-			    bio->bi_iter.bi_size == SZ_4K)
-				return false;
+			if (sector == VERMEER_VAB_SECTOR && bio->bi_iter.bi_size == SZ_4K) {
+				if (READ_ONCE(vermeer_recovery))
+					return !READ_ONCE(vermeer_skyward_verified);
+				return !vermeer_android_merge(bio);
+			}
 		}
 		return vermeer_protected_partition(bdev);
 	}

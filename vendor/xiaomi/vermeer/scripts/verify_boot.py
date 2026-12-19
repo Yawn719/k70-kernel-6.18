@@ -11,7 +11,7 @@ import subprocess
 from camera_compat import EIS_SHA256, LIBRARIES, OS402
 from config import read, verify_overlay_capacity
 from overlay import perf_ready_action
-from pack_vendor_boot import RECOVERY, RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
+from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                parse_cpio, read_init_boot, require_init, same_ksu_kmi)
 
@@ -39,8 +39,9 @@ def verify_vendor(base, result, dtb, overlay):
             kind != 1 or name.rstrip(b"\0") != b"vermeer" or any(ids)):
         raise ValueError("Invalid platform fragment")
     files, _ = parse_cpio(decompress(new_ramdisk[offset:]))
-    for name in RECOVERY_FILES:
-        if files[name.encode()].body != (RECOVERY / name).read_bytes():
+    for name, source in RECOVERY_FILES.items():
+        entry = files[name.encode()]
+        if entry.fields[1] != 0o100644 or entry.body != source.read_bytes():
             raise ValueError(f"Wrong Skyward payload: {name}")
     if files[b"vermeer-overlay.erofs"].body != overlay:
         raise ValueError("Wrong vendor overlay")

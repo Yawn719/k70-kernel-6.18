@@ -153,6 +153,57 @@ umount() {
             run().check_returncode()
             self.assertEqual(target.read_bytes(), existing)
 
+    def test_boot_hal_namespace(self):
+        rc = (RECOVERY / 'vermeer-skyward.rc').read_text()
+        self.assertIn('service vermeer-boot-hal /skyward/vermeer-boot/busybox '
+                      'unshare -m --propagation slave /system/bin/sh /vermeer-skyward.sh boot-hal', rc)
+        script = (RECOVERY / 'vermeer-skyward.sh').read_text()
+        # No real namespace or mount operations on the host.
+        script = script.replace('/proc/self/mountinfo', 'mountinfo')
+        script = script.replace('/system/lib64/hw/', './').replace('/skyward/', './')
+        mocks = '''readlink() { cat "${1#/proc/}"; }
+umount() {
+    echo "$1" >> calls
+    [ ! -f busy ] || return 1
+    awk -v path="$1" '$5 != path' mountinfo > next
+    mv next mountinfo
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in ('self/ns', '1/ns', 'vermeer-boot'):
+                (root / folder).mkdir(parents=True)
+            (root / '1/ns/mnt').write_text('init')
+            (root / 'android.hardware.boot@1.0-impl-1.2-qti.so').touch()
+            hal = root / 'vermeer-boot/boot-hal'
+            hal.write_text('#!/bin/sh\necho started >> calls\n')
+            hal.chmod(0o755)
+            mounts = ('1 1 0:2 / / rw master:1 - rootfs\n'
+                      '2 1 253:5 / /vendor ro - erofs\n'
+                      '3 2 259:35 / /vendor/firmware ro - vfat\n'
+                      '4 2 259:35 / /vendor/firmware_mnt ro - vfat\n')
+            cmd = ['sh', '-c', mocks + script, 'stage', 'boot-hal']
+            calls = root / 'calls'
+            ns = root / 'self/ns/mnt'
+            info = root / 'mountinfo'
+            ns.write_text('init')
+            info.write_text(mounts)
+            self.assertNotEqual(subprocess.run(cmd, cwd=root).returncode, 0)
+            ns.write_text('isolated')
+            info.write_text(mounts.replace('master:', 'shared:'))
+            self.assertNotEqual(subprocess.run(cmd, cwd=root).returncode, 0)
+            self.assertFalse(calls.exists())
+            info.write_text(mounts)
+            (root / 'busy').touch()
+            self.assertNotEqual(subprocess.run(cmd, cwd=root).returncode, 0)
+            self.assertEqual(calls.read_text().splitlines(), ['/vendor/firmware'])
+            (root / 'busy').unlink()
+            calls.unlink()
+            subprocess.run(cmd, cwd=root, check=True)
+            subprocess.run(cmd, cwd=root, check=True)
+            self.assertEqual(calls.read_text().splitlines(), [
+                '/vendor/firmware', '/vendor/firmware_mnt', '/vendor', 'started', 'started'])
+
     def test_boot_control_after_unmount(self):
         script = (RECOVERY / 'vermeer-skyward.sh').read_text()
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,13 +212,14 @@ umount() {
                 # Replace absolute paths without rewriting /mnt/system/system.
                 script = re.sub(r'(?<![\w/])' + prefix, '.' + prefix, script)
             script = script.replace('[ -c ./dev/binderfs/hwbinder ]', '[ -f ./dev/binderfs/hwbinder ]')
+            script = script.replace('cp /vermeer-boot-busybox', 'cp ./vermeer-boot-busybox')
             entry = root / 'stage.sh'
             entry.write_text(script)
             for name in ('system/etc/vintf', 'system/bin', 'skyward', 'dev/binderfs',
                          'mnt/system/system/lib64', 'mnt/system/system/etc/selinux',
                          'mnt/system_ext/bin', 'vendor/bin/hw'):
                 (root / name).mkdir(parents=True)
-            for name in ('dev/binderfs/hwbinder', 'mnt/system_ext/bin/hwservicemanager',
+            for name in ('vermeer-boot-busybox', 'dev/binderfs/hwbinder', 'mnt/system_ext/bin/hwservicemanager',
                          'vendor/bin/hw/android.hardware.boot@1.2-service',
                          'mnt/system/system/etc/selinux/plat_hwservice_contexts',
                          'mnt/system/system/lib64/android.hidl.token@1.0.so'):
@@ -186,6 +238,7 @@ umount() {
                 '@1.2::IBootControl/default',
             })
             self.assertTrue((root / 'skyward/vermeer-boot/boot-hal').stat().st_mode & 0o111)
+            self.assertTrue((root / 'skyward/vermeer-boot/busybox').stat().st_mode & 0o111)
             (root / 'mnt').rename(root / 'unmounted')
             (root / 'vendor').rename(root / 'unmounted-vendor')
             subprocess.run(cmd, cwd=root, check=True)

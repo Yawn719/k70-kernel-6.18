@@ -90,7 +90,11 @@ def board_tree(tree, dtb):
 
 
 RECOVERY = Path(__file__).resolve().parent / "vendor/xiaomi/vermeer/recovery"
-RECOVERY_FILES = ("vermeer-keymint.xml", "vermeer-skyward.rc", "vermeer-skyward.sh")
+RECOVERY_FILES = {name: RECOVERY / name for name in (
+    "vermeer-keymint.xml", "vermeer-skyward.rc", "vermeer-skyward.sh",
+)}
+# Non-executable in the shared ramdisk. Only Skyward stages a runnable copy.
+RECOVERY_FILES["vermeer-boot-busybox"] = RECOVERY.parent / "anykernel/tools/busybox"
 
 
 def fragment(overlay):
@@ -99,8 +103,8 @@ def fragment(overlay):
         raise ValueError("Expected an EROFS image fitting ram15")
     cpio = bytearray()
     archive_entry(b"vermeer-overlay.erofs", overlay, stat.S_IFREG | 0o400, 1).append_to(cpio)
-    for inode, name in enumerate(RECOVERY_FILES, 2):
-        archive_entry(name.encode(), (RECOVERY / name).read_bytes(),
+    for inode, (name, source) in enumerate(RECOVERY_FILES.items(), 2):
+        archive_entry(name.encode(), source.read_bytes(),
                       stat.S_IFREG | 0o644, inode).append_to(cpio)
     archive_entry(b"TRAILER!!!", b"", 0, len(RECOVERY_FILES) + 2).append_to(cpio)
     return subprocess.run(["lz4", "-l", "-qc"], input=cpio, check=True,
