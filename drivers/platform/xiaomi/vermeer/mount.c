@@ -601,6 +601,14 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 						      "/odm/lib64/camera/components/com.qti.node.gpu.so");
 				vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/com.mi.node.gpu3rd.so",
 						      "/odm/lib64/camera/components/com.mi.node.gpu3rd.so");
+				/* Only the OS4.0.2.0 overlay supplies these buffer adapters. */
+				if (!vermeer_check_exact_label(VERMEER_FSTAB_MOUNT "/lib64/libalLDC.so", NULL) &&
+				    !vermeer_check_exact_label(VERMEER_FSTAB_MOUNT "/lib64/libalAILDC.so", NULL)) {
+					vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/lib64/libalLDC.so",
+							      "/odm/lib64/libalLDC.so");
+					vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/lib64/libalAILDC.so",
+							      "/odm/lib64/libalAILDC.so");
+				}
 				{
 					int rc;
 

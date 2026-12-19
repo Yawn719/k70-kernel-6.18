@@ -10,6 +10,8 @@ import sys
 from tempfile import TemporaryDirectory
 import uuid
 
+from camera_compat import LIBRARIES, OS402, preserve_video_stabilization
+
 BOARD = Path(__file__).resolve().parents[1]
 ASSETS = BOARD.parents[2] / "vermeer-assets"
 COMPOSER3_SHA256 = "576ea1d57b2bee12dc0613430e56d8a53fbb12036517b71d7b85c3f5d4607049"
@@ -186,7 +188,7 @@ def vendor_config(image, root):
         (root / "vermeer-btlinux-service").rename(root / "vermeer-btlinux-mimd")
 
     props = read("/build.prop").decode()
-    if "ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM" in props.splitlines():
+    if OS402 in props.splitlines():
         configure_os402(root, read, props)
         composer_rc = root / "composer.rc"
         composer_rc.write_text(place_composer(composer_rc.read_text()))
@@ -461,6 +463,14 @@ def main(out, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, mod
             raise RuntimeError("Cannot preserve EROFS ownership")
         patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2,
                      vendor_image, allow_userdata_format)
+        if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
+            camera = root / 'camera.xiaomi.so'
+            camera.write_bytes(preserve_video_stabilization(camera.read_bytes()))
+            for name in LIBRARIES:
+                target = root / 'lib64' / name
+                # Inherit the camera node's vendor_file label and mode.
+                subprocess.run(['cp', '-a', root / 'com.qti.node.gpu.so', target], check=True)
+                target.write_bytes((out / 'hal' / name).read_bytes())
         install_modules(root, sources, out / "vendor-modules")
         image = root.parent / dest.name
         # A random filesystem UUID invalidates the kernel .incbin on every run.

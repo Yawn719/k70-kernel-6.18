@@ -17,6 +17,7 @@ userdata_args := --allow-userdata-format
 endif
 WIFI_HAL_LIB ?= $(out)/hal/libwifi-hal.so
 qc2_lib := $(out)/hal/libvermeer_qc2.so
+ldc_libs := $(out)/hal/libalLDC.so $(out)/hal/libalAILDC.so
 wifi_hal_src := $(board)/hal/wifi/vermeer_wifi_hal.cpp
 BT_SHIM_LIB ?= $(out)/hal/vendor.qti.hardware.btconfigstore@1.0.so
 BTAUDIO_FIX_LIB ?= $(out)/hal/audio.primary.kalama.so
@@ -69,10 +70,13 @@ $(out)/hal/audio.primary.kalama.so: $(btaudio_fix_src) $(board)/scripts/build_bt
 $(qc2_lib): $(board)/hal/video/qc2.cpp $(board)/scripts/build_qc2.py $(board)/scripts/build_bt_hal.py | kernel
 	python3 "$(board)/scripts/build_qc2.py" "$<" "$@" "$(out)/usr/include"
 
+$(ldc_libs): $(board)/hal/camera/ldc.c $(board)/scripts/camera_compat.py $(board)/scripts/build_bt_hal.py | toolchain
+	python3 "$(board)/scripts/camera_compat.py" "$<" "$@"
+
 overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
-$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(VENDOR_IMAGE) \
-		$(board)/scripts/overlay.py $(board)/build/modules.mk $(board)/build/images.mk \
+$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(ldc_libs) $(VENDOR_IMAGE) \
+		$(board)/scripts/overlay.py $(board)/scripts/camera_compat.py $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools

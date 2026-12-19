@@ -2,11 +2,13 @@
 """Round-trip checks for Vermeer boot artifacts, without a connected phone."""
 import argparse
 import ctypes
+import hashlib
 from pathlib import Path
 import re
 import struct
 import subprocess
 
+from camera_compat import EIS_SHA256, LIBRARIES, OS402
 from config import read, verify_overlay_capacity
 from overlay import perf_ready_action
 from pack_vendor_boot import RECOVERY, RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
@@ -70,6 +72,21 @@ def verify_slotselect(data):
             seen.add(name)
     if required - seen:
         raise ValueError(f"Missing A/B entries: {sorted(required - seen)}")
+
+
+def verify_camera_compat(overlay, out):
+    props = subprocess.check_output(["dump.erofs", "--cat", "--path=/build.prop", overlay])
+    if OS402.encode() not in props.splitlines():
+        return
+    camera = subprocess.check_output(["dump.erofs", "--cat", "--path=/camera.xiaomi.so", overlay])
+    if hashlib.sha256(camera).hexdigest() != EIS_SHA256:
+        raise ValueError("Unexpected OS4 camera HAL for video stabilization")
+    for name in (*LIBRARIES, "libvermeer_qc2.so"):
+        binary = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + name, overlay])
+        if binary != (out / "hal" / name).read_bytes():
+            raise ValueError(f"Unexpected OS4 camera adapter: {name}")
+    if b"persist.vendor.camera.LDC.debug=192" in props.splitlines():
+        raise ValueError("OS4 overlay disables camera lens distortion correction")
 
 
 def verify_ota_slots(out, boot, vendor, overlay, init_image):
@@ -178,6 +195,7 @@ def main():
         raise ValueError("Invalid boot size, kernel payload or zero padding")
     dtb, overlay = boot_dtb(args.dtb, args.base), args.overlay.read_bytes()
     verify_overlay_capacity(read([args.out / ".config"]), len(overlay))
+    verify_camera_compat(args.overlay, args.out)
     rtc = FDT.fdt_path_offset(dtb, b"/soc/spmi@c400000/pmic@0/rtc@6100")
     if rtc < 0 or b"qcom,pmk8350-rtc\0" not in kernel:
         raise ValueError("Missing PMK8550 RTC node or built-in driver")

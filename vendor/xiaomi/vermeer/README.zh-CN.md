@@ -114,7 +114,11 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 `ui_wait_ms` 和 `buffer_wait_ms` 分别是主线程 `postAndWait` 和渲染线程 `waitForBufferRelease` 的单次平均耗时，按事件开始时间归入手势。两种等待可能重叠，不能相加。缺少对应等待记录时显示 `NULL`。FrameTimeline 的时间戳可能早于本帧硬件提交，排查单帧延迟时需要对照同一时钟下的 DPU 提交和传输完成事件。
 
-相机覆盖层将 `numPCRsBeforeStreamOn` 调为 3，比较相同场景下首次与再次启动的预览帧间隔。
+相机覆盖层将 `numPCRsBeforeStreamOn` 调为 3。仅 OS4.0.2.0.XNKCNXM 的覆盖层安装 `hal/camera/ldc.c` 构建的 `libalLDC.so` 和 `libalAILDC.so`，在 ODM 挂载后核对标签并绑定到 `/odm/lib64`。两个库分别实现该版预览节点和照片插件使用的缓冲区接口。CPU 先缓存输入，再按传感器裁切范围和 3280×2464 超广角实拍直线拟合的径向曲线，对亮度和交错色度双线性重采样。仅支持等尺寸双平面输入输出，保留插件的开关和调用时机。校正针对镜头几何，未实现原厂 AI 人脸及主体形变补偿。
+
+`verify-boot` 将两个库与本轮编译结果逐字节比较。同一版本的 `camera.xiaomi.so` 在构建时检查输入与输出 SHA-256，仅移除覆盖层对录像防抖参数的清零，保留 0x8004 兼容路径的模式选择。校验还会检查 HAL 哈希与本轮 QC2 库。实机检查 0.6× 横竖屏预览、成片四边直线及颜色，切换 1× 和防畸变开关后复测，并检查首次与再次启动的预览帧间隔。
+
+录像回归需在原厂相机以 1× 1080p30 轻晃录制并回放，检查颜色、流畅度和防抖，再覆盖 0.6×、前摄、60 fps 和 4K。已授权的 root 调试机可在录制前从仓库根运行 `adb shell sh -s < vendor/xiaomi/vermeer/scripts/camera_buffers.sh`。脚本按 DMA-BUF inode 对照相机服务与硬件编码器，仅读取元数据。`codec-only` 表示该次采样时只有编码器持有该缓冲区，不能据此判断图像内容。
 
 内核就绪标志只表示覆盖层或固件挂载进度。运行时还依赖目标机的固件、设备树、Android HAL、VINTF 和权限策略。模块 CRC 匹配不能证明固件加载、相机出图或无线连接成功。
 
@@ -124,4 +128,4 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 - `minet.c` 与 `minet_wire.h` 基于 [kurukurunel-xaga 的 GPL-2.0-only 实现](https://github.com/lordkryzen/kurukurunel-xaga/commit/59e5d19da3167df692656921db93e49599cafcea)，按 6.18 套接字接口适配。流量分类消息布局参考 [dada-closed-modules](https://github.com/klarnet2009/dada-closed-modules/tree/052862f0c48b492fccd05a9848f389ce06c7f3b4/ported/minet)。`minet_genl` 配置及 `minet_event` 订阅需要 `CAP_NET_ADMIN`。最多跟踪 64 个 UID 和 256 条流，按需汇报，支持 `wlan0` 活动与 3 秒空闲通知。保留系统开关和原有网络标记，未加载 ROM 内的 5.15 模块。
 - 这两项是兼容实现。实机分别检查服务注册、冷启动后缓存数量、MiNet 订阅和通知。原厂用户态未开启时，节点存在也不会主动采集。
 - OS4 覆盖层沿用 ROM 的 SurfaceFlinger 时间预算和背压配置，移除强制跳过超广角防畸变的 `LDC.debug=192` 默认值。已有持久属性仍可覆盖默认值。用相同亮度和刷新率对比 GPU 错帧增量，检查超广角取景和成片。高亮验证要同时记录环境光、温控、HBM 模式和面板背光，14 位 `brightness_clone` 是反馈值。
-- QC2 对大帧按完整色度行分块，CPU 将 RGBA 转为线性 NV12。其他格式仍交给原厂转换器。妙享回归时核对硬件 HEVC 编码器、帧率与 CPU 占用。HDR10+ 另需验证 10 位输入和成片动态元数据。
+- QC2 对大帧按完整色度行分块，CPU 将 RGBA 转为线性 NV12。录像中，Route-B 分配器将相机的灵活 YUV 420（`0x23`）按线性 NV12 排布。转换为 Venus NV12（`0x7fa30c04`）时，仅在尺寸、步幅、扫描行、分配大小和偏移符合该布局时直接复制亮度及交错色度。1080p 的色度从第 1088 行后开始。其他布局交给原厂转换器。妙享回归时核对硬件 HEVC 编码器、帧率与 CPU 占用。HDR10+ 另需验证 10 位输入和成片动态元数据。

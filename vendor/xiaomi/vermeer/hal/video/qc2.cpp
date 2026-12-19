@@ -127,21 +127,33 @@ static int convert(const uint8_t *src, int rgba, uint8_t *y, int stride, uint8_t
 
 int QC2ImageConverter::process(Graphic *src, Graphic *dst)
 {
-    constexpr unsigned rgba8888 = 1, venusNV12 = 0x7fa30c04;
-    if (!src || !dst || src->format() != rgba8888 || dst->format() != venusNV12 ||
+    constexpr unsigned rgba8888 = 1, flexible420 = 0x23, venusNV12 = 0x7fa30c04;
+    if (!src || !dst || dst->format() != venusNV12 ||
         src->width() != dst->width() || src->height() != dst->height() ||
         src->offset() || dst->offset())
         return stock(this, src, dst);
 
+    // Vermeer Route-B gralloc backs flexible 420 camera streams with
+    // linear NV12. Do not infer this layout for other flexible YUV buffers.
+    const bool camera = src->format() == flexible420;
+    if (!camera && src->format() != rgba8888)
+        return stock(this, src, dst);
+
     const size_t width = src->width(), height = src->height();
-    const size_t rgba = src->stride(), y = dst->stride(), rows = dst->sliceHeight();
+    const size_t stride = src->stride(), y = dst->stride(), rows = dst->sliceHeight();
     const size_t inSize = src->allocSize(), outSize = dst->allocSize();
+    if (camera && (stride != y || src->sliceHeight() != rows || inSize != outSize ||
+                   rows != ((height + 31) & ~size_t(31)) ||
+                   y != ((width + 127) & ~size_t(127))))
+        return stock(this, src, dst);
     if (!width || !height || ((width | height) & 1) || rows < height ||
-        rgba < width * 4 || y < width || rgba > INT32_MAX || y > INT32_MAX ||
-        rgba * height > inSize || y * (rows + height / 2) > outSize)
+        stride < width * (camera ? 1 : 4) || y < width || stride > INT32_MAX ||
+        y > INT32_MAX || stride * height > inSize || y * (rows + height / 2) > outSize)
         return -1;
 
     const int in = src->fd(), out = dst->fd();
+    if (camera && in >= 0 && in == out)
+        return 0;
     auto input = static_cast<uint8_t *>(mmap(nullptr, inSize, PROT_READ, MAP_SHARED, in, 0));
     if (input == reinterpret_cast<void *>(-1))
         return -1;
@@ -150,8 +162,15 @@ int QC2ImageConverter::process(Graphic *src, Graphic *dst)
     if (output != reinterpret_cast<void *>(-1)) {
         if (sync(in, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ)) {
             if (sync(out, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE)) {
-                // Android RGBA byte order is libyuv ABGR on little-endian arm64.
-                result = convert(input, rgba, output, y, output + y * rows, width, height);
+                if (camera) {
+                    // The UV plane starts after the aligned luma scanlines.
+                    memcpy(output, input, stride * height);
+                    memcpy(output + y * rows, input + stride * rows, stride * (height / 2));
+                    result = 0;
+                } else {
+                    // Android RGBA byte order is libyuv ABGR on little-endian arm64.
+                    result = convert(input, stride, output, y, output + y * rows, width, height);
+                }
                 if (!sync(out, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE))
                     result = -1;
             }
