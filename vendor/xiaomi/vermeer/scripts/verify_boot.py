@@ -8,6 +8,7 @@ import struct
 import subprocess
 
 from config import read, verify_overlay_capacity
+from overlay import perf_ready_action
 from pack_vendor_boot import RECOVERY, RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                parse_cpio, read_init_boot, require_init, same_ksu_kmi)
@@ -83,6 +84,9 @@ def verify_ota_slots(out, boot, vendor, overlay, init_image):
         return subprocess.check_output(["dump.erofs", "--cat", "--path=/" + path, overlay])
 
     verify_slotselect(read("fstab.qcom"))
+    if (overlay == out / "gki-ddk-assets/vendor-overlay.erofs" and
+            read("hevc-init.rc").count(perf_ready_action().encode()) != 1):
+        raise ValueError("Expected one guarded Vermeer perf post-boot action")
     rc = read("bt_qti.rc")
     if (b"android.hardware.boot@" in rc or
             b"vendor.bluetooth-btlinux /vendor/bin/hw/vendor.xiaomi.hardware.mimd@2.0-service" not in rc or

@@ -50,6 +50,19 @@ def placement_action():
 """
 
 
+def perf_ready_action():
+    # This ROM's kernel-post-boot exits at the downstream WALT division.
+    # System init can observe the private service state. Wait for both the
+    # oneshot and Android, and preserve any explicit vendor decision.
+    return ("on property:init.svc.kernel-post-boot=stopped"
+            " && property:sys.boot_completed=1"
+            " && property:ro.product.device=vermeer"
+            " && property:ro.board.platform=kalama"
+            " && property:ro.build.version.incremental=OS4.0.2.0.XNKCNXM"
+            " && property:ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM\n"
+            "    setprop vendor.post_boot.parsed ${vendor.post_boot.parsed:-1}\n")
+
+
 def boot_dexopt_actions():
     # Configure ART before zygote. PackageManager owns boot reason detection,
     # cache validity and Xiaomi's boot progress callbacks. Never start a second
@@ -281,7 +294,7 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
         text = text.replace(anchor, anchor + hevc_mount + "\n")
     if iorap not in text:
         text += "\n" + iorap
-    for block in (action, placement_action(), boot_dexopt_actions()):
+    for block in (action, placement_action(), perf_ready_action(), boot_dexopt_actions()):
         if block not in text:
             text += "\n\n" + block
     if bt_shim is not None:

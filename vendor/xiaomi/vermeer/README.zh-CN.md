@@ -70,7 +70,11 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 `OS4.0.2.0.XNKCNXM` 的 `init.kernel.post_boot-kalama.sh` 在设置 cpuset 前用 `/proc/sys/walt/sched_upmigrate` 和 `sched_downmigrate` 做除法。6.18 缺少这两个旧接口，脚本提前退出。Vermeer 的系统 init 覆盖层在 `boot` 阶段一次性写入该版本的三项默认值。后台应用 `background` 使用 CPU 0–2，系统后台 `system-background` 使用 0–3，前台加速子组 `foreground/boost` 使用 4–7。普通前台和 `top-app` 保留全核范围，Android 仍负责切换任务组，后续 Power HAL 可以调整范围。保留 6.18 的调频延迟和最低频率。
 
-启动后检查 `/dev/cpuset/<组名>/cpus`，切换应用时对照 `/proc/<pid>/task/<tid>/cpuset` 与 `status` 的 `Cpus_allowed_list`。范围只限定可选 CPU，实际放置还要查看 `sched_switch`。此兼容处理只恢复分组，原厂脚本后面的其他命令仍可能跳过。
+启动后检查 `/dev/cpuset/<组名>/cpus`，切换应用时对照 `/proc/<pid>/task/<tid>/cpuset` 与 `status` 的 `Cpus_allowed_list`。范围只限定可选 CPU，实际放置还要查看 `sched_switch`。原厂脚本后面的其他命令仍可能跳过。
+
+该脚本末尾的 `vendor.post_boot.parsed` 也是高通 perf HAL 的启动条件。系统 init 覆盖层仅在 Vermeer、Kalama、系统和 vendor 均匹配 `OS4.0.2.0.XNKCNXM`，且 `sys.boot_completed=1` 和 `init.svc.kernel-post-boot=stopped` 时补齐缺失的信号，保留已有非空值。此操作不重跑脚本，不写持久属性。通过 `getprop vendor.post_boot.parsed` 和 `getprop vendor.mpctl.init.complete` 区分启动信号与 HAL 自行上报的初始化结果，两者预期均为 `1`。仅进程存活不足以确认初始化成功。
+
+排查最低频率时，在独立 ftrace 实例中对照 `power:pm_qos_update_target` 和 `power:cpu_frequency_limits`。记录返回桌面与息屏时间，区分启动请求的释放和桌面重新提交的下限。`cpu_min_freq` 是 HAL 请求，`scaling_min_freq` 是策略合并后的下限，均不能直接代表 CPU 实际运行频率。
 
 在该版 vendor 上，`composer.rc` 将负责逐帧提交的 Composer3 放入普通 `foreground` 组。它可以使用 0–7 核，避免受 `system-background` 的 0–3 核限制。只改服务启动时的 cpuset，保留原有调度优先级和分配器配置。用 `pidof vendor.qti.hardware.display.composer-service` 获取进程号，检查各线程的 `cpuset`。实机对照中合成准备耗时降低，平均帧率没有明显提高。
 
