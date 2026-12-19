@@ -39,6 +39,17 @@ def replace_line(path, old, new, count=-1):
     path.write_text(text.replace(old + "\n", new + "\n" if new else "", count))
 
 
+def placement_action():
+    # The Kalama post-boot script divides by the missing downstream WALT
+    # migration thresholds before reaching its SmartCPUPolicy writes. Apply
+    # only its cpuset defaults once, leaving later Power HAL changes intact.
+    return """on boot && property:ro.product.device=vermeer && property:ro.board.platform=kalama && property:ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM
+    write /dev/cpuset/background/cpus 0-2
+    write /dev/cpuset/system-background/cpus 0-3
+    write /dev/cpuset/foreground/boost/cpus 4-7
+"""
+
+
 def renderengine_actions():
     # init runs matching actions in file order. OS4.0.2's automatic selector
     # checks the Graphite opt-in only when no specific Skia backend is forced.
@@ -238,8 +249,9 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
         text = text.replace(anchor, anchor + hevc_mount + "\n")
     if iorap not in text:
         text += "\n" + iorap
-    if action not in text:
-        text = text + "\n\n" + action
+    for block in (action, placement_action()):
+        if block not in text:
+            text += "\n\n" + block
     if bt_shim is not None:
         bt_mount = (
             "    mount overlay overlay /apex/com.android.bt/lib64 "

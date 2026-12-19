@@ -61,6 +61,10 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 | [蓝牙与音频](hal/bluetooth/) | 生成 A2DP 软件编码适配库及 `audio.primary.kalama.so` 包装库，保留原始音频 HAL。使用 `BT_SHIM_LIB`、`BTAUDIO_FIX_LIB` 选择自定义输入 | 音频路由、通话切换、LHDC/LDAC 播放和重连 |
 | [视频适配](hal/video/qc2.cpp) | `libvermeer_qc2.so` 使用当次内核导出的 DMA-BUF UAPI，配合线性 NV12，统一编码器预处理插件路径 | 编解码、首帧和长时间录制 |
 
+`OS4.0.2.0.XNKCNXM` 的 `init.kernel.post_boot-kalama.sh` 在设置 cpuset 前用 `/proc/sys/walt/sched_upmigrate` 和 `sched_downmigrate` 做除法。6.18 缺少这两个旧接口，脚本提前退出。Vermeer 的系统 init 覆盖层在 `boot` 阶段一次性写入该版本的三项默认值。后台应用 `background` 使用 CPU 0–2，系统后台 `system-background` 使用 0–3，前台加速子组 `foreground/boost` 使用 4–7。普通前台和 `top-app` 保留全核范围，Android 仍负责切换任务组，后续 Power HAL 可以调整范围。保留 6.18 的调频延迟和最低频率。
+
+启动后检查 `/dev/cpuset/<组名>/cpus`，切换应用时对照 `/proc/<pid>/task/<tid>/cpuset` 与 `status` 的 `Cpus_allowed_list`。范围只限定可选 CPU，实际放置还要查看 `sched_switch`。此兼容处理只恢复分组，原厂脚本后面的其他命令仍可能跳过。
+
 当 EGL 为 ANGLE、Vulkan 为 Freedreno 且 HWUI 启用 Vulkan 时，init 保留显式的 `debug.renderengine.backend`。系统与 vendor 版本同时为 `OS4.0.2.0.XNKCNXM` 时，默认设置 `debug.renderengine.graphite_desktop_optin=true`，用 `backend=default` 让该版 SurfaceFlinger 选择 Vulkan Graphite。其他版本继续使用 `skiavkthreaded`，避免切换到曾在纹理预热时退出的 GL 后端。要明确选回 Vulkan Ganesh，在 init 选择后端之前指定 `debug.renderengine.backend=skiavkthreaded`。
 
 用 `adb shell dumpsys SurfaceFlinger | grep 'RE Vulkan'` 核实实际后端。相同设置列表滑动测试中，Ganesh 在每帧提交 GPU 后调用两次 `ShaderCache::store`，Graphite 消除了这组重复调用。比较 Perfetto 中主屏 `drawLayersInternal` 耗时和设置图层 FrameTimeline 的实际呈现间隔，另测冷启动、模糊、HDR 和投屏。排查预热退出时保留 EGL、纹理分配及 RenderEngine 日志。
