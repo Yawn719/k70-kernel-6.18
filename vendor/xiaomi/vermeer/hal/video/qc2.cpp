@@ -76,16 +76,21 @@ struct Stripe {
 static void *convertStripe(void *arg)
 {
     auto &s = *static_cast<Stripe *>(arg);
-    // SurfaceFlinger supplies system-uncached DMA-BUFs. Stage a pair of rows
-    // once so libyuv's luma and chroma passes both read from cache.
-    alignas(64) uint8_t pair[32768];
+    // Read uncached DMA-BUF rows once. Batch whole chroma pairs to amortize
+    // libyuv setup and scratch allocation without increasing the stack budget.
+    alignas(64) uint8_t tile[32768];
     const int bytes = 4 * s.width;
-    for (int row = 0; row < s.height; row += 2) {
+    const int capacity = (int(sizeof(tile)) / bytes) & ~1;
+    for (int row = 0; row < s.height; row += capacity) {
+        const int lines = s.height - row < capacity ? s.height - row : capacity;
         const auto *input = s.src + size_t(row) * s.srcStride;
-        memcpy(pair, input, bytes);
-        memcpy(pair + bytes, input + s.srcStride, bytes);
-        s.result = ABGRToNV12(pair, bytes, s.y + size_t(row) * s.dstStride, s.dstStride,
-                             s.uv + size_t(row / 2) * s.dstStride, s.dstStride, s.width, 2);
+        if (s.srcStride == bytes)
+            memcpy(tile, input, lines * bytes);
+        else
+            for (int i = 0; i < lines; ++i)
+                memcpy(tile + i * bytes, input + size_t(i) * s.srcStride, bytes);
+        s.result = ABGRToNV12(tile, bytes, s.y + size_t(row) * s.dstStride, s.dstStride,
+                             s.uv + size_t(row / 2) * s.dstStride, s.dstStride, s.width, lines);
         if (s.result)
             break;
     }

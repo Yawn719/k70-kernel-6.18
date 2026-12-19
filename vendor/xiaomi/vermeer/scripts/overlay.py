@@ -21,6 +21,15 @@ def replace_line(path, old, new, count=-1):
     path.write_text(text.replace(old + "\n", new + "\n" if new else "", count))
 
 
+def graphics_tail(tail):
+    # Leave LDC selection to the camera plugin. Do not overwrite persisted settings.
+    # Preserve stock SurfaceFlinger pacing with the Turnip renderer.
+    return "".join(line for line in tail.splitlines(keepends=True) if not line.startswith((
+        "# Bypass libalAILDC.so ", "persist.vendor.camera.LDC.debug=",
+        "debug.sf.disable_backpressure=",
+    )))
+
+
 def configure_os402(root, read, props):
     # Keep the official fingerprint, patch level, radio and recovery properties.
     # Only transplant the Vermeer graphics overrides and board-specific tail.
@@ -31,10 +40,8 @@ def configure_os402(root, read, props):
     keys = {
         "ro.hwui.use_vulkan", "ro.surface_flinger.has_HDR_display",
         "ro.surface_flinger.protected_contents", "ro.hardware.vulkan", "ro.hardware.egl",
-        "ro.gfx.driver.1", "graphics.gpu.profiler.support", "debug.sf.auto_latch_unsignaled",
-        "debug.sf.disable_client_composition_cache", "debug.sf.enable_gl_backpressure",
-        *(f"debug.sf.{phase}.{thread}.duration" for phase in ("late", "early", "earlyGl")
-          for thread in ("app", "sf")),
+        "ro.gfx.driver.1", "graphics.gpu.profiler.support",
+        "debug.sf.disable_client_composition_cache",
     }
     overrides = {line.partition("=")[0]: line for line in base.splitlines()
                  if line.partition("=")[0] in keys}
@@ -43,7 +50,7 @@ def configure_os402(root, read, props):
         if sum(line.startswith(key + "=") for line in lines) != 1:
             raise ValueError(f"Unexpected OS4 property {key}")
     target.write_text("\n".join(overrides.get(line.partition("=")[0], line)
-                                for line in lines) + "\n\n" + marker + tail)
+                                for line in lines) + "\n\n" + marker + graphics_tail(tail))
 
     # Use the ROM's type declarations and versioned attributes. Reuse only
     # the board rules from the bundled overlay, not its OS3 platform policy.
@@ -175,6 +182,8 @@ def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_ima
     # System init owns debug.renderengine.*. Select the default before
     # SurfaceFlinger primes image textures, preserving an explicit backend.
     system_rc = root / "hevc-init.rc"
+    # ueventd defaults unknown devices to root:root 0600. Keep the ROM lb_device label.
+    iorap = "on post-fs-data\n    chown system system /dev/iorap_dev\n    chmod 0600 /dev/iorap_dev\n"
     action = """on init && property:ro.hardware.egl=angle && property:ro.hardware.vulkan=freedreno && property:ro.hwui.use_vulkan=true
     setprop debug.renderengine.backend ${debug.renderengine.backend:-skiavkthreaded}
 """
@@ -191,6 +200,8 @@ def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_ima
         if text.count(anchor) != 1:
             raise ValueError("Unsupported full APEX activation sequence")
         text = text.replace(anchor, anchor + hevc_mount + "\n")
+    if iorap not in text:
+        text += "\n" + iorap
     if action not in text:
         text = text + "\n\n" + action
     if bt_shim is not None:

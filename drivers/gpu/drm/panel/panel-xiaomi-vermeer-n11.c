@@ -1000,8 +1000,12 @@ static ssize_t brightness_clone_show(struct device *dev,
 				     struct device_attribute *attr, char *buf)
 {
 	struct vermeer_n11 *ctx = dev_get_drvdata(dev);
+	u32 bl = READ_ONCE(ctx->last_bl);
+	u32 clone;
 
-	return sysfs_emit(buf, "%u\n", READ_ONCE(ctx->last_bl));
+	/* Scale the two ranges separately to preserve the stock N11 thresholds. */
+	clone = (bl & 2048U) * 4 + DIV_ROUND_CLOSEST((bl & 2047U) * 8191U, 2047U);
+	return sysfs_emit(buf, "%u\n", clone);
 }
 static DEVICE_ATTR_RO(brightness_clone);
 

@@ -62,3 +62,11 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 当 EGL 为 ANGLE、Vulkan 为 Freedreno 且 HWUI 启用 Vulkan 时，init 为尚未设置的 `debug.renderengine.backend` 选择 `skiavkthreaded`。排查 SurfaceFlinger 预热退出时保留 EGL、纹理分配及 RenderEngine 日志。相机覆盖层将 `numPCRsBeforeStreamOn` 调为 3，比较相同场景下首次与再次启动的预览帧间隔。
 
 内核就绪标志只表示覆盖层或固件挂载进度。运行时还依赖目标机的固件、设备树、Android HAL、VINTF 和权限策略。模块 CRC 匹配不能证明固件加载、相机出图或无线连接成功。
+
+### OS4.0.2.0.XNKCNXM 启动预读、网络和图形
+
+- `drivers/platform/xiaomi/vermeer/iorap.c` 对接 ROM 的 `iorapd` v2 顺序预读接口。系统用户通过 `/dev/iorap_dev` 控制采样，`/proc/iorap_node/collect` 仅显示采样状态和缓存数量。采样最多持续 10 秒，每次最多记录 64 个文件，内存缓存保留 16 份启动记录。由原厂守护进程执行预读。保留 `persist.sys.stability.PrereadEnable` 原值。未实现 v3 实时时序和热启动 PTE 接口。
+- `minet.c` 与 `minet_wire.h` 基于 [kurukurunel-xaga 的 GPL-2.0-only 实现](https://github.com/lordkryzen/kurukurunel-xaga/commit/59e5d19da3167df692656921db93e49599cafcea)，按 6.18 套接字接口适配。流量分类消息布局参考 [dada-closed-modules](https://github.com/klarnet2009/dada-closed-modules/tree/052862f0c48b492fccd05a9848f389ce06c7f3b4/ported/minet)。`minet_genl` 配置及 `minet_event` 订阅需要 `CAP_NET_ADMIN`。最多跟踪 64 个 UID 和 256 条流，按需汇报，支持 `wlan0` 活动与 3 秒空闲通知。保留系统开关和原有网络标记，未加载 ROM 内的 5.15 模块。
+- 这两项是兼容实现。实机分别检查服务注册、冷启动后缓存数量、MiNet 订阅和通知。原厂用户态未开启时，节点存在也不会主动采集。
+- OS4 覆盖层沿用 ROM 的 SurfaceFlinger 时间预算和背压配置，移除强制跳过超广角防畸变的 `LDC.debug=192` 默认值。已有持久属性仍可覆盖默认值。用相同亮度和刷新率对比 GPU 错帧增量，检查超广角取景和成片。高亮验证要同时记录环境光、温控、HBM 模式和面板背光，14 位 `brightness_clone` 是反馈值。
+- QC2 对大帧按完整色度行分块，CPU 将 RGBA 转为线性 NV12。其他格式仍交给原厂转换器。妙享回归时核对硬件 HEVC 编码器、帧率与 CPU 占用。HDR10+ 另需验证 10 位输入和成片动态元数据。
