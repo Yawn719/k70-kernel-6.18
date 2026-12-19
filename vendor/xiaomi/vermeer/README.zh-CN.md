@@ -61,7 +61,11 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 | [蓝牙与音频](hal/bluetooth/) | 生成 A2DP 软件编码适配库及 `audio.primary.kalama.so` 包装库，保留原始音频 HAL。使用 `BT_SHIM_LIB`、`BTAUDIO_FIX_LIB` 选择自定义输入 | 音频路由、通话切换、LHDC/LDAC 播放和重连 |
 | [视频适配](hal/video/qc2.cpp) | `libvermeer_qc2.so` 使用当次内核导出的 DMA-BUF UAPI，配合线性 NV12，统一编码器预处理插件路径 | 编解码、首帧和长时间录制 |
 
-当 EGL 为 ANGLE、Vulkan 为 Freedreno 且 HWUI 启用 Vulkan 时，init 为尚未设置的 `debug.renderengine.backend` 选择 `skiavkthreaded`。排查 SurfaceFlinger 预热退出时保留 EGL、纹理分配及 RenderEngine 日志。相机覆盖层将 `numPCRsBeforeStreamOn` 调为 3，比较相同场景下首次与再次启动的预览帧间隔。
+当 EGL 为 ANGLE、Vulkan 为 Freedreno 且 HWUI 启用 Vulkan 时，init 保留显式的 `debug.renderengine.backend`。系统与 vendor 版本同时为 `OS4.0.2.0.XNKCNXM` 时，默认设置 `debug.renderengine.graphite_desktop_optin=true`，用 `backend=default` 让该版 SurfaceFlinger 选择 Vulkan Graphite。其他版本继续使用 `skiavkthreaded`，避免切换到曾在纹理预热时退出的 GL 后端。要明确选回 Vulkan Ganesh，在 init 选择后端之前指定 `debug.renderengine.backend=skiavkthreaded`。
+
+用 `adb shell dumpsys SurfaceFlinger | grep 'RE Vulkan'` 核实实际后端。相同设置列表滑动测试中，Ganesh 在每帧提交 GPU 后调用两次 `ShaderCache::store`，Graphite 消除了这组重复调用。比较 Perfetto 中主屏 `drawLayersInternal` 耗时和设置图层 FrameTimeline 的实际呈现间隔，另测冷启动、模糊、HDR 和投屏。排查预热退出时保留 EGL、纹理分配及 RenderEngine 日志。
+
+相机覆盖层将 `numPCRsBeforeStreamOn` 调为 3，比较相同场景下首次与再次启动的预览帧间隔。
 
 内核就绪标志只表示覆盖层或固件挂载进度。运行时还依赖目标机的固件、设备树、Android HAL、VINTF 和权限策略。模块 CRC 匹配不能证明固件加载、相机出图或无线连接成功。
 

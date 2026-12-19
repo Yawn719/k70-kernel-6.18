@@ -39,6 +39,26 @@ def replace_line(path, old, new, count=-1):
     path.write_text(text.replace(old + "\n", new + "\n" if new else "", count))
 
 
+def renderengine_actions():
+    # init runs matching actions in file order. OS4.0.2's automatic selector
+    # checks the Graphite opt-in only when no specific Skia backend is forced.
+    stack = ("property:ro.hardware.egl=angle && "
+             "property:ro.hardware.vulkan=freedreno && property:ro.hwui.use_vulkan=true")
+    os402 = (" && property:ro.build.version.incremental=OS4.0.2.0.XNKCNXM"
+             " && property:ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM")
+    # Test the opt-in on the next event so a rejected or disabled property
+    # falls back to Ganesh Vulkan instead of allowing GL texture priming.
+    return f"""on early-init && {stack}{os402}
+    setprop debug.renderengine.graphite_desktop_optin ${{debug.renderengine.graphite_desktop_optin:-true}}
+
+on init && {stack}{os402} && property:debug.renderengine.graphite_desktop_optin=true
+    setprop debug.renderengine.backend ${{debug.renderengine.backend:-default}}
+
+on init && {stack}
+    setprop debug.renderengine.backend ${{debug.renderengine.backend:-skiavkthreaded}}
+"""
+
+
 def graphics_tail(tail):
     # Leave LDC selection to the camera plugin. Do not overwrite persisted settings.
     # Preserve stock SurfaceFlinger pacing with the Turnip renderer.
@@ -202,9 +222,7 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
     system_rc = root / "hevc-init.rc"
     # ueventd defaults unknown devices to root:root 0600. Keep the ROM lb_device label.
     iorap = "on post-fs-data\n    chown system system /dev/iorap_dev\n    chmod 0600 /dev/iorap_dev\n"
-    action = """on init && property:ro.hardware.egl=angle && property:ro.hardware.vulkan=freedreno && property:ro.hwui.use_vulkan=true
-    setprop debug.renderengine.backend ${debug.renderengine.backend:-skiavkthreaded}
-"""
+    action = renderengine_actions()
     hevc_mount = (
         "    mount overlay overlay /apex/com.android.media.swcodec/lib64 "
         "ro nodev nosuid lowerdir=/second_stage_resources/vermeer-fstab/mnt/hevc-codec:"
