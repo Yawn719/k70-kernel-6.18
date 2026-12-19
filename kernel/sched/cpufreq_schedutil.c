@@ -17,6 +17,7 @@ struct walt_tunables {
 	int down_rate_limit_us;
 	int hispeed_load;
 	int hispeed_freq;
+	unsigned int policy_cpu;
 	int target_load_thresh;
 	int target_load_shift;
 	int adaptive_low_freq;
@@ -877,14 +878,9 @@ static int sugov_init(struct cpufreq_policy *policy)
 		tunables->walt.up_rate_limit_us = tunables->rate_limit_us;
 		tunables->walt.down_rate_limit_us = tunables->rate_limit_us;
 		tunables->walt.hispeed_load = 85;
-		/*
-		 * util lives in the capacity domain, so the threshold has to be
-		 * relative to this policy's capacity: a fixed SCHED_CAPACITY_SCALE
-		 * value is unreachable for every core below 1024 and turns the
-		 * headroom branch off. 3/4 of the capacity keeps it a real cliff.
-		 */
-		tunables->walt.target_load_thresh =
-			arch_scale_cpu_capacity(policy->cpu) * 3 / 4;
+		/* Topology normalizes capacity only after the last policy appears. */
+		tunables->walt.policy_cpu = policy->cpu;
+		tunables->walt.target_load_thresh = -1;
 		tunables->walt.target_load_shift = 4;
 	}
 #endif

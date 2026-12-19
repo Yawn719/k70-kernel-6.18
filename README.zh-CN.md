@@ -218,7 +218,7 @@ git diff --stat "$ACK" HEAD -- arch/arm64/configs drivers/platform/xiaomi vendor
 
 ### WALT 调频与选核
 
-默认 governor 为 `walt`，通过 `android_rvh_update_rq_clock_pelt` 获取时钟增量，使用 20 ms 窗口。检查 `/sys/devices/system/cpu/cpufreq/policy*/scaling_governor` 和对应 `walt/` 参数。任务负载使用 `task_struct.android_oem_data1[4]`、`[5]`，其他模块要避开这两个槽位。
+默认 governor 为 `walt`，通过 `android_rvh_update_rq_clock_pelt` 获取时钟增量，使用 20 ms 窗口。检查 `/sys/devices/system/cpu/cpufreq/policy*/scaling_governor` 和对应 `walt/` 参数。`walt/target_load_thresh` 默认按当前簇归一化容量的 75% 向下取整，读取时显示生效值。写入 0–1024 使用指定的绝对阈值，写入 `-1` 恢复自动计算。任务负载使用 `task_struct.android_oem_data1[4]`、`[5]`，其他模块要避开这两个槽位。
 
 | `/proc/sys/kernel/` 下的参数 | 默认值 | 作用 |
 | --- | --- | --- |

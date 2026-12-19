@@ -215,6 +215,12 @@ static unsigned long walt_cpu_util(int cpu, u64 time, unsigned long cap)
 	return irq + scale_irq_capacity(busy, irq, cap);
 }
 
+/* Keep explicit HAL requests in absolute utilization units, including zero. */
+static unsigned long walt_threshold(int configured, unsigned long capacity)
+{
+	return configured < 0 ? capacity * 3 / 4 : (unsigned long)configured;
+}
+
 static unsigned long walt_target_util(struct sugov_cpu *sg_cpu,
 				      unsigned long util, unsigned long min_perf,
 				      unsigned long max_perf)
@@ -222,7 +228,7 @@ static unsigned long walt_target_util(struct sugov_cpu *sg_cpu,
 	const struct walt_tunables *walt = &sg_cpu->sg_policy->tunables->walt;
 	struct cpufreq_policy *policy = sg_cpu->sg_policy->policy;
 	unsigned long cap = arch_scale_cpu_capacity(sg_cpu->cpu);
-	unsigned long thresh = READ_ONCE(walt->target_load_thresh);
+	unsigned long thresh = walt_threshold(READ_ONCE(walt->target_load_thresh), cap);
 	unsigned int hispeed = READ_ONCE(walt->hispeed_freq);
 	unsigned int shift = READ_ONCE(walt->target_load_shift);
 	unsigned int fmax = policy->cpuinfo.max_freq;
@@ -279,11 +285,11 @@ static s64 walt_update_delay(struct sugov_policy *sg_policy, unsigned int next)
 }
 
 /* Use the sysfs tunable names consumed by the SM8550 vendor power HAL. */
-#define WALT_TUNABLE(_name, _min, _max)					\
+#define WALT_TUNABLE_VALUE(_name, _min, _max, _value)					\
 static ssize_t walt_##_name##_show(struct gov_attr_set *set, char *buf)	\
 {										\
 	struct sugov_tunables *tunables = to_sugov_tunables(set);		\
-	return sysfs_emit(buf, "%d\n", READ_ONCE(tunables->walt._name));	\
+	return sysfs_emit(buf, "%d\n", (int)(_value));			\
 }										\
 static ssize_t walt_##_name##_store(struct gov_attr_set *set,		\
 				   const char *buf, size_t count)	\
@@ -299,16 +305,22 @@ static ssize_t walt_##_name##_store(struct gov_attr_set *set,		\
 static struct governor_attr walt_attr_##_name =				\
 	__ATTR(_name, 0644, walt_##_name##_show, walt_##_name##_store)
 
+#define WALT_TUNABLE(_name, _min, _max) \
+	WALT_TUNABLE_VALUE(_name, _min, _max, READ_ONCE(tunables->walt._name))
+
 WALT_TUNABLE(up_rate_limit_us, 0, INT_MAX);
 WALT_TUNABLE(down_rate_limit_us, 0, INT_MAX);
 WALT_TUNABLE(hispeed_load, 0, 100);
 WALT_TUNABLE(hispeed_freq, 0, INT_MAX);
-WALT_TUNABLE(target_load_thresh, 0, SCHED_CAPACITY_SCALE);
+WALT_TUNABLE_VALUE(target_load_thresh, -1, SCHED_CAPACITY_SCALE,
+		   walt_threshold(READ_ONCE(tunables->walt.target_load_thresh),
+				  arch_scale_cpu_capacity(tunables->walt.policy_cpu)));
 WALT_TUNABLE(target_load_shift, 0, SCHED_CAPACITY_SHIFT);
 WALT_TUNABLE(adaptive_low_freq, 0, INT_MAX);
 WALT_TUNABLE(adaptive_high_freq, 0, INT_MAX);
 WALT_TUNABLE(boost, -100, 1000);
 #undef WALT_TUNABLE
+#undef WALT_TUNABLE_VALUE
 
 static struct attribute *walt_attrs[] = {
 	&walt_attr_up_rate_limit_us.attr,
