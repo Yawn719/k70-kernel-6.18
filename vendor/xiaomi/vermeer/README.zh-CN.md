@@ -54,7 +54,9 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 | 组件 | 构建和运行关系 | 需要实机检查 |
 | --- | --- | --- |
-| [Composer3](prebuilts/composer3-service) | 预编译 ARM64 PIE，来自旧 Route-B 覆盖层，保留缩放与 60、90、120 Hz 适配。仓库没有服务的 C++ 源码，默认文件校验 SHA-256。`COMPOSER3_SERVICE` 可指定兼容的 AIDL Composer3 服务 | 首屏、旋转、三档刷新率、熄屏恢复 |
+| [Composer3](prebuilts/composer3-service) | 预编译 ARM64 PIE，来自旧 Route-B 覆盖层，保留缩放、60/90/120 Hz 适配，并修正自定义色轮 `0xFFRRGGBB` 色温的无符号判断。仓库没有服务的 C++ 源码，默认文件校验 SHA-256。`COMPOSER3_SERVICE` 可指定兼容的 AIDL Composer3 服务 | 首屏、旋转、三档刷新率、色温预设与色轮调节、熄屏恢复 |
+| [DisplayFeature](prebuilts/displayfeature-service) | 预编译 ARM64 PIE，来自基础覆盖层，同步色彩模式与色温状态，并修正切换色彩风格（`mode=0/1/2`）时忽略负值 `0xFFRRGGBB` 色轮色温的问题。默认文件校验 SHA-256，可通过 `DISPLAYFEATURE_SERVICE` 覆盖 | 色彩风格切换、自定义色轮色温同步与重启恢复 |
+| [N11 面板驱动](../../../drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c) | 刷新率切换后按 ≥ 1 帧间隔恢复 Novatek 自动 Gamma 更新（`0xCC=0x00`），并在 `DBV <= 0x62`（98）边界切换 32-pulse 3840 Hz PWM 与 16-pulse EM 周期（含 LHBM 退出恢复） | 高/中/低亮度连续拖动色彩一致性、60/90/120 Hz 切换后低亮度 Gamma 与指纹 LHBM 恢复 |
 | [Wi-Fi HAL](hal/wifi/vermeer_wifi_hal.cpp) | 配合 WCN7850、ath12k 和 nl80211，提供双 STA、AP+STA 及并发组合。`WIFI_HAL_LIB` 可覆盖自动生成的 `libwifi-hal.so` | 双 WLAN、热点、MAC 随机化和待机重连 |
 | [蓝牙与音频](hal/bluetooth/) | 生成 A2DP 软件编码适配库及 `audio.primary.kalama.so` 包装库，保留原始音频 HAL。使用 `BT_SHIM_LIB`、`BTAUDIO_FIX_LIB` 选择自定义输入 | 音频路由、通话切换、LHDC/LDAC 播放和重连 |
 | [视频适配](hal/video/qc2.cpp) | `libvermeer_qc2.so` 使用当次内核导出的 DMA-BUF UAPI，配合线性 NV12，统一编码器预处理插件路径 | 编解码、首帧和长时间录制 |

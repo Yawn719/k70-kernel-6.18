@@ -3,6 +3,7 @@ ifneq ($(strip $(ROM_DIR)),)
 VENDOR_IMAGE ?= $(wildcard $(ROM_DIR)/vendor.img)
 endif
 COMPOSER3_SERVICE ?= $(board)/prebuilts/composer3-service
+DISPLAYFEATURE_SERVICE ?= $(board)/prebuilts/displayfeature-service
 ALLOW_USERDATA_FORMAT ?= 0
 ifeq ($(ALLOW_USERDATA_FORMAT),1)
 ifneq ($(origin ALLOW_USERDATA_FORMAT),command line)
@@ -70,12 +71,13 @@ $(qc2_lib): $(board)/hal/video/qc2.cpp $(board)/scripts/build_qc2.py $(board)/sc
 
 overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
-$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(VENDOR_IMAGE) \
+$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(VENDOR_IMAGE) \
 		$(board)/scripts/overlay.py $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools
 	python3 "$(board)/scripts/overlay.py" $(userdata_args) --composer "$(COMPOSER3_SERVICE)" \
+		--displayfeature "$(DISPLAYFEATURE_SERVICE)" \
 		--qc2 "$(qc2_lib)" --wifi-hal "$(WIFI_HAL_LIB)" --bt-shim "$(BT_SHIM_LIB)" --btaudio-fix "$(BTAUDIO_FIX_LIB)" \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
 

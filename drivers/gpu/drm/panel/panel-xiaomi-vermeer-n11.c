@@ -12,6 +12,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/init.h>
 #include <linux/ioctl.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -278,6 +279,10 @@ struct mi_disp_common_req {
 
 #define MI_DISP_CLIENT_QSIZE		32
 
+/* Stock DTBO entry 53: mi,panel-3840pwm-dbv-threshold = <0x62> (98). */
+#define VERMEER_N11_3840PWM_DBV_THRESH	0x62
+#define VERMEER_N11_BL_MIN_LEVEL	0x19
+
 struct mi_disp_client {
 	struct list_head node;
 	struct vermeer_n11 *ctx;
@@ -302,11 +307,17 @@ struct vermeer_n11 {
 	bool prepared;
 	bool dsi_active;
 	bool bl_logged;
+	bool bl_initialized;
+	bool em_32pulse;
+	bool gamma_update_pending;
 	bool lhbm_on;
 	u32 lhbm_mode;
 	u32 refresh_rate;
+	u32 timing_switch_hz;
+	ktime_t timing_switch_ts;
 	u16 last_bl;
 	struct delayed_work bl_work;
+	struct delayed_work gamma_work;
 	spinlock_t boled_lock;
 	u32 boled_power;
 	u32 boled_bl_dbv;
@@ -383,6 +394,117 @@ static int vermeer_n11_dsi_write_hs(struct mipi_dsi_device *dsi,
 }
 
 /*
+ * Stock DTBO entry 53 N11 auto-update-gamma & EM-cycle sequences:
+ * - mi,mdss-dsi-auto-update-gamma-command (re-enables DBV gamma tracking
+ *   after a refresh-rate timing switch's cc 30; ce 01 latch).
+ * - mi,mdss-dsi-32pulse[-no51]-command / mi,mdss-dsi-16pulse[-no51]-command
+ *   matching stock dsi_panel_send_em_cycle_setting_N11() at DBV <= 0x62.
+ */
+static int vermeer_n11_send_auto_gamma_locked(struct vermeer_n11 *ctx)
+{
+	static const u8 page2[] = { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x02 };
+	static const u8 auto_gamma[] = { 0xcc, 0x00 };
+	int ret;
+
+	lockdep_assert_held(&ctx->dsi_lock);
+	ret = vermeer_n11_dsi_write_hs(ctx->dsi, 0x39, page2, sizeof(page2));
+	if (!ret)
+		ret = vermeer_n11_dsi_write_hs(ctx->dsi, 0x15, auto_gamma,
+					       sizeof(auto_gamma));
+	return ret;
+}
+
+static int vermeer_n11_flush_gamma_update_locked(struct vermeer_n11 *ctx)
+{
+	u32 hz = ctx->timing_switch_hz ? ctx->timing_switch_hz : 60;
+	u32 target_us = (1000000U / hz) + 1000U;
+	s64 elapsed_us;
+	int ret;
+
+	lockdep_assert_held(&ctx->dsi_lock);
+	if (!ctx->gamma_update_pending)
+		return 0;
+
+	elapsed_us = ktime_to_us(ktime_sub(ktime_get(), ctx->timing_switch_ts));
+	if (elapsed_us < (s64)target_us) {
+		u32 remain_us = (u32)((s64)target_us - elapsed_us);
+
+		usleep_range(remain_us, remain_us + 500U);
+	}
+
+	ret = vermeer_n11_send_auto_gamma_locked(ctx);
+	if (!ret)
+		ctx->gamma_update_pending = false;
+	return ret;
+}
+
+static int vermeer_n11_send_em_cycle_no51_locked(struct vermeer_n11 *ctx,
+						 bool use_32pulse)
+{
+	static const u8 page0[] = { 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00 };
+	static const u8 off11[] = { 0x6f, 0x11 };
+	static const u8 em32[] = { 0xb2, 0x1f, 0x3f, 0x5f, 0x17, 0x03, 0x00, 0x00 };
+	static const u8 em16[] = { 0xb2, 0x0f, 0x2f, 0x4f, 0x0b, 0x03, 0x00, 0x00 };
+	const u8 *b2 = use_32pulse ? em32 : em16;
+	int ret;
+
+	lockdep_assert_held(&ctx->dsi_lock);
+	ret = vermeer_n11_dsi_write_hs(ctx->dsi, 0x39, page0, sizeof(page0));
+	if (!ret)
+		ret = vermeer_n11_dsi_write_hs(ctx->dsi, 0x15, off11, sizeof(off11));
+	if (!ret)
+		ret = vermeer_n11_dsi_write_hs(ctx->dsi, 0x39, b2, sizeof(em32));
+	if (!ret)
+		ctx->em_32pulse = use_32pulse;
+	return ret;
+}
+
+static int vermeer_n11_send_em_cycle_switch_locked(struct vermeer_n11 *ctx,
+						   bool to_32pulse)
+{
+	static const u8 dbv_62[] = { 0x51, 0x00, 0x62 };
+	static const u8 dbv_63[] = { 0x51, 0x00, 0x63 };
+	const u8 *first_51 = to_32pulse ? dbv_63 : dbv_62;
+	const u8 *second_51 = to_32pulse ? dbv_62 : dbv_63;
+	int ret;
+
+	lockdep_assert_held(&ctx->dsi_lock);
+	ret = vermeer_n11_send_auto_gamma_locked(ctx);
+	if (!ret)
+		ctx->gamma_update_pending = false;
+	if (!ret)
+		ret = vermeer_n11_dsi_write_hs(ctx->dsi, 0x39, first_51, sizeof(dbv_62));
+	if (!ret)
+		ret = vermeer_n11_dsi_write_hs(ctx->dsi, 0x39, second_51, sizeof(dbv_62));
+	if (!ret)
+		ret = vermeer_n11_send_em_cycle_no51_locked(ctx, to_32pulse);
+	return ret;
+}
+
+static int vermeer_n11_send_em_cycle_locked(struct vermeer_n11 *ctx,
+					    u16 brightness)
+{
+	bool want_32pulse = brightness <= VERMEER_N11_3840PWM_DBV_THRESH;
+	int ret = 0;
+
+	lockdep_assert_held(&ctx->dsi_lock);
+	if (!brightness)
+		return 0;
+
+	if (!ctx->bl_initialized) {
+		ret = vermeer_n11_send_em_cycle_no51_locked(ctx, want_32pulse);
+		if (!ret)
+			ctx->bl_initialized = true;
+		return ret;
+	}
+
+	if (want_32pulse != ctx->em_32pulse)
+		ret = vermeer_n11_send_em_cycle_switch_locked(ctx, want_32pulse);
+
+	return ret;
+}
+
+/*
  * Exact stock N11 Novatek LHBM ON/OFF sequences from DTBO entry 54.
  * Command #22 (88 01 02 d0 0b 44) places the optical FOD LHBM circle at (720, 2884).
  */
@@ -406,7 +528,17 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode)
 		static const u8 dim_off[] = { 0x53, 0x20 };
 		u16 bl = ctx->last_bl ? ctx->last_bl : 2048;
 
-		ret = vermeer_n11_dsi_write_hs(dsi, 0x39, cmd_86, sizeof(cmd_86));
+		if (bl > 0 && bl < VERMEER_N11_BL_MIN_LEVEL)
+			bl = VERMEER_N11_BL_MIN_LEVEL;
+
+		vermeer_n11_flush_gamma_update_locked(ctx);
+		/* Match stock N11 LHBM-off EM cycle restore (32pulse vs 16pulse). */
+		ret = vermeer_n11_send_em_cycle_no51_locked(ctx,
+				bl <= VERMEER_N11_3840PWM_DBV_THRESH);
+		if (!ret)
+			ctx->bl_initialized = true;
+		if (!ret)
+			ret = vermeer_n11_dsi_write_hs(dsi, 0x39, cmd_86, sizeof(cmd_86));
 		if (!ret)
 			ret = vermeer_n11_dsi_write_hs(dsi, 0x39, cmd_87, sizeof(cmd_87));
 		if (!ret) {
@@ -482,6 +614,7 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode)
 			p30[2] = 0xff;
 		}
 
+		vermeer_n11_flush_gamma_update_locked(ctx);
 		for (i = 0; i < ARRAY_SIZE(seq); i++) {
 			ret = vermeer_n11_dsi_write_hs(dsi, seq[i].dt,
 						       seq[i].buf, seq[i].len);
@@ -492,6 +625,7 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode)
 			}
 		}
 		if (!ret) {
+			ctx->gamma_update_pending = false;
 			ctx->lhbm_on = true;
 			ctx->lhbm_mode = mode;
 		}
@@ -591,11 +725,10 @@ static int vermeer_n11_send_bl(struct vermeer_n11 *ctx, u16 brightness)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	unsigned long saved_flags;
-	u8 dim_off[2] = { 0x53, 0x20 };
-	int ret1 = 0, ret2 = 0;
+	int ret_gamma = 0, ret_em = 0, ret_bl = 0;
 
-	if (brightness > 0 && brightness < 0x19)
-		brightness = 0x19;
+	if (brightness > 0 && brightness < VERMEER_N11_BL_MIN_LEVEL)
+		brightness = VERMEER_N11_BL_MIN_LEVEL;
 
 	mutex_lock(&ctx->dsi_lock);
 	if (!ctx->dsi_active) {
@@ -607,13 +740,17 @@ static int vermeer_n11_send_bl(struct vermeer_n11 *ctx, u16 brightness)
 	if (!ctx->lhbm_on) {
 		saved_flags = dsi->mode_flags;
 		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-		ret1 = mipi_dsi_dcs_write_buffer(dsi, dim_off, sizeof(dim_off));
-		ret2 = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+		ret_gamma = vermeer_n11_flush_gamma_update_locked(ctx);
+		if (brightness == 0)
+			ctx->bl_initialized = false;
+		else
+			ret_em = vermeer_n11_send_em_cycle_locked(ctx, brightness);
+		ret_bl = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
 		dsi->mode_flags = saved_flags;
-		if (ret1 < 0 || ret2 < 0)
+		if (ret_gamma < 0 || ret_em < 0 || ret_bl < 0)
 			dev_err_ratelimited(&dsi->dev,
-				"brightness %u: dimming rc=%d, brightness rc=%d\n",
-				brightness, ret1, ret2);
+				"brightness %u: gamma rc=%d, em rc=%d, bl rc=%d\n",
+				brightness, ret_gamma, ret_em, ret_bl);
 	}
 	mutex_unlock(&ctx->dsi_lock);
 
@@ -622,7 +759,7 @@ static int vermeer_n11_send_bl(struct vermeer_n11 *ctx, u16 brightness)
 		k70_gk_on_screen_on();
 	}
 	mi_disp_notify_clients(ctx, 0, MI_DISP_EVENT_51_BRIGHTNESS, (s32)brightness);
-	return ret2;
+	return ret_bl;
 }
 
 static void vermeer_n11_bl_work_fn(struct work_struct *work)
@@ -633,6 +770,26 @@ static void vermeer_n11_bl_work_fn(struct work_struct *work)
 	/* Retry the backlight update without issuing diagnostic DSI reads. */
 	if (ctx->panel.backlight)
 		backlight_update_status(ctx->panel.backlight);
+}
+
+static void vermeer_n11_gamma_work_fn(struct work_struct *work)
+{
+	struct vermeer_n11 *ctx = container_of(to_delayed_work(work),
+					       struct vermeer_n11, gamma_work);
+
+	mutex_lock(&ctx->dsi_lock);
+	if (ctx->dsi_active && !ctx->lhbm_on && ctx->gamma_update_pending) {
+		unsigned long saved_flags = ctx->dsi->mode_flags;
+		int ret;
+
+		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		ret = vermeer_n11_flush_gamma_update_locked(ctx);
+		ctx->dsi->mode_flags = saved_flags;
+		if (ret < 0)
+			dev_warn_ratelimited(&ctx->dsi->dev,
+				"auto-update-gamma restore failed: %d\n", ret);
+	}
+	mutex_unlock(&ctx->dsi_lock);
 }
 
 /*
@@ -676,6 +833,20 @@ static int vermeer_n11_apply_refresh_rate(struct vermeer_n11 *ctx)
 					       seq[i].data, seq[i].len);
 		if (ret)
 			break;
+	}
+	/*
+	 * Timing switch leaves page 2 reg 0xCC = 0x30 (auto-update-gamma
+	 * disabled) while 0xCE = 0x01 latches on the next VSYNC. Match stock
+	 * msm_drm.ko by re-enabling 0xCC = 0x00 once >= 1 frame has elapsed,
+	 * both asynchronously via gamma_work and synchronously before any 0x51
+	 * brightness update.
+	 */
+	if (!ret || i > 9) {
+		ctx->timing_switch_ts = ktime_get();
+		ctx->timing_switch_hz = hz;
+		ctx->gamma_update_pending = true;
+		mod_delayed_work(system_wq, &ctx->gamma_work,
+				 msecs_to_jiffies(DIV_ROUND_UP(1000U, hz) + 2U));
 	}
 	usleep_range(1500, 2500);
 	dsi->mode_flags = saved_flags;
@@ -731,6 +902,9 @@ static int vermeer_n11_prepare(struct drm_panel *panel)
 
 	/* Stock N11 enables DSC via 0x90 0x03 + 0x91 + 0x0a PPS and NEVER sends 0x07. */
 	msleep(28);
+	ctx->bl_initialized = false;
+	ctx->em_32pulse = false;
+	ctx->gamma_update_pending = false;
 	WRITE_ONCE(ctx->prepared, true);
 	vermeer_ice_note("n11_prep(rc=0); ");
 	ret = 0;
@@ -778,14 +952,19 @@ static int vermeer_n11_disable(struct drm_panel *panel)
 	int off_ret, sleep_ret;
 
 	cancel_delayed_work_sync(&ctx->bl_work);
+	cancel_delayed_work_sync(&ctx->gamma_work);
 	mutex_lock(&ctx->dsi_lock);
 	ctx->dsi_active = false;
+	ctx->bl_initialized = false;
+	ctx->em_32pulse = false;
+	ctx->gamma_update_pending = false;
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	off_ret = mipi_dsi_dcs_set_display_off(dsi);
 	msleep(20);
 	sleep_ret = mipi_dsi_dcs_enter_sleep_mode(dsi);
 	msleep(100);
 	mutex_unlock(&ctx->dsi_lock);
+	cancel_delayed_work_sync(&ctx->gamma_work);
 
 	if (off_ret < 0 || sleep_ret < 0)
 		dev_warn(&dsi->dev, "power down: display off rc=%d, sleep rc=%d\n",
@@ -800,13 +979,18 @@ static int vermeer_n11_unprepare(struct drm_panel *panel)
 	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
 
 	cancel_delayed_work_sync(&ctx->bl_work);
+	cancel_delayed_work_sync(&ctx->gamma_work);
 	mutex_lock(&ctx->dsi_lock);
 	ctx->dsi_active = false;
+	ctx->bl_initialized = false;
+	ctx->em_32pulse = false;
+	ctx->gamma_update_pending = false;
 	WRITE_ONCE(ctx->prepared, false);
 	ctx->lhbm_on = false;
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	vermeer_n11_power_off(ctx);
 	mutex_unlock(&ctx->dsi_lock);
+	cancel_delayed_work_sync(&ctx->gamma_work);
 	return 0;
 }
 
@@ -1014,8 +1198,11 @@ static ssize_t disp_param_show(struct device *dev,
 {
 	struct vermeer_n11 *ctx = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "lhbm=%d mode=%u bl=%u\n",
-			  ctx->lhbm_on ? 1 : 0, ctx->lhbm_mode, ctx->last_bl);
+	return sysfs_emit(buf, "lhbm=%d mode=%u bl=%u rate=%u em32=%d gamma_pend=%d\n",
+			  ctx->lhbm_on ? 1 : 0, ctx->lhbm_mode, ctx->last_bl,
+			  READ_ONCE(ctx->refresh_rate),
+			  ctx->em_32pulse ? 1 : 0,
+			  ctx->gamma_update_pending ? 1 : 0);
 }
 
 static ssize_t disp_param_store(struct device *dev,
@@ -1424,11 +1611,13 @@ static int vermeer_n11_probe(struct mipi_dsi_device *dsi)
 
 	ctx->dsi = dsi;
 	ctx->refresh_rate = 120;
+	ctx->timing_switch_hz = 120;
 	mutex_init(&ctx->dsi_lock);
 	spin_lock_init(&ctx->boled_lock);
 	spin_lock_init(&ctx->clients_lock);
 	INIT_LIST_HEAD(&ctx->clients);
 	INIT_DELAYED_WORK(&ctx->bl_work, vermeer_n11_bl_work_fn);
+	INIT_DELAYED_WORK(&ctx->gamma_work, vermeer_n11_gamma_work_fn);
 	mipi_dsi_set_drvdata(dsi, ctx);
 
 	dsi->lanes = 4;
@@ -1478,6 +1667,7 @@ static void vermeer_n11_remove(struct mipi_dsi_device *dsi)
 	if (ctx->panel.backlight)
 		device_remove_file(&ctx->panel.backlight->dev, &dev_attr_boled_state);
 	cancel_delayed_work_sync(&ctx->bl_work);
+	cancel_delayed_work_sync(&ctx->gamma_work);
 	mipi_dsi_detach(dsi);
 	drm_panel_remove(&ctx->panel);
 }

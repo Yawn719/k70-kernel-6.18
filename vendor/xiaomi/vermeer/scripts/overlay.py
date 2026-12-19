@@ -12,6 +12,24 @@ import uuid
 
 BOARD = Path(__file__).resolve().parents[1]
 ASSETS = BOARD.parents[2] / "vermeer-assets"
+COMPOSER3_SHA256 = "576ea1d57b2bee12dc0613430e56d8a53fbb12036517b71d7b85c3f5d4607049"
+DISPLAYFEATURE_SHA256 = "6a03f2c06d4a653a0740f8f240bb90e841a623eb14bb97282a91fec325545cf4"
+
+
+def install_prebuilt_service(root, source, target_name, marker, bundled_rel, expected_digest, label):
+    # Keep the overlay inode, ownership and security.selinux xattr.
+    service = source.read_bytes()
+    if (service[:6] != b"\x7fELF\x02\x01" or service[16:20] != b"\x03\0\xb7\0" or
+            marker not in service):
+        raise ValueError(f"{source}: expected an arm64 Android {label} PIE")
+    if source.resolve() == BOARD / bundled_rel:
+        digest = hashlib.sha256(service).hexdigest()
+        if digest != expected_digest:
+            raise ValueError(f"Unexpected bundled {label} digest")
+    target = root / target_name
+    if not target.is_file() or target.is_symlink():
+        raise ValueError(f"Missing {label} service in overlay")
+    target.write_bytes(service)
 
 
 def replace_line(path, old, new, count=-1):
@@ -177,7 +195,7 @@ def configure_init(text):
     return result
 
 
-def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
+def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
                  allow_userdata_format):
     # System init owns debug.renderengine.*. Select the default before
     # SurfaceFlinger primes image textures, preserving an explicit backend.
@@ -267,19 +285,17 @@ def patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_ima
     policy = root / "audio_policy_configuration.xml"
     subprocess.run(["cp", "-a", root / "audio_effects.xml", policy], check=True)
     shutil.copyfile(ASSETS / policy.name, policy)
-    # Keep the overlay inode, ownership and security.selinux xattr.
-    service = composer.read_bytes()
-    if (service[:6] != b"\x7fELF\x02\x01" or service[16:20] != b"\x03\0\xb7\0" or
-            b"android.hardware.graphics.composer3.IComposer\0" not in service):
-        raise ValueError(f"{composer}: expected an arm64 Android Composer3 PIE")
-    if composer.resolve() == BOARD / "prebuilts/composer3-service":
-        digest = hashlib.sha256(service).hexdigest()
-        if digest != "13e6ee48dd3a96c833b8cce4c5ded3fd6f4f8e4685cc6bc3d3b426bd1ef41026":
-            raise ValueError("Unexpected bundled Composer3 digest")
-    target = root / "composer3-service"
-    if not target.is_file() or target.is_symlink():
-        raise ValueError("Missing Composer3 service in overlay")
-    target.write_bytes(service)
+    install_prebuilt_service(
+        root, composer, "composer3-service",
+        b"android.hardware.graphics.composer3.IComposer\0",
+        "prebuilts/composer3-service", COMPOSER3_SHA256, "Composer3",
+    )
+    if displayfeature is not None:
+        install_prebuilt_service(
+            root, displayfeature, "displayfeature-service",
+            b"vendor.xiaomi.hardware.displayfeature@1.0.so\0",
+            "prebuilts/displayfeature-service", DISPLAYFEATURE_SHA256, "DisplayFeature",
+        )
 
     # Route-B gralloc supplies linear NV12. Keep both the plugin registry and
     # the encoder preprocessing chain on the same QC2 plugin handle.
@@ -352,7 +368,7 @@ def install_modules(root, sources, module_dir):
         shutil.copyfile(stripped, target)
 
 
-def main(out, composer, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
+def main(out, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
          allow_userdata_format):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
@@ -368,8 +384,8 @@ def main(out, composer, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_ima
         # fsck.erofs may report success when chown failed.
         if "failed to change ownership" in result.stderr.lower():
             raise RuntimeError("Cannot preserve EROFS ownership")
-        patch_vendor(root, composer, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
-                     allow_userdata_format)
+        patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2,
+                     vendor_image, allow_userdata_format)
         install_modules(root, sources, out / "vendor-modules")
         image = root.parent / dest.name
         # A random filesystem UUID invalidates the kernel .incbin on every run.
@@ -385,6 +401,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--composer", type=Path, required=True)
+    parser.add_argument("--displayfeature", type=Path)
     parser.add_argument("--wifi-hal", type=Path)
     parser.add_argument("--bt-shim", type=Path)
     parser.add_argument("--btaudio-fix", type=Path)
