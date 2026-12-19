@@ -17,6 +17,13 @@ class VideoTest(unittest.TestCase):
                             Path(__file__).with_name('test_qc2.cpp'), '-ldl', '-o', exe], check=True)
             subprocess.run([exe], check=True)
 
+    def test_opencl_mfsr_adapter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'opencl_mfsr_test'
+            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror',
+                            Path(__file__).with_name('test_opencl_mfsr.c'), '-o', exe], check=True)
+            subprocess.run([exe], check=True)
+
     def test_preserve_stabilization(self):
         prefix = bytes(0x19deb8)
         original = prefix + bytes.fromhex('1f010039') + b'tail'

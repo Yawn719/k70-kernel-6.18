@@ -9,6 +9,15 @@ from tempfile import TemporaryDirectory
 from build_bt_hal import TARGET, build_stub, verify_abi
 
 OS402 = 'ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM'
+OPENCL_LIB = 'libOpenCL.so'
+OPENCL_EXPORTS = (
+    'clGetPlatformIDs', 'clGetDeviceIDs', 'clCreateContext', 'clReleaseContext',
+    'clCreateProgramWithBinary', 'clReleaseProgram', 'clCreateKernel', 'clReleaseKernel',
+    'clCreateBuffer', 'clReleaseMemObject', 'clEnqueueReadBuffer', 'clEnqueueWriteBuffer',
+    'clEnqueueReadBufferRect', 'clEnqueueWriteBufferRect', 'clEnqueueMapBuffer',
+    'clEnqueueUnmapMemObject', 'clSVMAlloc', 'clSVMFree', 'clSetKernelArg',
+    'clSetKernelArgSVMPointer', 'clEnqueueNDRangeKernel', 'clFinish',
+)
 LIBRARIES = {
     'libalLDC.so': ('Buffer_Init', 'Set_Parameters'),
     'libalAILDC.so': ('Buffer_Init_v2', 'Set_Working_Path', 'Set_ScreenOrientation'),
@@ -37,21 +46,34 @@ def preserve_video_stabilization(camera):
 
 def build(source, output):
     output.parent.mkdir(parents=True, exist_ok=True)
-    prefix = output.stem.removeprefix('lib')
-    exports = (*LIBRARIES[output.name], 'Buffer_Run', 'Buffer_Deinit', 'VersionInfo_Get')
     with TemporaryDirectory(dir=output.parent) as tmp:
         work = Path(tmp)
-        build_stub(work, 'libc.so', 'LIBC', ['malloc', 'free', 'memcpy', 'pthread_mutex_lock',
-                                             'pthread_mutex_unlock'])
         library = work / output.name
-        flags = ['-DCAPTURE'] if output.name == 'libalAILDC.so' else []
+        if output.name == OPENCL_LIB:
+            build_stub(work, 'libc.so', 'LIBC', [
+                'malloc', 'calloc', 'free', 'posix_memalign',
+                'memcpy', 'memmove', 'memset', 'memcmp', 'strcmp', 'strncmp',
+                'pthread_mutex_lock', 'pthread_mutex_unlock', 'pthread_create', 'pthread_join',
+            ])
+            build_stub(work, 'libdl.so', 'LIBC', ['dlopen', 'dlsym'])
+            deps = [work / 'libc.so', work / 'libdl.so']
+            flags = []
+            exports = list(OPENCL_EXPORTS)
+        else:
+            prefix = output.stem.removeprefix('lib')
+            exports = [f'{prefix}_{name}' for name in
+                       (*LIBRARIES[output.name], 'Buffer_Run', 'Buffer_Deinit', 'VersionInfo_Get')]
+            build_stub(work, 'libc.so', 'LIBC', ['malloc', 'free', 'memcpy', 'pthread_mutex_lock',
+                                                 'pthread_mutex_unlock'])
+            deps = [work / 'libc.so']
+            flags = ['-DCAPTURE'] if output.name == 'libalAILDC.so' else []
         subprocess.run([
             'clang', f'--target={TARGET}', '-std=c11', '-ffreestanding', '-nostdlib',
             '-fPIC', '-shared', '-fuse-ld=lld', '-O3', '-Wall', '-Werror', '-ffixed-x18',
             '-mbranch-protection=standard', '-Wl,-z,defs,-z,max-page-size=16384',
-            f'-Wl,-soname,{output.name}', *flags, source, work / 'libc.so', '-o', library,
+            f'-Wl,-soname,{output.name}', *flags, source, *deps, '-o', library,
         ], check=True)
-        verify_abi(library, output.name, [f'{prefix}_{name}' for name in exports])
+        verify_abi(library, output.name, exports)
         library.replace(output)
 
 

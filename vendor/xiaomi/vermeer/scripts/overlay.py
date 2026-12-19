@@ -10,7 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 import uuid
 
-from camera_compat import LIBRARIES, OS402, preserve_video_stabilization
+from camera_compat import LIBRARIES, OPENCL_LIB, OS402, preserve_video_stabilization
 
 BOARD = Path(__file__).resolve().parents[1]
 ASSETS = BOARD.parents[2] / "vermeer-assets"
@@ -471,6 +471,10 @@ def main(out, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, mod
                 # Inherit the camera node's vendor_file label and mode.
                 subprocess.run(['cp', '-a', root / 'com.qti.node.gpu.so', target], check=True)
                 target.write_bytes((out / 'hal' / name).read_bytes())
+            opencl = root / 'lib64' / OPENCL_LIB
+            # Inherit libSNPE.so's same_process_hal_file label, ownership and mode.
+            subprocess.run(['cp', '-a', root / 'lib64/libSNPE.so', opencl], check=True)
+            opencl.write_bytes((out / 'hal' / OPENCL_LIB).read_bytes())
         install_modules(root, sources, out / "vendor-modules")
         image = root.parent / dest.name
         # A random filesystem UUID invalidates the kernel .incbin on every run.

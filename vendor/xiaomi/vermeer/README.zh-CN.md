@@ -118,6 +118,8 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 `verify-boot` 将两个库与本轮编译结果逐字节比较。同一版本的 `camera.xiaomi.so` 在构建时检查输入与输出 SHA-256，仅移除覆盖层对录像防抖参数的清零，保留 0x8004 兼容路径的模式选择。校验还会检查 HAL 哈希与本轮 QC2 库。实机检查 0.6× 横竖屏预览、成片四边直线及颜色，切换 1× 和防畸变开关后复测，并检查首次与再次启动的预览帧间隔。
 
+OS4.0.2.0 保留原厂 `CameraMode::canDoSr()` 变焦判断与 ArcSoft 多帧超分插件（`libarcsoft_mf_superresolution.so`）。在无 `/dev/kgsl-3d0` 的 Route-B 内核上，原厂 `libOpenCL.so` 经 `libCB.so`/`libgsl.so` 退化为 stub-GPU 模式，所有 OpenCL kernel 静默空操作并输出全零 Y 平面，而 CPU 侧 UV 正常，导致 1.4× 及以上超分成片极暗且发紫；同时 ArcSoft 先通过 `libvndksupport.so` 加载 `libOpenCL.so`，并在无 GPU 设备时直接返回初始化失败。覆盖层编译并绑定同名 `/vendor/lib64/libOpenCL.so` 适配层（沿用 `libSNPE.so` 的 `same_process_hal_file` 标签）：非超分调用原样转发到 `libCB.so`，仅对两个校验大小和 SHA-256 精确匹配的 OS4.0.2.0 ArcSoft MFSR 二进制在 CPU 侧执行 Y 平面金字塔去噪、细节融合与上采样。`verify-boot` 会与本轮编译产物逐字节比对。实机需对比 1.3×、1.4×、2×、5×、10× 的成片亮度、色彩、细节、Y/UV 对齐与处理时间，并复测 HDR、夜景及连拍。
+
 录像回归需在原厂相机以 1× 1080p30 轻晃录制并回放，检查颜色、流畅度和防抖，再覆盖 0.6×、前摄、60 fps 和 4K。已授权的 root 调试机可在录制前从仓库根运行 `adb shell sh -s < vendor/xiaomi/vermeer/scripts/camera_buffers.sh`。脚本按 DMA-BUF inode 对照相机服务与硬件编码器，仅读取元数据。`codec-only` 表示该次采样时只有编码器持有该缓冲区，不能据此判断图像内容。
 
 内核就绪标志只表示覆盖层或固件挂载进度。运行时还依赖目标机的固件、设备树、Android HAL、VINTF 和权限策略。模块 CRC 匹配不能证明固件加载、相机出图或无线连接成功。

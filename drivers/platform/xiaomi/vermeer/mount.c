@@ -616,6 +616,14 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 						"/vendor/lib64/libSNPE.so");
 					pr_emerg("VERMEER FSTAB: bound SNPE exception runtime rc=%d\n", rc);
 				}
+				if (!vermeer_check_exact_label(VERMEER_FSTAB_MOUNT "/lib64/libOpenCL.so", NULL)) {
+					int rc;
+
+					rc = vermeer_bind_verified(
+						VERMEER_FSTAB_MOUNT "/lib64/libOpenCL.so",
+						"/vendor/lib64/libOpenCL.so");
+					pr_emerg("VERMEER FSTAB: bound OpenCL MFSR adapter rc=%d\n", rc);
+				}
 				vermeer_ice_note("odm_dis(%d) cam(%d); ", d_ok, cam_ok);
 				gpu_probed = true;
 				vermeer_probe_adreno_hw();

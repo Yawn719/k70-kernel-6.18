@@ -8,7 +8,7 @@ import re
 import struct
 import subprocess
 
-from camera_compat import EIS_SHA256, LIBRARIES, OS402
+from camera_compat import EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402
 from config import read, verify_overlay_capacity
 from overlay import perf_ready_action
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
@@ -82,7 +82,7 @@ def verify_camera_compat(overlay, out):
     camera = subprocess.check_output(["dump.erofs", "--cat", "--path=/camera.xiaomi.so", overlay])
     if hashlib.sha256(camera).hexdigest() != EIS_SHA256:
         raise ValueError("Unexpected OS4 camera HAL for video stabilization")
-    for name in (*LIBRARIES, "libvermeer_qc2.so"):
+    for name in (*LIBRARIES, OPENCL_LIB, "libvermeer_qc2.so"):
         binary = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + name, overlay])
         if binary != (out / "hal" / name).read_bytes():
             raise ValueError(f"Unexpected OS4 camera adapter: {name}")
