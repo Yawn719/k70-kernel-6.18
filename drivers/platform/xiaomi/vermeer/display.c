@@ -1,12 +1,40 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* N11 changes its scan rate without changing the DSI link mode. */
 #include <linux/export.h>
+#include <linux/init.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/namei.h>
 #include <linux/of.h>
 #include <linux/pm_runtime.h>
 #include <linux/vermeer_display.h>
+#include <linux/workqueue.h>
+
+/*
+ * On N11 at 120 Hz the previous transfer can finish less than 600 us
+ * before TE. The commit worker must resume from the ping-pong wait and
+ * start the next transfer within that window. Keep commits concurrent
+ * and unbound, but avoid competing with normal-priority background work.
+ */
+static struct workqueue_struct *commit_wq __ro_after_init;
+
+static int __init vermeer_commit_init(void)
+{
+	if (of_machine_is_compatible("xiaomi,vermeer"))
+		commit_wq = alloc_workqueue("vermeer_dpu", WQ_UNBOUND | WQ_HIGHPRI, 0);
+
+	return 0;
+}
+subsys_initcall(vermeer_commit_init);
+
+struct workqueue_struct *vermeer_commit_wq(struct device *dev)
+{
+	if (commit_wq && dev && of_device_is_compatible(dev->of_node, "qcom,sm8550-dpu"))
+		return commit_wq;
+
+	return NULL;
+}
+EXPORT_SYMBOL_GPL(vermeer_commit_wq);
 
 /* Skyward uses the bootloader's panel name to locate the backlight limits. */
 static char vermeer_panel_name[128];
