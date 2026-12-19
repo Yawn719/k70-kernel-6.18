@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define lockdep_assert_held(x) ((void)0)
+#define mutex_lock(x) ((void)0)
+#define mutex_unlock(x) ((void)0)
+#define schedule_work(x) (queued++)
+#define cancel_delayed_work(x) ((void)0)
+#define mi_disp_notify_clients(...) ((void)0)
+#define pr_emerg(...) ((void)0)
+#define dev_dbg(...) ((void)0)
+#define dev_err_ratelimited(...) ((void)0)
+#define MIPI_DSI_MODE_LPM 1
+#define mod_delayed_work(...) (restores++)
+#define vermeer_n11_flush_gamma_update_locked(ctx) 0
+#define vermeer_n11_apply_refresh_rate(ctx) 0
+#define vermeer_n11_send_em_cycle_no51_locked(ctx, em) 0
+#define mipi_dsi_dcs_set_display_brightness_large(dsi, bl) 0
+
+static int sent, fail, restores, queued;
+static unsigned char stream[1024];
+static unsigned int length, last;
+
+static void msleep(unsigned int delay)
+{
+	stream[last + 2] = delay;
+}
+
+#include "panel-xiaomi-vermeer-n11-doze.h"
+
+struct mipi_dsi_device {
+	unsigned long mode_flags;
+};
+
+struct vermeer_n11 {
+	struct mipi_dsi_device *dsi;
+	struct n11_low_power lp;
+	bool dsi_active, lhbm_on, bl_initialized, gamma_update_pending, rate_pending;
+	u32 last_bl, lhbm_mode, doze_changes, doze_errors, pending_lhbm, power_events;
+};
+
+static int record(bool lp, u8 dt, const u8 *data, size_t len)
+{
+	if (++sent == fail)
+		return -EIO;
+	assert(length + 4 + len <= sizeof(stream));
+	last = length;
+	stream[length++] = lp;
+	stream[length++] = dt;
+	stream[length++] = 0;
+	stream[length++] = len;
+	while (len--)
+		stream[length++] = *data++;
+	return 0;
+}
+
+static int n11_tx(struct vermeer_n11 *ctx, const struct n11_packet *seq,
+		  size_t count, bool lp)
+{
+	for (size_t i = 0; i < count; i++)
+		if (record(lp, seq[i].type, seq[i].data, seq[i].len))
+			return -EIO;
+	return 0;
+}
+
+static int vermeer_n11_dsi_write_hs(struct mipi_dsi_device *dsi, u8 dt,
+				    const u8 *buf, size_t len)
+{
+	return record(false, dt, buf, len);
+}
+
+/* DRIVER */
+
+static void dump(const char *name)
+{
+	printf("%s ", name);
+	for (unsigned int i = 0; i < length; i++)
+		printf("%02x", stream[i]);
+	puts("");
+	length = 0;
+}
+
+int main(void)
+{
+	struct mipi_dsi_device dsi = { .mode_flags = MIPI_DSI_MODE_LPM };
+	struct vermeer_n11 ctx = { .dsi = &dsi };
+
+	assert(n11_request(&ctx, N11_POWER, 4, false) == -EINVAL);
+	assert(n11_request(&ctx, N11_BRIGHTNESS, 3, false) == -EINVAL);
+	assert(n11_request(&ctx, N11_FOD_NORMAL, 2, false) == -EINVAL);
+	assert(!n11_fod_locked(&ctx, MI_LHBM_ON_WHITE_1000NIT));
+	assert(ctx.pending_lhbm == MI_LHBM_ON_WHITE_1000NIT && !sent);
+	assert(!n11_fod_locked(&ctx, MI_LHBM_OFF_FINGER_UP));
+	assert(!ctx.pending_lhbm && !sent);
+	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
+	assert(ctx.power_events == 1);
+	assert(!n11_apply_doze_locked(&ctx) && !sent);
+	ctx.dsi_active = true;
+	assert(!n11_apply_doze_locked(&ctx));
+	dump("doze-lbm");
+	n11_power_request(&ctx.lp, N11_LP2);
+	assert(!n11_apply_doze_locked(&ctx) && !length);
+	assert(!n11_request(&ctx, N11_FOD_NORMAL, 1, false) && !restores);
+	dump("doze-lbm-nolp");
+	assert(!n11_request(&ctx, N11_BRIGHTNESS, N11_DOZE_HBM, false));
+	assert(!length);
+	assert(!n11_request(&ctx, N11_FOD_NORMAL, 0, true));
+	assert(queued == 1 && !length);
+	assert(!n11_apply_doze_locked(&ctx));
+	dump("doze-hbm");
+	ctx.lp.fod_normal = true;
+	assert(!n11_apply_doze_locked(&ctx));
+	dump("doze-hbm-nolp");
+	n11_power_request(&ctx.lp, N11_ON);
+	assert(!n11_apply_doze_locked(&ctx) && !length && restores == 1);
+	for (int i = 1; i <= 8; i++) {
+		ctx.lp.requested = N11_DOZE_HBM;
+		fail = sent + i;
+		assert(n11_apply_doze_locked(&ctx) == -EIO && sent == fail);
+		assert(ctx.lp.retry && !ctx.lp.applied);
+		fail = 0;
+		length = 0;
+	}
+	assert(!n11_apply_doze_locked(&ctx) && !ctx.lp.retry);
+	length = 0;
+	n11_power_request(&ctx.lp, N11_ON);
+	assert(!n11_apply_doze_locked(&ctx));
+	dump("nolp");
+	for (int i = 0; i < 2; i++) {
+		ctx.lp.requested = N11_DOZE_HBM;
+		assert(!n11_apply_doze_locked(&ctx));
+		length = 0;
+		assert(!vermeer_n11_send_lhbm_locked(&ctx, i ? MI_LHBM_ON_WHITE_110NIT :
+						    MI_LHBM_ON_WHITE_1000NIT, false));
+		assert(ctx.lhbm_on && dsi.mode_flags == MIPI_DSI_MODE_LPM);
+		dump(i ? "local-hbm-hlpm-white-110nit" : "local-hbm-hlpm-white-1000nit");
+		ctx.lp.requested = i ? N11_DOZE_LBM : N11_DOZE_HBM;
+		assert(!n11_apply_doze_locked(&ctx) && !length);
+		assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_OFF_FINGER_UP, true));
+		dump(i ? "local-hbm-off-to-llpm" : "local-hbm-off-to-hlpm");
+		assert(!ctx.lhbm_on && ctx.lp.applied == ctx.lp.requested);
+	}
+	assert(!n11_fod_locked(&ctx, MI_LHBM_ON_WHITE_110NIT));
+	assert(ctx.lhbm_on);
+	assert(!n11_fod_locked(&ctx, MI_LHBM_OFF_FINGER_UP));
+	assert(!ctx.lhbm_on && ctx.lp.fod_normal);
+	assert(!n11_request(&ctx, N11_POWER, N11_LP2, false));
+	assert(ctx.lp.applied == N11_DOZE_LBM && !ctx.lp.fod_normal);
+	assert(!n11_fod_locked(&ctx, MI_LHBM_ON_WHITE_1000NIT));
+	assert(!n11_request(&ctx, N11_POWER, N11_ON, false));
+	assert(!n11_fod_locked(&ctx, MI_LHBM_OFF_AUTH_STOP));
+	assert(!ctx.lp.applied && !ctx.lp.requested && !ctx.lhbm_on);
+	length = 0;
+	n11_power_request(&ctx.lp, N11_OFF);
+	assert(!n11_apply_doze_locked(&ctx) && !length);
+	return 0;
+}

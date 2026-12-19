@@ -218,6 +218,22 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 
 若重启后界面元素放大，先用 `adb shell wm size`、`adb shell wm density` 检查。选择 `1440,3200,560` 且物理尺寸为 1440×3200 时，系统可能残留 1080×2400 的强制尺寸。[启动规则](vendor/xiaomi/vermeer/init/restore-wqhd.rc) 仅在启动完成且保存值与生效值均匹配时重置尺寸。手工目标 `make -f build.mk repair-wqhd` 会检查机型、启动状态、分辨率和保存值，再执行 `wm size reset`。它会改变设备设置，保留密度和刷新率。
 
+### N11 熄屏显示与屏下指纹
+
+在已授权的调试机上，分别在亮屏、熄屏显示（AOD）期间和唤醒后读取状态。短时 AOD 结束后面板可能已彻底下电。不要用持续 ADB 轮询测量待机功耗。
+
+```bash
+adb shell cat /sys/class/mi_display/disp-DSI-0/doze_state
+adb shell cat /sys/class/mi_display/disp-DSI-0/rail_state
+adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
+```
+
+- `active` 表示面板可发送 DSI 命令。`requested` 是请求档位，`applied` 是驱动成功发送的档位。0 为普通模式，1 为 AOD 高亮，2 为 AOD 低亮。指纹动画临时退出 AOD 时，`fod_normal` 或 `lhbm` 可为 1。回到普通亮屏后检查亮度、色彩、刷新率和指纹光斑是否恢复。
+- 比较一次熄屏和唤醒前后的 `power`（OS4 电源通知次数）、`changes`（低功耗切换计数）和 `errors`（发送失败次数）。若 `power` 不增长，先核对 ROM 的 SurfaceFlinger 扩展和显示通知接口。若 `errors` 增长，检查内核日志中的 `N11 doze` 和 DSI 错误。发送成功不能证明面板画面或功耗正常。
+- 覆盖 60/90/120 Hz、短时 AOD、直接亮屏、指纹按下后移开、认证成功和失败。遇到闪屏、残影或唤醒黑屏时记录触发顺序及状态。
+- 普通亮屏转 OFF 后，面板可从进入睡眠起保留供电 350 ms。比较 `rail_state` 的累计计数，`deferred` 表示延后下电，`reused` 表示成功复用供电，`fallbacks` 表示复用失败后断电重试。`held` 仅表示读取时仍在保留供电。快速亮屏也可能复用，需结合 `doze_state` 和时间线判断是否进入 AOD。超时后按正常流程下电，需另测待机功耗。评估跳帧时对齐 `setDisplayPowerMode`、`Choreographer` 和 `FrameTracker` 的时间。
+- 在 AOD 时钟仍显示时读取 `rail_state`。`reset_overlap_us` 是最近一次准备面板时已满足的复位保持时长，最多 12000 µs。即使 `reused` 增长，提前唤醒或后台工作尚未运行也可能使该值为 0。`prepare_us` 是最近一次成功准备面板的耗时，包含等待、命令发送和可能的断电重试，准备失败时为 0。下一次亮屏准备会覆盖这两个值。以 SurfaceFlinger 的同步调用起止时间衡量完整的 OFF 和 DOZE 耗时。
+
 ### 休眠、USB 唤醒与串口
 
 默认 `mem_sleep_default=s2idle`。PSCI `deep` 有卡死重启风险，长时待机功耗需单独测量。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。

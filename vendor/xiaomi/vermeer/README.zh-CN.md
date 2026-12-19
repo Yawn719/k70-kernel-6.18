@@ -80,6 +80,10 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 排查最低频率时，在独立 ftrace 实例中对照 `power:pm_qos_update_target` 和 `power:cpu_frequency_limits`。记录返回桌面与息屏时间，区分启动请求的释放和桌面重新提交的下限。`cpu_min_freq` 是 HAL 请求，`scaling_min_freq` 是策略合并后的下限，均不能直接代表 CPU 实际运行频率。
 
+[N11 驱动](../../../drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c) 对照 [小米 Vermeer 显示驱动](https://github.com/MiCode/vendor_opensource_display-drivers/tree/c696b28150245a9ddd1f2701f071e4b580b44ce2/msm/mi_disp) 和 OS4.0.2.0.XNKCNXM DTBO 53、54 的三档时序实现低功耗命令。亮度使用 `disp_feature` 的 SET/GET_DOZE_BRIGHTNESS 和 `doze_brightness`。OS4 的 `libmisurfaceflinger.so` 通过 DFMessageThread 的 48 字节 `0xc030440d` 请求发送电源状态，0/1/2/3 分别对应 OFF、ON、DOZE、DOZE_SUSPEND。该编号与另一版厂商信息查询重叠，驱动仅处理主屏且无附加缓冲区的标量电源通知。仅收到进入低功耗通知时默认低亮，显式亮度请求可覆盖。更换 ROM 需核实接口和实机通知计数。Composer3 和 SELinux 策略保持不变。
+
+普通亮屏转 OFF 时，收到过电源通知且关屏命令成功后，N11 驱动从 Sleep In 起延后 350 ms 下电。Sleep In 满 100 ms 后，延迟工作拉低复位脚并按原截止时间安排下电。窗口内重新准备面板时复用供电，补足 100 ms 睡眠和 12 ms 复位保持时间，再执行 11/1/11 ms 复位及完整初始化。计时从实际拉低 GPIO 开始。命令后等待使用高精度定时器，保留初始化表中的 20 ms、Sleep Out 后 120 ms、Display On 后 20 ms 和 PPS 后 28 ms。复用时若发送命令失败，断电后按冷启动流程重试一次。超时工作只处理复位与电源，不访问 DSI。AOD、指纹高亮及系统休眠等路径不启用延后下电。系统休眠和关机前处理待执行的下电工作。
+
 在该版 vendor 上，`composer.rc` 将负责逐帧提交的 Composer3 放入普通 `foreground` 组。它可以使用 0–7 核，避免受 `system-background` 的 0–3 核限制。只改服务启动时的 cpuset，保留原有调度优先级和分配器配置。用 `pidof vendor.qti.hardware.display.composer-service` 获取进程号，检查各线程的 `cpuset`。实机对照中合成准备耗时降低，平均帧率没有明显提高。
 
 在 `xiaomi,vermeer` 上，`qcom,sm8550-dpu` 的非阻塞 DRM 原子提交使用 `vermeer_dpu` 工作队列。它使用 `WQ_UNBOUND | WQ_HIGHPRI`，允许提交和清理并行，不指定 CPU，也不修改实时调度、同步栅栏或面板时序。其他设备及队列分配失败时继续使用 `system_unbound_wq`。关闭板级配置时由 `check-board-off` 检查公共 DRM 对象没有板级引用。

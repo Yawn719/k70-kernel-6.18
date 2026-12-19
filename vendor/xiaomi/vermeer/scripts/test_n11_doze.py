@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Run the N11 driver transitions against a recording DSI host."""
+import hashlib
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+PANEL = HERE.parents[3] / "drivers/gpu/drm/panel"
+# OS4.0.2.0.XNKCNXM DTBO 53 and 54, identical on all three N11 timings.
+# Hash (LP flag, dtype, delay in ms, payload length, payload) for each sequence.
+# NOLP and HLPM use DBV 252, HLPM alpha is patched to 0x1e2b as on 5.15.
+EXPECTED = {
+    "doze-lbm-nolp": "d16743f4555b135ad65681f8794e89b066679c5d247d9d4b63267afcb1caf973",
+    "doze-hbm-nolp": "97454d4af29779d6a53b6cd1738cbb289477b273a1e8a0c2da99c2f6f6e0ef5a",
+    "doze-lbm": "86b56beafd5711d0f14bb0039a77988b6f984112954fb02b5b2980200aa8c2f4",
+    "doze-hbm": "e0f9162d8b3c2d0a8d057a0ef22affb2b6f7c2ab7788b57f5987692851cce51a",
+    "local-hbm-off-to-llpm": "6ef795e572137fba4ef09c6d2732408868d1785f4fdec655eb90b153fbeb53f8",
+    "local-hbm-off-to-hlpm": "30ed730930ec652087a339ff69a138b997195b7d7ba504b2f6c35011d5a0a4b2",
+    "local-hbm-hlpm-white-110nit": "93387292eca81bdd4681bc067f2c0c3b5412ae83623afab6ca385a87fcd6ce44",
+    "local-hbm-hlpm-white-1000nit": "081c0b904aa6a6e3fdb9ef600f7da18b250406361a9c2f5a97e232badad14829",
+    "nolp": "2e73dba777e11afa6fd8bc691553cc23f48189410fedc24dd0448fe40a92db63",
+}
+
+
+class N11DozeTest(unittest.TestCase):
+    def test_transitions_and_packets(self):
+        driver = (PANEL / "panel-xiaomi-vermeer-n11.c").read_text()
+
+        def function(name):
+            start = driver.rindex("static int " + name + "(")
+            return driver[start:driver.index("\n}", start) + 2]
+
+        # Compile the actual transition and shared fingerprint tail with mock I/O.
+        code = (HERE / "test_n11_doze.c").read_text().replace(
+            "/* DRIVER */",
+            driver[driver.index("#define MI_LHBM_OFF_FINGER_UP"):
+                   driver.index("struct mi_disp_client {")]
+            + function("vermeer_n11_send_lhbm_locked")
+            + "\n" + function("n11_apply_doze_locked")
+            + "\n" + function("n11_fod_locked")
+            + "\n" + driver[driver.index("enum n11_request {"):
+                            driver.index("static int n11_fod_locked(")]
+            + function("n11_request"))
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "n11"
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-O2",
+                            "-I", str(PANEL), "-x", "c", "-", "-o", str(binary)],
+                           input=code, text=True, check=True)
+            lines = subprocess.check_output([binary], text=True).splitlines()
+        packets = dict(line.split() for line in lines)
+        self.assertEqual(packets.keys(), EXPECTED.keys())
+        for name, data in packets.items():
+            with self.subTest(name=name):
+                self.assertEqual(hashlib.sha256(bytes.fromhex(data)).hexdigest(),
+                                 EXPECTED[name])
+
+    def test_rail_handoff(self):
+        driver = (PANEL / "panel-xiaomi-vermeer-n11.c").read_text()
+        sections = [
+            ("#define N11_SLEEP_IN_MS", "struct vermeer_n11_cmd {"),
+            ("static bool n11_can_hold(", "static void n11_rail_off_work("),
+            ("static int vermeer_n11_prepare(", "static void n11_fod_ready("),
+            ("static int vermeer_n11_disable(", "static const struct drm_display_mode"),
+        ]
+        functions = "\n".join(driver[driver.index(start):driver.index(end)]
+                              for start, end in sections)
+        code = (HERE / "test_n11_rails.c").read_text().replace("/* DRIVER */", functions)
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "rails"
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-O2",
+                            "-x", "c", "-", "-o", str(binary)], input=code,
+                           text=True, check=True)
+            subprocess.run([binary], check=True)
