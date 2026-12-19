@@ -81,6 +81,12 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 用 `getprop pm.dexopt.first-boot` 和 `getprop pm.dexopt.boot-after-ota.concurrency` 验证策略，用 `pm art dump-bgdexopt-ext` 查看小米策略及历史记录，用 `dumpsys package dexopt` 核对具体应用的 `status` 和 `reason`。属性值只说明参数已加载。验证实际执行还需在对应启动时检查 `onBoot: reason=` 日志和编译产物，普通重启不应重复启动批量优化。分享记录前去除应用使用历史等个人信息。
 
+### 设置冷启动诊断
+
+在 OS4 采集 Perfetto 的 `am`、`wm`、`view`、`dalvik` 类别及 `sched_switch`、`sched_waking`，同时启用 `linux.process_stats`。用 `trace_processor query launch.pftrace -f vendor/xiaomi/vermeer/scripts/cold_start.sql` 检查设置冷启动。查询以主线程的 `bindApplication` 匹配新进程，跳过热启动和无法唯一匹配的记录。没有调度记录时 CPU 统计为空。
+
+`before_bind_ms` 包含启动请求到应用绑定前的全部时间，`bind_ms` 是绑定耗时。`main_cpu_ms` 是主线程实际执行时间，其中 `little_cpu_ms` 是在 CPU 0–2 执行的部分。`ready_ms` 是主线程可运行但尚未获得 CPU 的时间。调度统计会跨越多个启动阶段，不能和阶段耗时相加。对照时保持应用编译状态、温度和前台条件一致。
+
 ### 显示合成和滑动诊断
 
 当 EGL 为 ANGLE、Vulkan 为 Freedreno 且 HWUI 启用 Vulkan 时，init 保留显式的 `debug.renderengine.backend`。系统与 vendor 版本同时为 `OS4.0.2.0.XNKCNXM` 时，默认设置 `debug.renderengine.graphite_desktop_optin=true`，用 `backend=default` 让该版 SurfaceFlinger 选择 Vulkan Graphite。其他版本继续使用 `skiavkthreaded`，避免切换到曾在纹理预热时退出的 GL 后端。要明确选回 Vulkan Ganesh，在 init 选择后端之前指定 `debug.renderengine.backend=skiavkthreaded`。
