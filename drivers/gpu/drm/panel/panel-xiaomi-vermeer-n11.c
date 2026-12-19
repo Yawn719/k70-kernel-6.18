@@ -307,6 +307,7 @@ struct vermeer_n11 {
 	bool prepared;
 	bool dsi_active;
 	bool bl_logged;
+	bool initial_bl_ready;
 	bool bl_initialized;
 	bool em_32pulse;
 	bool gamma_update_pending;
@@ -767,6 +768,10 @@ static void vermeer_n11_bl_work_fn(struct work_struct *work)
 	struct vermeer_n11 *ctx = container_of(to_delayed_work(work),
 					       struct vermeer_n11, bl_work);
 
+	if (!READ_ONCE(ctx->initial_bl_ready)) {
+		vermeer_wait_first_frame();
+		WRITE_ONCE(ctx->initial_bl_ready, true);
+	}
 	/* Retry the backlight update without issuing diagnostic DSI reads. */
 	if (ctx->panel.backlight)
 		backlight_update_status(ctx->panel.backlight);
@@ -940,7 +945,9 @@ static int vermeer_n11_enable(struct drm_panel *panel)
 				 READ_ONCE(ctx->refresh_rate), ret);
 	}
 	mutex_unlock(&ctx->dsi_lock);
-	schedule_delayed_work(&ctx->bl_work, msecs_to_jiffies(300));
+	/* Allow the first command-mode transfer to replace uninitialized panel RAM. */
+	schedule_delayed_work(&ctx->bl_work,
+			      msecs_to_jiffies(READ_ONCE(ctx->initial_bl_ready) ? 300 : 0));
 	vermeer_ice_note("n11_en(rc=0); ");
 	return 0;
 }
@@ -1033,6 +1040,8 @@ static int vermeer_n11_bl_update_status(struct backlight_device *bl)
 	if (!READ_ONCE(ctx->prepared))
 		return 0;
 
+	if (brightness && !READ_ONCE(ctx->initial_bl_ready))
+		return 0;
 	ret = vermeer_n11_send_bl(ctx, brightness);
 
 	if (!ctx->bl_logged) {

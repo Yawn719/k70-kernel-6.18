@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 obj-y += boot.o mount.o storage.o display.o reboot.o compat.o
+ifeq ($(CONFIG_DRM_MSM)$(CONFIG_DRM_MSM_KMS)$(CONFIG_DRM_CLIENT)$(CONFIG_FONT_8x16),yyyy)
+obj-y += bootscreen.o
+endif
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += debug.o
 obj-$(CONFIG_XIAOMI_VERMEER_BOOT_LOG) += bootlog.o
 ifneq ($(CONFIG_XIAOMI_VERMEER_VENDOR_BOOT),y)

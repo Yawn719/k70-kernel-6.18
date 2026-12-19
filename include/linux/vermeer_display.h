@@ -9,6 +9,16 @@ struct vermeer_dsi_link {
 	u8 timing[14];
 };
 
+struct drm_device;
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_DRM_MSM) && \
+	defined(CONFIG_DRM_MSM_KMS) && defined(CONFIG_DRM_CLIENT) && defined(CONFIG_FONT_8x16)
+bool vermeer_boot_screen(struct drm_device *dev);
+void vermeer_wait_first_frame(void);
+#else
+static inline void vermeer_wait_first_frame(void) { }
+static inline bool vermeer_boot_screen(struct drm_device *dev) { return false; }
+#endif
+
 struct device;
 struct dpu_encoder_phys;
 struct workqueue_struct;

@@ -8,6 +8,7 @@
 #include <linux/aperture.h>
 #include <linux/kthread.h>
 #include <linux/sched/mm.h>
+#include <linux/vermeer_display.h>
 #include <uapi/linux/sched/types.h>
 
 #include <drm/drm_drv.h>
@@ -384,5 +385,6 @@ void msm_drm_kms_post_init(struct device *dev)
 	struct drm_device *ddev = priv->dev;
 
 	drm_kms_helper_poll_init(ddev);
-	drm_client_setup(ddev, NULL);
+	if (!vermeer_boot_screen(ddev))
+		drm_client_setup(ddev, NULL);
 }

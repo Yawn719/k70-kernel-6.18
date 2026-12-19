@@ -18,11 +18,22 @@ struct bio {
         struct { sector_t bi_sector; unsigned bi_size; } bi_iter;
         enum { REQ_OP_READ, REQ_OP_WRITE, REQ_OP_DISCARD } op;
 };
-static bool vermeer_recovery, vermeer_skyward_verified;
+static bool vermeer_recovery, vermeer_skyward_verified, vermeer_android_ready;
+static char payload[4096];
+static struct { unsigned bv_len; } segment = {4096};
+#define bio_iovec(b) segment
+#define bio_data(b) payload
+static const void *memchr_inv(const char *s, int c, size_t n)
+{
+        for (size_t i = 0; i < n; i++) if (s[i] != c) return s + i;
+        return NULL;
+}
 static struct partition_meta_info misc = { "misc" }, data = { "userdata" };
 static struct block_device partition = { &misc, false }, disk;
 #define READ_ONCE(x) (x)
 #define unlikely(x) (x)
+#define BIT(n) (1U << (n))
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof(*(a)))
 #define SZ_4K 4096
 #define SZ_32K 32768
 #define SECTOR_SHIFT 9
@@ -47,7 +58,11 @@ static int next, error;
 C
 sed -n '/^bool vermeer_cycle_dm_minors(/,/^}/p' drivers/platform/xiaomi/vermeer/storage.c
 sed -n '/^static int next_free_minor(/,/^}/p' drivers/md/dm.c
-sed -n '/^static bool vermeer_protected_partition(/,/^}/p; /^static bool bio_writes_vermeer_protected_partition(/,/^}/p' drivers/platform/xiaomi/vermeer/storage.c
+sed -n '/^static bool vermeer_recovery_args(/,/^}/p
+/^static bool vermeer_android_recovery(/,/^}/p
+/^static bool vermeer_protected_partition(/,/^}/p
+/^static bool bio_writes_vermeer_protected_partition(/,/^}/p' \
+    drivers/platform/xiaomi/vermeer/storage.c
 cat <<'C'
 int main(void)
 {
@@ -62,6 +77,64 @@ int main(void)
         vermeer_skyward_verified = false;
         struct bio b = { &partition, { 0, 4096 }, REQ_OP_WRITE };
         assert(bio_writes_vermeer_protected_partition(&b));
+        strcpy(payload, "boot-recovery");
+        assert(bio_writes_vermeer_protected_partition(&b));
+        vermeer_android_ready = true;
+        assert(!bio_writes_vermeer_protected_partition(&b));
+        strcpy(payload + 64, "recovery\n");
+        assert(!bio_writes_vermeer_protected_partition(&b));
+        const char *allowed[] = {
+                "recovery\n--wipe_data\n",
+                "recovery\n--shutdown_after\n--wipe_data\n--reason=Factory reset\n--locale=zh-CN\n",
+                "recovery\n--format_data\n--reason=factroy_reset(1217)\n",
+                "recovery\n--prompt_and_wipe_data\n--keep_memtag_mode\n",
+        };
+        const char *denied[] = {
+                "recovery\n--wipe_data_extra\n", "recovery\n--reason=--wipe_data\n",
+                "recovery\n--wipe_data\n--update_package=/data/ota.zip\n",
+                "recovery\n--wipe_data\n--wipe_data\n", "recovery\n--wipe_data",
+                "recovery\n--wipe_data\n--reason=x\r--wipe_ab\n",
+                "recovery\n--prompt_and_wipe_data\n--wipe_data\n",
+        };
+        for (unsigned i = 0; i < ARRAY_SIZE(allowed); i++) {
+                memset(payload + 64, 0, sizeof(payload) - 64);
+                strcpy(payload + 64, allowed[i]);
+                assert(!bio_writes_vermeer_protected_partition(&b));
+                vermeer_android_ready = false;
+                assert(bio_writes_vermeer_protected_partition(&b));
+                vermeer_android_ready = true;
+                vermeer_recovery = true;
+                assert(!bio_writes_vermeer_protected_partition(&b));
+                vermeer_recovery = false;
+        }
+        for (unsigned i = 0; i < ARRAY_SIZE(denied); i++) {
+                memset(payload + 64, 0, sizeof(payload) - 64);
+                strcpy(payload + 64, denied[i]);
+                assert(bio_writes_vermeer_protected_partition(&b));
+        }
+        memset(payload + 64, 'x', 768);
+        assert(bio_writes_vermeer_protected_partition(&b));
+        memset(payload + 64, 0, sizeof(payload) - 64);
+        for (int i = 13; i < 4096; i++) {
+                payload[i] = 1;
+                assert(bio_writes_vermeer_protected_partition(&b));
+                payload[i] = 0;
+        }
+        segment.bv_len = 2048;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        segment.bv_len = 4096;
+        b.bi_iter.bi_size = 2048;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.bi_iter.bi_size = 4096;
+        b.bi_iter.bi_sector = 64;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.bi_iter.bi_sector = 0;
+        b.op = REQ_OP_DISCARD;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.op = REQ_OP_WRITE;
+        memset(payload, 0, sizeof(payload));
+        assert(bio_writes_vermeer_protected_partition(&b));
+        vermeer_android_ready = false;
         vermeer_recovery = true;
         assert(!bio_writes_vermeer_protected_partition(&b));
         b.op = REQ_OP_DISCARD;

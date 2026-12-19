@@ -102,7 +102,10 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 - 从原厂 vendor_boot 的 `first_stage_ramdisk/fstab.qcom` 生成挂载表，保留逻辑分区的 AVB 标志。打包时去掉板级树中会覆盖 ramdisk 的 DT fstab，官方模式不强制 `androidboot.fstab_suffix`。`persist` 与 `qmcs` 留到第二阶段挂载。
 - 首阶段移除 `/metadata`、`/data` 和 `qmcs` 的 `formattable`。第二阶段沿用匹配的 F2FS 加密、密钥目录和 `inlinecrypt` 策略。默认 `ALLOW_USERDATA_FORMAT=0`。手工开启格式化选项可能导致挂载失败时丢失全部数据，且会随镜像持续生效。
 - Skyward Recovery 通过 `enable_touch_raw` 写入 `0` 选择 Goodix 已使用的直接坐标上报模式，驱动拒绝开启原始帧。`msm_drm.dsi_display0` 只读参数保留引导程序传入的面板名。`verify-boot` 检查 N11 面板在 `/soc/qcom,mdss_mdp@ae00000/` 下的原厂路径和背光上限。
-- [storage.c](drivers/platform/xiaomi/vermeer/storage.c) 在验证 vendor fstab 前保护 `userdata`，正常启动时阻止对物理 `misc` 的写入。若初始 ramdisk 同时包含可执行的 `/system/bin/recovery` 和常规文件 `/system/etc/recovery.fstab`（路径不经过符号链接），允许 Recovery 从 `misc` 分区起点写入最多 4 KiB，以便 Skyward 同步启动控制消息（BCB）。整盘路径仍受保护。实机仍需检查 Boot Control 成功标记、恢复流程和加密数据读写。
+- 调试版和发布版均关闭 Linux 企鹅。ABL 厂标不变。N11 的 MSM DRM 就绪后，[首屏](drivers/platform/xiaomi/vermeer/bootscreen.c) 显示内核版本和最近 44 条匹配的启动日志摘要。蓝色表示信息，绿色表示就绪，黄色表示警告，红色表示错误。只展示预选文本和时间，避免公开命令行、地址和设备标识。首帧从最近 4096 条记录中提取摘要，提交后立即补读，再每 40 ms 检查新日志，用户空间接管显示、挂起或满 30 秒后停止更新。初始化失败时回退到原 DRM 客户端。
+- 首屏使用 1440×3200 双缓冲，按实际行跨度绘制完整帧后同步提交。N11 第一次启用时等待首帧同步提交后点亮，等待上限 80 ms，正常唤醒不增加这段等待。实机验证需同时观察冷启动、热重启及进入 Recovery 时的首帧和画面交接。
+- 关机或重启时，最后一个 DRM 用户退出后若能读到 init 的关机标记，切换到关机日志，最多刷新 15 秒。内核在关闭设备前还会尝试提交一次关机、停机或重启摘要。显示仍由用户空间持有、设备挂起或驱动不可用时跳过，不强制占用显示或延长画面停留时间。
+- [storage.c](drivers/platform/xiaomi/vermeer/storage.c) 在验证 vendor fstab 前保护 `userdata`，Android 通过校验并解除 `userdata` 写保护后，允许向 `misc` 起点写入单段 4 KiB 的 `boot-recovery` 消息。普通进入 Recovery 可不带参数。系统恢复出厂设置可在 `recovery\n` 后指定 `--wipe_data`、`--format_data` 或 `--prompt_and_wipe_data` 之一，可附带原因、语言、关机和保留 memtag 模式选项。仍拒绝混合清除命令、更新参数及非零 A/B 尾部。若初始 ramdisk 同时包含可执行的 `/system/bin/recovery` 和常规文件 `/system/etc/recovery.fstab`（路径不经过符号链接），允许 Recovery 从 `misc` 分区起点写入最多 4 KiB，以便 Skyward 同步启动控制消息（BCB）。整盘路径仍受保护。实机仍需检查 Boot Control 成功标记、恢复流程和加密数据读写。
 
 ### Skyward 0.3.0-onyx.1
 
@@ -115,7 +118,7 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 - 四个程序就绪后，`vermeer-vndk` 检查 `/apex/com.android.vndk.v33` 是否由 `system_ext` 上的只读 APEX 支撑。它按原偏移和长度另建只读内存副本，比较文件和 `libbase.so` 后正常卸载旧挂载并切换到副本，释放 `/mnt/system_ext`。OS4.0.2.0 下共额外占用约 55 MiB 内存。
 - 仅在 Skyward 配置和 fstab 均通过校验时，另允许从 `misc` 分区偏移 32 KiB 开始、长度恰为 4 KiB 的普通写请求，用于 Virtual A/B 快照合并状态。该位置的丢弃、跨块和整盘写入仍受保护。若出现 `Engine(7)`，检查 `/skyward/run/update_engine.log` 和快照状态，不要手工清除快照或切换到安装未完成的目标槽。
 - 安装日志显示 `product_a-cow-img` 复用刚释放的 `dm-0` 时，打开设备节点返回 `ENOENT`。为避免旧节点的删除事件与新映射冲突，仅在 Skyward 配置和 fstab 均通过校验时，device-mapper 循环分配动态次设备号。显式指定的设备号和普通 Android 启动时的分配策略保持原样。此措施仍需实际 OTA 验证。
-- Skyward 自行挂载 vendor，无法触发 Android 首阶段的 fstab 校验回调。内核在用户空间启动前同时核对设备配置和 `/system/etc/recovery.fstab` 的 SHA-256。两者匹配才允许通过 `userdata` 分区节点写入和丢弃块，保留整盘写保护，避免 F2FS 挂载后因写回失败停止。此路径不自动清除或格式化。若出现 `unknown Skyward fstab`，请停止对数据分区的操作。
+- Skyward 自行挂载 vendor，无法触发 Android 首阶段的 fstab 校验回调。内核在用户空间启动前同时核对设备配置和 `/system/etc/recovery.fstab` 的 SHA-256。两者匹配才允许通过 `userdata` 分区节点写入和丢弃块，保留整盘写保护，避免 F2FS 挂载后因写回失败停止。已验证的 Skyward 可从菜单手动清除数据，系统下发的命令由 Recovery 解析执行。**执行清除可能永久删除 A/B 共用数据。** 挂载失败时仍不会自动格式化。若出现 `unknown Skyward fstab`，请停止对数据分区的操作。
 - Skyward 保留 N11 原生 120 Hz 扫描，不再在启动时强制切换至 60 Hz。降频未解决局部闪线。检测到 Skyward 配置文件时，N11 四通道命令模式使用原厂 DTBO 条目 53 的 `timing@1` 链路参数。调试版可在 `K70DISP` 日志中核对每通道 1.2 Gbit/s 和 PHY 时序 `[00 27 0a 0a 1b 25 0a 0b 0a 02 04 00 20 0f]`。对静止画面闪线的影响尚待实机确认。
 - `CONFIG_RTC_DRV_PM8XXX=y` 配合 PMK8550 的 `rtc@6100` 提供 `/sys/class/rtc/rtc0/since_epoch`。Skyward 可读取硬件计数并结合 `persist` 上的 `time/ats_2` 偏移校时。设备树不启用 `allow-set-time`。验证时比较 `date +%s` 与可信时钟，硬件计数与校正后的系统时间可能不同。 若偏移已过期，即使 `rtc0` 注册成功也可能显示错误日期。可用 `since_epoch`（秒）加 `ats_2`（小端 64 位毫秒偏移）除以 1000 后的值复核。安装包不会修改 `persist` 或 `/data/vendor/time`。
 - N11 驱动在探测到 `/skyward/device.toml` 时使用初始亮度 200，减小启动时与界面亮度的差值。其他环境仍为 2048。

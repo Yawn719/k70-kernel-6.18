@@ -42,4 +42,5 @@ check-vermeer:
 	@bash "$(board)/scripts/test_walt_margin.sh"
 	@bash "$(board)/scripts/test_perf.sh"
 	@bash "$(board)/scripts/test_recovery_misc.sh"
+	@bash "$(board)/scripts/test_bootscreen.sh"
 	@python3 "$(board)/scripts/check_tree.py" $(fragments)

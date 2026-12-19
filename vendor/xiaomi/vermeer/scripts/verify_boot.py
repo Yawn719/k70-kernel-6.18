@@ -194,8 +194,19 @@ def main():
             or boot[PAGE:PAGE + len(kernel)] != kernel):
         raise ValueError("Invalid boot size, kernel payload or zero padding")
     dtb, overlay = boot_dtb(args.dtb, args.base), args.overlay.read_bytes()
-    verify_overlay_capacity(read([args.out / ".config"]), len(overlay))
+    config = read([args.out / ".config"])
+    verify_overlay_capacity(config, len(overlay))
     verify_camera_compat(args.overlay, args.out)
+    if (config.get("CONFIG_LOGO", "n") != "n" or config.get("CONFIG_FONT_8x16") != "y" or
+            b"VERMEER   /   KERNEL BOOT LOG\0" not in kernel):
+        raise ValueError("Missing Vermeer boot log or unexpected kernel logo")
+    reboot = FDT.fdt_path_offset(dtb, b"/reboot-mode")
+    length = ctypes.c_int()
+    mode = reboot >= 0 and FDT.fdt_getprop(dtb, reboot, b"mode-recovery", ctypes.byref(length))
+    if not mode or length.value != 4 or ctypes.string_at(mode, 4) != struct.pack(">I", 1):
+        raise ValueError("Invalid recovery reboot mode")
+    if b"VERMEER   /   SHUTDOWN LOG\0" not in kernel or b"--wipe_data\0" not in kernel:
+        raise ValueError("Missing shutdown log or recovery reset support")
     rtc = FDT.fdt_path_offset(dtb, b"/soc/spmi@c400000/pmic@0/rtc@6100")
     if rtc < 0 or b"qcom,pmk8350-rtc\0" not in kernel:
         raise ValueError("Missing PMK8550 RTC node or built-in driver")

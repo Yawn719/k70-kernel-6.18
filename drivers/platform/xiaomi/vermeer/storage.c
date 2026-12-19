@@ -13,6 +13,7 @@
 #include <linux/vermeer_diag.h>
 
 static bool vermeer_recovery __ro_after_init;
+static bool vermeer_android_ready __read_mostly;
 
 static bool __init vermeer_ramdisk_file(const char *name, umode_t required)
 {
@@ -132,6 +133,8 @@ void vermeer_enable_writable_userdata(void)
 		return;
 	}
 	bdev_clear_flag(dev_to_bdev(dev), BD_VERMEER_USERDATA);
+	if (!READ_ONCE(vermeer_recovery))
+		WRITE_ONCE(vermeer_android_ready, true);
 	put_device(dev);
 	pr_info("VERMEER FSTAB: userdata writable after fstab verification\n");
 	vermeer_ice_note("userdata_unlock(rc=0); ");
@@ -141,9 +144,76 @@ static bool vermeer_protected_partition(struct block_device *bdev)
 {
 	const struct partition_meta_info *info = bdev->bd_meta_info;
 
-	/* Keep Android init's recovery boot message off physical misc. */
+	/* Keep whole-disk aliases and unrelated misc writes protected. */
 	return bdev_test_flag(bdev, BD_VERMEER_USERDATA) ||
 	       (info && !strcmp(info->volname, "misc"));
+}
+
+/* Android's recovery field is 768 bytes including the terminating NUL. */
+static bool vermeer_recovery_args(const char *args)
+{
+	static const char header[] = "recovery\n";
+	static const char * const flags[] = {
+		"--wipe_data", "--format_data", "--prompt_and_wipe_data",
+		"--shutdown_after", "--keep_memtag_mode", "--reason=", "--locale=",
+	};
+	unsigned int seen = 0;
+	bool wipe = false;
+	const char *end = memchr(args, '\0', 768);
+
+	if (!end)
+		return false;
+	if (args == end)
+		return true;
+	if (strncmp(args, header, sizeof(header) - 1))
+		return false;
+	args += sizeof(header) - 1;
+	while (args < end) {
+		const char *nl = memchr(args, '\n', end - args);
+		unsigned int i;
+
+		if (!nl || memchr(args, '\r', nl - args))
+			return false;
+		for (i = 0; i < ARRAY_SIZE(flags); i++) {
+			size_t len = strlen(flags[i]);
+
+			if (strncmp(args, flags[i], len))
+				continue;
+			if (flags[i][len - 1] == '=' ? nl <= args + len : nl != args + len)
+				return false;
+			break;
+		}
+		if (i == ARRAY_SIZE(flags) || (seen & BIT(i)))
+			return false;
+		if (i < 3) {
+			if (wipe)
+				return false;
+			wipe = true;
+		}
+		seen |= BIT(i);
+		args = nl + 1;
+	}
+	/* Never accept metadata alone or combine a prompt with an unconditional wipe. */
+	return !seen || wipe;
+}
+
+/* Buffered Android BCB writes reach UFS as a single 4 KiB logical block. */
+static bool vermeer_android_recovery(struct bio *bio)
+{
+	static const char command[] = "boot-recovery";
+	const char *data, *end;
+
+	if (!READ_ONCE(vermeer_android_ready) || bio->bi_iter.bi_size != SZ_4K ||
+	    bio_iovec(bio).bv_len != SZ_4K)
+		return false;
+	data = bio_data(bio);
+	if (!data || memcmp(data, command, sizeof(command)) ||
+	    memchr_inv(data + sizeof(command), 0, 64 - sizeof(command)) ||
+	    !vermeer_recovery_args(data + 64))
+		return false;
+	/* Keep stage, reserved bytes and the A/B tail protected. */
+	end = data + 64 + strlen(data + 64);
+	return !memchr_inv(end, 0, data + SZ_4K - end);
 }
 
 static bool bio_writes_vermeer_protected_partition(struct bio *bio)
@@ -162,14 +232,15 @@ static bool bio_writes_vermeer_protected_partition(struct bio *bio)
 		if (unlikely(READ_ONCE(vermeer_skyward_verified)) &&
 		    bdev_test_flag(bdev, BD_VERMEER_USERDATA))
 			return false;
-		if (unlikely(READ_ONCE(vermeer_recovery)) &&
+		if (unlikely(!sector || sector == (SZ_32K >> SECTOR_SHIFT)) &&
 		    bio_op(bio) == REQ_OP_WRITE && bdev->bd_meta_info &&
 		    !strcmp(bdev->bd_meta_info->volname, "misc")) {
 			/* The bootloader message shares the first UFS block. */
 			if (!sector && bio->bi_iter.bi_size <= SZ_4K)
-				return false;
+				return !READ_ONCE(vermeer_recovery) &&
+				       !vermeer_android_recovery(bio);
 			/* Virtual A/B merge status starts at misc system space. */
-			if (READ_ONCE(vermeer_skyward_verified) &&
+			if (READ_ONCE(vermeer_recovery) && READ_ONCE(vermeer_skyward_verified) &&
 			    sector == (SZ_32K >> SECTOR_SHIFT) &&
 			    bio->bi_iter.bi_size == SZ_4K)
 				return false;
