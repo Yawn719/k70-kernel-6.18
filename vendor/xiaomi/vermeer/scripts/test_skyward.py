@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
+import hashlib
 import re
 import subprocess
 import tempfile
@@ -11,6 +12,96 @@ RECOVERY = Path(__file__).resolve().parents[1] / 'recovery'
 
 
 class SkywardTest(unittest.TestCase):
+    def test_ota_entry_point(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / 'update_engine_sideload'
+            original = root / 'update_engine_sideload.vermeer'
+            wrapper = (RECOVERY / 'vermeer-ota.sh').read_bytes()
+            (root / 'vermeer-ota.sh').write_bytes(wrapper)
+            (root / 'device.toml').touch()
+            script = (RECOVERY / 'vermeer-skyward.sh').read_text()
+            script = script.replace('/system/bin/', './').replace('/skyward/', './')
+            script = script.replace('cp /vermeer-ota.sh', 'cp ./vermeer-ota.sh')
+            digest = hashlib.sha256(b'tested').hexdigest()
+            entry = root / 'entry'
+            entry.write_text(re.sub(r'expected=[0-9a-f]{64}', 'expected=' + digest, script))
+            engine.write_bytes(b'unknown')
+            engine.chmod(0o755)
+            subprocess.run(['sh', entry], cwd=root, check=True)
+            self.assertEqual(engine.read_bytes(), b'unknown')
+            self.assertFalse(original.exists())
+            engine.write_bytes(b'tested')
+            for _ in range(2):
+                subprocess.run(['sh', entry], cwd=root, check=True)
+                self.assertEqual(original.read_bytes(), b'tested')
+                self.assertEqual(engine.read_bytes(), wrapper)
+                self.assertTrue(engine.stat().st_mode & 0o111)
+
+    def test_ota_writeback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = (RECOVERY / 'vermeer-ota.sh').read_text()
+            for prefix in ('/system/bin/', '/skyward/', '/dev/block/by-name/', '/sys/class/block/'):
+                script = script.replace(prefix, './')
+            script = script.replace('[ -b ', '[ -f ').replace('blockdev ', './mock-blockdev ')
+            entry = root / 'wrapper'
+            entry.write_text('getprop() { echo "$current"; }\n' + script)
+            engine = root / 'update_engine_sideload.vermeer'
+            engine.write_text(r'''#!/bin/sh
+printf '%s\n' "$@"
+cat plan >&2
+exit "$code"
+''')
+            engine.chmod(0o755)
+            tool = root / 'mock-blockdev'
+            tool.write_text('''#!/bin/sh
+case $1 in
+    --getro) cat "$2" ;;
+    --setrw) echo "${2##*/}" >> changed; echo 0 > "$2" ;;
+esac
+''')
+            tool.chmod(0o755)
+            parts = ('recovery', 'boot', 'init_boot', 'vendor_boot')
+            for slot in 'ab':
+                for part in parts:
+                    name = f'{part}_{slot}'
+                    node = root / ('node_' + name)
+                    node.mkdir()
+                    (node / 'uevent').write_text(f'PARTNAME={name}\n')
+                    (root / name).symlink_to(node / node.name)
+
+            def run(source='B', target='A', current='_b', code=0, success=True):
+                plan = f'source_slot: {source}\ntarget_slot: {target}\n' * 2
+                if success:
+                    plan += '[INFO] Update successfully applied, waiting to reboot.\n'
+                (root / 'plan').write_text(plan)
+                (root / 'changed').write_text('')
+                args = ['--payload=file:///sideload/package.zip', '--headers=one two']
+                result = subprocess.run(['sh', entry, *args], cwd=root, text=True,
+                                        env={'current': current, 'code': str(code), 'PATH': '/usr/bin:/bin'},
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), args)
+                self.assertIn(plan, result.stderr)
+                self.assertFalse(list(root.glob('.ota-*')))
+                return (root / 'changed').read_text().splitlines()
+
+            for slot in 'ab':
+                for part in parts:
+                    (root / f'{part}_{slot}').write_text('1\n')
+            self.assertEqual(run(code=7), [])
+            self.assertEqual(run(success=False), [])
+            self.assertEqual(run(current='_a'), [])
+            self.assertEqual(run(target='A\ntarget_slot: B'), [])
+            last = root / 'node_vendor_boot_a/uevent'
+            last.write_text('PARTNAME=misc\n')
+            self.assertEqual(run(), [])
+            last.write_text('PARTNAME=vendor_boot_a\n')
+            self.assertEqual(run(), ['node_' + part + '_a' for part in parts])
+            self.assertEqual(run(), [])
+            self.assertEqual(run('A', 'B', '_a'), ['node_' + part + '_b' for part in parts])
+
     def test_manifest(self):
         root = ET.parse(RECOVERY / 'vermeer-keymint.xml').getroot()
         self.assertEqual(root.get('type'), 'framework')
@@ -30,7 +121,7 @@ class SkywardTest(unittest.TestCase):
                              b'supplicant = "/vendor/bin/hw/wpa_supplicant"\r\n')
             script = (RECOVERY / 'vermeer-skyward.sh').read_text()
             entry = Path(tmp) / 'vermeer-skyward.sh'
-            entry.write_text(script.replace('/skyward/', './'))
+            entry.write_text(script.replace('/skyward/', './').replace('/system/bin/', './'))
             for _ in range(2):
                 subprocess.run(['sh', entry], check=True, cwd=tmp)
                 self.assertTrue((Path(tmp) / 'vermeer-wifi').stat().st_mode & 0o111)
@@ -165,6 +256,7 @@ umount() {
 umount() {
     echo "$1" >> calls
     [ ! -f busy ] || return 1
+    [ ! -f retained ] || return 0
     awk -v path="$1" '$5 != path' mountinfo > next
     mv next mountinfo
 }
@@ -222,6 +314,26 @@ umount() {
             (root / 'busy').touch()
             self.assertNotEqual(subprocess.run(cmd, cwd=root).returncode, 0)
             self.assertEqual(calls.read_text().splitlines(), ['/apex/com.android.vndk.v33'])
+
+            # Boot HAL must release its private F2FS mount before starting.
+            metadata = '80 54 259:0 / /metadata ro - f2fs /dev/block/sda16 ro\n'
+            calls.unlink()
+            info.write_text(metadata)
+            self.assertNotEqual(subprocess.run(cmd, cwd=root).returncode, 0)
+            self.assertEqual(calls.read_text().splitlines(), ['/metadata'])
+            (root / 'busy').unlink()
+            calls.unlink()
+            # Reject a stale mount even when umount reports success.
+            info.write_text(metadata)
+            (root / 'retained').touch()
+            self.assertNotEqual(subprocess.run(cmd, cwd=root).returncode, 0)
+            self.assertEqual(calls.read_text().splitlines(), ['/metadata'])
+            (root / 'retained').unlink()
+            calls.unlink()
+            info.write_text(mounts + metadata)
+            subprocess.run(cmd, cwd=root, check=True)
+            self.assertEqual(calls.read_text().splitlines()[-2:], ['/metadata', 'started'])
+            self.assertNotIn(' /metadata ', info.read_text())
 
     def test_boot_control_after_unmount(self):
         script = (RECOVERY / 'vermeer-skyward.sh').read_text()

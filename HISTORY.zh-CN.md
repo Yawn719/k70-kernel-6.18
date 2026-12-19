@@ -12,6 +12,11 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## 尚未提交
+
+- **Skyward 重新挂载 metadata 报忙**。OS4.0.2.0.XNKCNXM 的 B 槽 Recovery 中，metadata 块设备可写，只有 Boot HAL 保留了只读 F2FS 挂载。重启该服务后旧挂载释放，Boot Control 重新注册。启动脚本现主动释放独立挂载空间内的 `/metadata` 并复查。
+- **Skyward OTA 后恢复目标分区读写**。OS4.0.2.0.XNKCNXM 从 B 更新到 A 成功后，目标槽四个启动分区仍只读，Skyward 回刷 recovery_a 返回 EPERM。实机已确认可单独恢复这四个分区的读写，设置只读标志的进程尚未追踪。为已核对哈希的更新引擎加入同步收尾脚本，保留引擎退出码，避免旧日志触发操作。
+
 ## 启动与 OTA 修复记录
 
 - `33c101b54e1b` **Recovery 安装 OTA**。Skyward 切换到内存 VNDK 后，Boot HAL 独立挂载空间仍持有旧 APEX，导致 `unmount /mnt/system_ext: Device or resource busy`。在 [启动脚本](vendor/xiaomi/vermeer/recovery/vermeer-skyward.sh) 内先释放该空间的 VNDK v33，再释放 `/mnt/system_ext`。在 OS4.0.2.0.XNKCNXM 的 B 槽 Recovery 临时重启 Boot HAL 后，旧 loop 已释放，服务重新注册，重试通过 DownloadAction 和 FilesystemVerifierAction。重启进入新版调试内核的 Recovery 后，Boot HAL 正常注册，独立挂载空间已释放旧 APEX 和厂商挂载。

@@ -91,7 +91,7 @@ def board_tree(tree, dtb):
 
 RECOVERY = Path(__file__).resolve().parent / "vendor/xiaomi/vermeer/recovery"
 RECOVERY_FILES = {name: RECOVERY / name for name in (
-    "vermeer-keymint.xml", "vermeer-skyward.rc", "vermeer-skyward.sh",
+    "vermeer-keymint.xml", "vermeer-skyward.rc", "vermeer-skyward.sh", "vermeer-ota.sh",
 )}
 # Non-executable in the shared ramdisk. Only Skyward stages a runnable copy.
 RECOVERY_FILES["vermeer-boot-busybox"] = RECOVERY.parent / "anykernel/tools/busybox"
