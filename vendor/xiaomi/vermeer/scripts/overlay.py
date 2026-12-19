@@ -122,19 +122,6 @@ def place_composer(text):
     return service.replace(old, "    writepid /dev/cpuset/foreground/tasks") + sep + rest
 
 
-def perf_boost_config(stock):
-    # The USB gadget can stay in MTP mode for the entire ADB connection.
-    # 0x1086 holds two CPU floors, sched_boost and a 0-5 background mask
-    # for that whole interval, even with no transfers. Keep all other hints.
-    if hashlib.sha256(stock).hexdigest() != (
-            "e902d1905d6ce22bb62605855f73bc72553cc939ecf11d01ec9acc532c78f25d"):
-        raise ValueError("Unexpected OS4.0.2 Kalama perf boost configuration")
-    mtp = b'Id="0x00001086" Enable="true" Target="kalama"'
-    if stock.count(mtp) != 1:
-        raise ValueError("Missing or ambiguous Kalama MTP hint")
-    return stock.replace(mtp, mtp.replace(b'"true"', b'"false"'))
-
-
 def configure_os402(root, read, props):
     # Keep the official fingerprint, patch level, radio and recovery properties.
     # Only transplant the Vermeer graphics overrides and board-specific tail.
@@ -201,10 +188,6 @@ def vendor_config(image, root):
     props = read("/build.prop").decode()
     if "ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM" in props.splitlines():
         configure_os402(root, read, props)
-        # Inherit vendor_configs_file, ownership and mode from the fstab.
-        boost = root / "perfboostsconfig.xml"
-        subprocess.run(["cp", "-a", root / "fstab.qcom", boost], check=True)
-        boost.write_bytes(perf_boost_config(read("/etc/perf/perfboostsconfig.xml")))
         composer_rc = root / "composer.rc"
         composer_rc.write_text(place_composer(composer_rc.read_text()))
 

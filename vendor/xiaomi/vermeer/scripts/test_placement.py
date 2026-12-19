@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import unittest
-from unittest.mock import patch
 
-from overlay import perf_boost_config, perf_ready_action, place_composer, placement_action
+from overlay import perf_ready_action, place_composer, placement_action
 
 
 class PlacementTest(unittest.TestCase):
@@ -34,21 +33,6 @@ class PlacementTest(unittest.TestCase):
         self.assertEqual(command.split(), [
             'setprop', 'vendor.post_boot.parsed', '${vendor.post_boot.parsed:-1}',
         ])
-
-    @patch('overlay.hashlib.sha256')
-    def test_disable_only_kalama_mtp(self, digest):
-        digest.return_value.hexdigest.return_value = (
-            'e902d1905d6ce22bb62605855f73bc72553cc939ecf11d01ec9acc532c78f25d')
-        mtp = b'Id="0x00001086" Enable="true" Target="kalama"'
-        other = mtp.replace(b'1086', b'1097') + mtp.replace(b'kalama', b'other')
-        self.assertEqual(perf_boost_config(other + mtp), other + mtp.replace(b'true', b'false'))
-        for invalid in (other, mtp + mtp):
-            with self.assertRaisesRegex(ValueError, 'Missing or ambiguous'):
-                perf_boost_config(invalid)
-
-    def test_reject_unrecognized_boost_xml(self):
-        with self.assertRaisesRegex(ValueError, 'Unexpected OS4'):
-            perf_boost_config(b'<Config Id="0x00001086" Enable="true" Target="kalama"/>')
 
     def test_only_composer_moves(self):
         header = 'service vendor.qti.hardware.display.composer /vendor/bin/hw/composer\n'
