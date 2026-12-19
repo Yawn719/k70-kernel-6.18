@@ -8,10 +8,12 @@
 #include <linux/sched/topology.h>
 #include <linux/sysctl.h>
 #include <linux/vermeer_perf.h>
+#include <linux/workqueue.h>
 
 static DEFINE_MUTEX(perf_lock);
 static int boost_mode __read_mostly;
 static unsigned int votes[3];
+static bool release_pending;
 
 static int update_boost(int value)
 {
@@ -29,6 +31,7 @@ static int update_boost(int value)
 			return -EOVERFLOW;
 		votes[value - 1]++;
 	}
+	release_pending = false;
 	for (i = 0; i < ARRAY_SIZE(votes); i++)
 		if (votes[i])
 			break;
@@ -90,12 +93,80 @@ struct perf_limit {
 
 static struct perf_limit limits[NR_CPUS];
 
+/* Only match the Kalama launcher transition observed on Vermeer. */
+static pid_t little_writer;
+static unsigned long little_written;
+
+static bool launcher_limits(int middle)
+{
+	int cpu;
+
+	if (boost_mode || nr_cpu_ids != 8)
+		return false;
+	for (cpu = 0; cpu < nr_cpu_ids; cpu++) {
+		struct freq_qos_request *req = limits[cpu].req;
+		int floor = cpu < 3 ? 1555200 : cpu < 7 ? middle : 0;
+
+		if (!freq_qos_request_active(&req[0]) || !freq_qos_request_active(&req[1]) ||
+		    req[0].pnode.prio != floor || req[1].pnode.prio != FREQ_QOS_MAX_DEFAULT_VALUE)
+			return false;
+	}
+	return true;
+}
+
+static void release_launcher_floor(struct work_struct *work);
+static DECLARE_DELAYED_WORK(launcher_work, release_launcher_floor);
+
+static void release_launcher_floor(struct work_struct *work)
+{
+	int cpu;
+
+	guard(mutex)(&perf_lock);
+	/* A newer transition may have requeued this work while we waited. */
+	if (!release_pending || delayed_work_pending(&launcher_work))
+		return;
+	release_pending = false;
+	if (!launcher_limits(0))
+		return;
+	for (cpu = 0; cpu < 3; cpu++)
+		freq_qos_update_request(&limits[cpu].req[0], FREQ_QOS_MIN_DEFAULT_VALUE);
+}
+
+/*
+ * PERFD-SERVER can fail to reset the little cluster after dropping the
+ * middle floor ~720 ms later. Never time out a standalone frequency vote.
+ * The comm check narrows the workaround, it does not grant write access.
+ */
+static void track_launcher_floor(const int *values, bool paired)
+{
+	char comm[TASK_COMM_LEN];
+
+	if (nr_cpu_ids != 8)
+		return;
+	get_task_comm(comm, current);
+	if (values[0] >= 0 || values[1] >= 0 || values[2] >= 0) {
+		little_writer = 0;
+		if (values[0] == 1555200 && values[1] == 1555200 && values[2] == 1555200 &&
+		    !strcmp(comm, "PERFD-SERVER")) {
+			little_writer = current->pid;
+			little_written = jiffies;
+		}
+	} else if (paired && little_writer == current->pid &&
+		   time_before(jiffies, little_written + 2 * HZ) && launcher_limits(0)) {
+		little_writer = 0;
+		release_pending = true;
+		mod_delayed_work(system_wq, &launcher_work, 5 * HZ);
+	}
+}
+
 static int policy_event(struct notifier_block *nb, unsigned long event, void *data)
 {
 	struct cpufreq_policy *policy = data;
 	int cpu, ret;
 
 	guard(mutex)(&perf_lock);
+	release_pending = false;
+	little_writer = 0;
 	for_each_cpu(cpu, policy->related_cpus) {
 		struct freq_qos_request *req = limits[cpu].req;
 
@@ -169,6 +240,7 @@ static ssize_t limit_store(struct kobject *kobj, struct kobj_attribute *attr,
 	char *copy __free(kfree) = NULL;
 	bool upper = attr == &cpu_max_freq;
 	int values[NR_CPUS], cpu, ret;
+	bool paired;
 
 	if (memchr(buf, '\0', count))
 		return -EINVAL;
@@ -185,6 +257,8 @@ static ssize_t limit_store(struct kobject *kobj, struct kobj_attribute *attr,
 	for_each_present_cpu(cpu)
 		if (values[cpu] >= 0 && !freq_qos_request_active(&limits[cpu].req[upper]))
 			return -ENODEV;
+	release_pending = false;
+	paired = !upper && little_writer && launcher_limits(1536000);
 	for_each_present_cpu(cpu) {
 		if (values[cpu] < 0)
 			continue;
@@ -192,6 +266,8 @@ static ssize_t limit_store(struct kobject *kobj, struct kobj_attribute *attr,
 		if (ret < 0)
 			return ret;
 	}
+	if (!upper)
+		track_launcher_floor(values, paired);
 	return count;
 }
 

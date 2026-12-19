@@ -2,6 +2,7 @@
 """Round-trip checks for Vermeer boot artifacts, without a connected phone."""
 import argparse
 import ctypes
+import hashlib
 from pathlib import Path
 import re
 import struct
@@ -87,6 +88,11 @@ def verify_ota_slots(out, boot, vendor, overlay, init_image):
     if (overlay == out / "gki-ddk-assets/vendor-overlay.erofs" and
             read("hevc-init.rc").count(perf_ready_action().encode()) != 1):
         raise ValueError("Expected one guarded Vermeer perf post-boot action")
+    if (overlay == out / "gki-ddk-assets/vendor-overlay.erofs" and
+            b"ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM" in read("build.prop").splitlines()):
+        if hashlib.sha256(read("perfboostsconfig.xml")).hexdigest() != (
+                "c5fa813557b665ab3f5458ac3ac90eb652a6a212caf797c764eda88484da4caf"):
+            raise ValueError("Unexpected Kalama MTP boost overlay")
     rc = read("bt_qti.rc")
     if (b"android.hardware.boot@" in rc or
             b"vendor.bluetooth-btlinux /vendor/bin/hw/vendor.xiaomi.hardware.mimd@2.0-service" not in rc or

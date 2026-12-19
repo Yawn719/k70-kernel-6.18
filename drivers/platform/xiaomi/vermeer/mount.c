@@ -138,6 +138,37 @@ static int vermeer_bind_verified(const char *src_path, const char *dst_path)
 	return ret;
 }
 
+static void vermeer_bind_config(struct file *file, const char *path, const char *source,
+				loff_t size, const u8 *expected)
+{
+	u8 *buf __free(kvfree) = NULL;
+	u8 digest[SHA256_DIGEST_SIZE];
+	loff_t pos = 0;
+
+	buf = kvmalloc(size, GFP_KERNEL);
+	if (!buf || kernel_read(file, buf, size, &pos) != size)
+		return;
+	sha256(buf, size, digest);
+	if (!memcmp(digest, expected, sizeof(digest)))
+		vermeer_bind_verified(source, path);
+}
+
+static void vermeer_bind_perf_config(void)
+{
+	static const char path[] = "/vendor/etc/perf/perfboostsconfig.xml";
+	static const u8 os402[SHA256_DIGEST_SIZE] = {
+		0xe9, 0x02, 0xd1, 0x90, 0x5d, 0x6c, 0xe2, 0x2b,
+		0xb6, 0x26, 0x05, 0x85, 0x5f, 0x73, 0xbc, 0x72,
+		0x55, 0x3c, 0xc9, 0x39, 0xec, 0xf1, 0x1d, 0x01,
+		0xec, 0x9a, 0xcc, 0x53, 0x2c, 0x78, 0xf2, 0x5d,
+	};
+	struct file *file __free(fput) = filp_open(path, O_RDONLY, 0);
+
+	if (!IS_ERR(file) && i_size_read(file_inode(file)) == 50232)
+		vermeer_bind_config(file, path, VERMEER_FSTAB_MOUNT "/perfboostsconfig.xml",
+				    50232, os402);
+}
+
 /* A different ODM policy may describe different devices or HALs. */
 static void vermeer_bind_audio_policy(void)
 {
@@ -155,11 +186,8 @@ static void vermeer_bind_audio_policy(void)
 		0xb2, 0xa5, 0x0c, 0x6e, 0x9e, 0xcf, 0xf4, 0xc8,
 	};
 	struct file *file __free(fput) = filp_open(path, O_RDONLY, 0);
-	u8 *buf __free(kvfree) = NULL;
-	u8 digest[SHA256_DIGEST_SIZE];
 	const u8 *expected;
 	loff_t size;
-	loff_t pos = 0;
 
 	if (IS_ERR(file))
 		return;
@@ -170,12 +198,8 @@ static void vermeer_bind_audio_policy(void)
 		expected = os402;
 	else
 		return;
-	buf = kvmalloc(size, GFP_KERNEL);
-	if (!buf || kernel_read(file, buf, size, &pos) != size)
-		return;
-	sha256(buf, size, digest);
-	if (!memcmp(digest, expected, sizeof(digest)))
-		vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/audio_policy_configuration.xml", path);
+	vermeer_bind_config(file, path, VERMEER_FSTAB_MOUNT "/audio_policy_configuration.xml",
+			    size, expected);
 }
 
 struct vermeer_bind_entry {
@@ -428,6 +452,7 @@ static int vermeer_bind_vendor_fstab(void)
 
 	if (ret)
 		return ret;
+	vermeer_bind_perf_config();
 	for (i = 0; i < ARRAY_SIZE(vermeer_route_b_binds); i++) {
 		int brc = vermeer_bind_verified(vermeer_route_b_binds[i].src,
 						vermeer_route_b_binds[i].dst);
