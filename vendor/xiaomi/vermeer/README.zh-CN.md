@@ -65,9 +65,13 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 启动后检查 `/dev/cpuset/<组名>/cpus`，切换应用时对照 `/proc/<pid>/task/<tid>/cpuset` 与 `status` 的 `Cpus_allowed_list`。范围只限定可选 CPU，实际放置还要查看 `sched_switch`。此兼容处理只恢复分组，原厂脚本后面的其他命令仍可能跳过。
 
+在该版 vendor 上，`composer.rc` 将负责逐帧提交的 Composer3 放入普通 `foreground` 组。它可以使用 0–7 核，避免受 `system-background` 的 0–3 核限制。只改服务启动时的 cpuset，保留原有调度优先级和分配器配置。用 `pidof vendor.qti.hardware.display.composer-service` 获取进程号，检查各线程的 `cpuset`。实机对照中合成准备耗时降低，平均帧率没有明显提高。
+
 当 EGL 为 ANGLE、Vulkan 为 Freedreno 且 HWUI 启用 Vulkan 时，init 保留显式的 `debug.renderengine.backend`。系统与 vendor 版本同时为 `OS4.0.2.0.XNKCNXM` 时，默认设置 `debug.renderengine.graphite_desktop_optin=true`，用 `backend=default` 让该版 SurfaceFlinger 选择 Vulkan Graphite。其他版本继续使用 `skiavkthreaded`，避免切换到曾在纹理预热时退出的 GL 后端。要明确选回 Vulkan Ganesh，在 init 选择后端之前指定 `debug.renderengine.backend=skiavkthreaded`。
 
 用 `adb shell dumpsys SurfaceFlinger | grep 'RE Vulkan'` 核实实际后端。相同设置列表滑动测试中，Ganesh 在每帧提交 GPU 后调用两次 `ShaderCache::store`，Graphite 消除了这组重复调用。比较 Perfetto 中主屏 `drawLayersInternal` 耗时和设置图层 FrameTimeline 的实际呈现间隔，另测冷启动、模糊、HDR 和投屏。排查预热退出时保留 EGL、纹理分配及 RenderEngine 日志。
+
+在设置主页来回滑动，用 Perfetto 采集 `android.surfaceflinger.frametimeline` 和 `linux.ftrace` 的 `gfx`、`view` 类别。用 `trace_processor query scroll.pftrace -f vendor/xiaomi/vermeer/scripts/scroll_frames.sql` 分别查看跟手滑动 `AppScroll` 和惯性滚动 `AppFling`。查询用 `display_frame_token` 匹配实际显示帧，排除丢弃帧，按应用开始绘制的时间归入手势，按显示帧结束时间计算帧间隔。只统计至少两帧的手势。比较时保持滑动距离、方向和列表位置一致，避免将回弹或停顿计作连续滚动。
 
 相机覆盖层将 `numPCRsBeforeStreamOn` 调为 3，比较相同场景下首次与再次启动的预览帧间隔。
 

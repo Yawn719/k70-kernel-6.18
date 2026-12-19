@@ -79,6 +79,17 @@ def graphics_tail(tail):
     )))
 
 
+def place_composer(text):
+    # Route-B handles every client-composed frame. Keep it out of the 0-3
+    # system-background mask without pinning its Binder threads to big CPUs.
+    service, sep, rest = text.partition("\n\n")
+    old = "    writepid /dev/cpuset/system-background/tasks"
+    if (not service.startswith("service vendor.qti.hardware.display.composer ") or
+            service.splitlines().count(old) != 1):
+        raise ValueError("Unexpected Composer3 cpuset declaration")
+    return service.replace(old, "    writepid /dev/cpuset/foreground/tasks") + sep + rest
+
+
 def configure_os402(root, read, props):
     # Keep the official fingerprint, patch level, radio and recovery properties.
     # Only transplant the Vermeer graphics overrides and board-specific tail.
@@ -145,6 +156,8 @@ def vendor_config(image, root):
     props = read("/build.prop").decode()
     if "ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM" in props.splitlines():
         configure_os402(root, read, props)
+        composer_rc = root / "composer.rc"
+        composer_rc.write_text(place_composer(composer_rc.read_text()))
 
     # Route-B binds a service, its init declaration and its VINTF fragment.
     # Stop before packaging if the vendor layout doesn't match those paths.

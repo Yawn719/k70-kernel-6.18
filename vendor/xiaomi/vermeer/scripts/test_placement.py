@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import unittest
 
-from overlay import placement_action
+from overlay import place_composer, placement_action
 
 
 class PlacementTest(unittest.TestCase):
@@ -18,3 +18,14 @@ class PlacementTest(unittest.TestCase):
             ['write', '/dev/cpuset/system-background/cpus', '0-3'],
             ['write', '/dev/cpuset/foreground/boost/cpus', '4-7'],
         ])
+
+    def test_only_composer_moves(self):
+        header = 'service vendor.qti.hardware.display.composer /vendor/bin/hw/composer\n'
+        group = '    writepid /dev/cpuset/system-background/tasks\n'
+        tail = ('    writepid /sys/kernel/reserve_pool/pid\n\n'
+                'service vendor.vermeer.allocator-hidl4 /vendor/bin/allocator\n' + group)
+        self.assertEqual(place_composer(header + group + tail),
+                         header + '    writepid /dev/cpuset/foreground/tasks\n' + tail)
+        for invalid in (header + tail, header + group * 2 + tail, tail):
+            with self.assertRaises(ValueError):
+                place_composer(invalid)
