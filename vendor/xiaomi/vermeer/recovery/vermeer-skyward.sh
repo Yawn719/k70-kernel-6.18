@@ -87,12 +87,17 @@ if [ "$1" = boot-hal ]; then
     init=$(readlink /proc/1/ns/mnt)
     [ -n "$self" ] && [ -n "$init" ] && [ "$self" != "$init" ] || exit 1
     /skyward/vermeer-boot/busybox awk '/ shared:/ { exit 1 }' /proc/self/mountinfo
-    for path in /vendor/firmware /vendor/firmware_mnt /vendor; do
-        if grep -q " $path " /proc/self/mountinfo; then
+    # The private APEX mount can outlive Skyward's switch to the RAM copy.
+    # Drop the inherited loop before its system_ext backing mount.
+    for path in /vendor/firmware /vendor/firmware_mnt /vendor \
+                /apex/com.android.vndk.v33 /mnt/system_ext; do
+        if grep -Fq " $path " /proc/self/mountinfo; then
             umount "$path"
         fi
     done
-    /skyward/vermeer-boot/busybox awk '$5 == "/vendor" { exit 1 }' /proc/self/mountinfo
+    /skyward/vermeer-boot/busybox awk '
+        $5 == "/vendor" || $5 == "/apex/com.android.vndk.v33" || $5 == "/mnt/system_ext" { exit 1 }
+    ' /proc/self/mountinfo
     [ -r /system/lib64/hw/android.hardware.boot@1.0-impl-1.2-qti.so ] || exit 1
     exec /skyward/vermeer-boot/boot-hal
 fi

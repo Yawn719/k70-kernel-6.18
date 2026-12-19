@@ -184,7 +184,9 @@ umount() {
             mounts = ('1 1 0:2 / / rw master:1 - rootfs\n'
                       '2 1 253:5 / /vendor ro - erofs\n'
                       '3 2 259:35 / /vendor/firmware ro - vfat\n'
-                      '4 2 259:35 / /vendor/firmware_mnt ro - vfat\n')
+                      '4 2 259:35 / /vendor/firmware_mnt ro - vfat\n'
+                      '5 1 7:0 / /apex/com.android.vndk.v33 ro - ext4 /dev/block/loop0 ro\n'
+                      '6 1 253:4 / /mnt/system_ext ro - erofs\n')
             cmd = ['sh', '-c', mocks + script, 'stage', 'boot-hal']
             calls = root / 'calls'
             ns = root / 'self/ns/mnt'
@@ -206,7 +208,20 @@ umount() {
             subprocess.run(cmd, cwd=root, check=True)
             self.assertIn('awk', (root / 'applets').read_text().splitlines())
             self.assertEqual(calls.read_text().splitlines(), [
-                '/vendor/firmware', '/vendor/firmware_mnt', '/vendor', 'started', 'started'])
+                '/vendor/firmware', '/vendor/firmware_mnt', '/vendor',
+                '/apex/com.android.vndk.v33', '/mnt/system_ext', 'started', 'started'])
+            # Restart after Skyward switched to RAM.
+            info.write_text(mounts.replace('7:0', '7:8').replace('loop0', 'loop1'))
+            calls.unlink()
+            subprocess.run(cmd, cwd=root, check=True)
+            self.assertEqual(calls.read_text().splitlines()[-3:], [
+                '/apex/com.android.vndk.v33', '/mnt/system_ext', 'started'])
+            # A busy inherited APEX must prevent startup and further unmounts.
+            info.write_text(''.join(mounts.splitlines(keepends=True)[4:]))
+            calls.unlink()
+            (root / 'busy').touch()
+            self.assertNotEqual(subprocess.run(cmd, cwd=root).returncode, 0)
+            self.assertEqual(calls.read_text().splitlines(), ['/apex/com.android.vndk.v33'])
 
     def test_boot_control_after_unmount(self):
         script = (RECOVERY / 'vermeer-skyward.sh').read_text()
