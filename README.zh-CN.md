@@ -1,10 +1,10 @@
 # Redmi K70（Vermeer）Android 17 内核
 
-[English](README.md) · [维护规则](AGENTS.md) · [外部模块与 HAL](vendor/xiaomi/vermeer/README.zh-CN.md) · [板级配置](arch/arm64/configs/vermeer/) · [平台驱动](drivers/platform/xiaomi/vermeer/)
+[English](README.md) · [维护规则](AGENTS.md) · [变更历史](HISTORY.zh-CN.md) · [外部模块与 HAL](vendor/xiaomi/vermeer/README.zh-CN.md) · [板级配置](arch/arm64/configs/vermeer/) · [平台驱动](drivers/platform/xiaomi/vermeer/)
 
 本项目将 Redmi K70 的 SM8550（Kalama）平台适配移植到 [Android Common Kernel 6.18.68](https://android.googlesource.com/kernel/common/+/32ad3c73f56946fe24e5d5c8a52c197b171d0692)。主要验证输入为国行官方全量 OTA `OS4.0.2.0.XNKCNXM`。内核采用 4 KiB 页面，Android 17 KMI 代数为 6。
 
-**使用前请确认版本。** 旧版 6.18.68 曾在该 ROM 的 B 槽完成启动。重构后的镜像仍需实机复测。当前没有新版 A 槽、恢复模式、OTA 升级或用户数据解密的实机结论。[历史启动记录](reference/boot-proof.txt) 属于早期 6.18.32 构建，不能用来证明新镜像可启动。
+**使用前请核对 ROM、目标槽和三份启动镜像的来源。** 编译及镜像校验无法确认实机启动、解密或 OTA 合并结果。请按第 6 节逐项验证。
 
 ## 1. 从官方全量 OTA 构建
 
@@ -102,10 +102,8 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 - 从原厂 vendor_boot 的 `first_stage_ramdisk/fstab.qcom` 生成挂载表，保留逻辑分区的 AVB 标志。打包时去掉板级树中会覆盖 ramdisk 的 DT fstab，官方模式不强制 `androidboot.fstab_suffix`。`persist` 与 `qmcs` 留到第二阶段挂载。
 - 首阶段移除 `/metadata`、`/data` 和 `qmcs` 的 `formattable`。第二阶段沿用匹配的 F2FS 加密、密钥目录和 `inlinecrypt` 策略。默认 `ALLOW_USERDATA_FORMAT=0`。手工开启格式化选项可能导致挂载失败时丢失全部数据，且会随镜像持续生效。
 - Skyward Recovery 通过 `enable_touch_raw` 写入 `0` 选择 Goodix 已使用的直接坐标上报模式，驱动拒绝开启原始帧。`msm_drm.dsi_display0` 只读参数保留引导程序传入的面板名。`verify-boot` 检查 N11 面板在 `/soc/qcom,mdss_mdp@ae00000/` 下的原厂路径和背光上限。
-- 调试版和发布版均关闭 Linux 企鹅。ABL 厂标不变。N11 的 MSM DRM 就绪后，[首屏](drivers/platform/xiaomi/vermeer/bootscreen.c) 显示内核版本和最近 44 条匹配的启动日志摘要。蓝色表示信息，绿色表示就绪，黄色表示警告，红色表示错误。只展示预选文本和时间，避免公开命令行、地址和设备标识。首帧从最近 4096 条记录中提取摘要，提交后立即补读，再每 40 ms 检查新日志，用户空间接管显示、挂起或满 30 秒后停止更新。初始化失败时回退到原 DRM 客户端。
-- N11 在探测时拉低有效低电平的 GPIO 133，保持复位至 DSI 主机和供电就绪，与面板下电后再次启用的起始状态一致。随后仍按原厂高、低、高序列复位（11、1、11 ms）。调试版可在内核日志中用 `K70DISP: N11` 对照首次启动与 Android 重新启用时的复位状态、点亮命令和首次亮度更新。命令成功不代表屏幕实际发光。
-- 首屏使用 1440×3200 双缓冲，按实际行跨度绘制完整帧后同步提交。N11 第一次启用时等待首帧同步提交后点亮，等待上限 80 ms，正常唤醒不增加这段等待。实机验证需同时观察冷启动、热重启及进入 Recovery 时的首帧和画面交接。
-- 关机或重启时，最后一个 DRM 用户退出后若能读到 init 的关机标记，切换到关机日志，最多刷新 15 秒。内核在关闭设备前还会尝试提交一次关机、停机或重启摘要。显示仍由用户空间持有、设备挂起或驱动不可用时跳过，不强制占用显示或延长画面停留时间。
+- [首屏](drivers/platform/xiaomi/vermeer/bootscreen.c) 显示内核版本和最近 44 条日志摘要。蓝、绿、黄、红分别表示信息、就绪、警告和错误。启动画面在用户空间接管显示、挂起或满 30 秒后停止更新。关机日志需要 init 关机标记和可用的显示设备，最多刷新 15 秒。
+- 首屏黑屏时，对照调试版日志中的 `K70DISP: N11`，检查复位、点亮命令和首次亮度更新。分别观察冷启动、热重启和进入 Recovery 的首帧及画面交接。
 - [storage.c](drivers/platform/xiaomi/vermeer/storage.c) 在验证 vendor fstab 前保护 `userdata`，Android 通过校验并解除 `userdata` 写保护后，允许向 `misc` 起点写入单段 4 KiB 的 `boot-recovery` 消息。普通进入 Recovery 可不带参数。系统恢复出厂设置可在 `recovery\n` 后指定 `--wipe_data`、`--format_data` 或 `--prompt_and_wipe_data` 之一，可附带原因、语言、关机和保留 memtag 模式选项。仍拒绝混合清除命令、更新参数及非零 A/B 尾部。若初始 ramdisk 同时包含可执行的 `/system/bin/recovery` 和常规文件 `/system/etc/recovery.fstab`（路径不经过符号链接），允许 Recovery 从 `misc` 分区起点写入最多 4 KiB，以便 Skyward 同步启动控制消息（BCB）。整盘路径仍受保护。实机仍需检查 Boot Control 成功标记、恢复流程和加密数据读写。
 
 ### Skyward 0.3.0-onyx.1
@@ -114,13 +112,12 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 
 - Skyward 挂载系统、厂商分区及 VNDK v33 后，`pd-mapper` 为电池驱动提供服务发现，`qseecomd` 注册监听器。`vendor.sys.listeners.registered=true` 后启动 KeyMint。依赖文件最多等待 20 秒。可用 `getprop init.svc.vermeer-keymint` 查看进程状态。在 Skyward 打开「解密」页，按原有流程验证凭据。服务注册成功并不保证数据已挂载。
 - Recovery 从只读 EROFS 获取 WCN7850 固件，在内存中的设备配置里跳过旧版 Goodix 和 WLAN 模块及 CNSS 写入。Wi-Fi 使用内建 ath12k 和 Skyward 自带的 supplicant 启动流程。
-- Skyward 在 ZIP 脚本完成后通过 Boot Control 查询下次启动槽。`vermeer-hwmanager` 将当前 ROM 的 `hwservicemanager`、高通 Boot Control 1.2 服务及缺少的依赖复制到内存，补齐 Recovery 的 HIDL 声明和服务上下文。基础 VINTF 清单缺失或为空时，脚本在同一内存文件系统的暂存目录写完 XML，再原子替换目标文件，避免解密前依赖 `/data/local/tmp`。已有非空清单保持不变。管理器就绪后，`vermeer-boot-hal` 使用随包 BusyBox 创建单向接收挂载事件的独立挂载命名空间，用同一份 BusyBox 的 `awk` 检查挂载传播状态，仅在隔离空间内按顺序卸载厂商固件子挂载和 `/vendor`，让 HIDL 加载 Recovery 自带的高通实现。隔离或卸载失败时停止启动该服务，Skyward 主进程的挂载保持不变。可检查 `getprop hwservicemanager.ready` 和 Skyward CLI 的 `slot` 输出。当前槽与下次启动槽可能不同，查询失败时不要根据当前槽推断回刷目标。该服务不自动刷写分区。
-- 安装官方 OTA 前，Skyward 会移开固件子挂载并卸载 `/vendor`。为避免 `Device or resource busy`，启动脚本从当前 ROM 将 `pd-mapper`、`qseecomd`、KeyMint、`wpa_supplicant` 及所需库复制到 `/skyward` 内存目录，校验链接依赖后再启动。Wi-Fi 仍由 Skyward 管理。若更换 ROM，需核对 `qseecomd` 动态加载的监听库，并检查这些进程的 `/proc/<pid>/maps` 不再引用 `/vendor`、VNDK 或 `/mnt/system`。安装脚本不会强制卸载分区。
-- 四个程序就绪后，`vermeer-vndk` 检查 `/apex/com.android.vndk.v33` 是否由 `system_ext` 上的只读 APEX 支撑。它按原偏移和长度另建只读内存副本，比较文件和 `libbase.so` 后正常卸载旧挂载并切换到副本，释放 `/mnt/system_ext`。OS4.0.2.0 下共额外占用约 55 MiB 内存。
-- Virtual A/B 合并状态位于 `misc` 偏移 32 KiB。Android 在 PID 1 完成 vendor fstab 校验后只读保存该 4 KiB 块。只允许同一分区在该偏移提交单段、恰好 4 KiB 的普通写入，要求消息版本为 2、魔数为 `0x56740ab0`、合并状态为 0–4、来源槽为 0 或 1，且从第 8 字节起与保存值一致。读取失败时继续保护该块。Skyward 沿用配置和 fstab 双重校验后的单块写入规则。丢弃、跨块和整盘写入仍受保护。若出现 `Engine(7)`，检查 `/skyward/run/update_engine.log` 和快照状态，不要手工清除快照或切换到安装未完成的目标槽。
-- 若 `Engine(7)` 前出现 `Can't open COW device: /dev/block/dm-N: No such file or directory`，检查同一条映射的设备号和内核中的 `Vermeer: timed out waiting for`。即使分到新的次设备号，映射完成也可能早于 ueventd 创建节点。仅在 Skyward 配置和 fstab 均通过校验时，内建 device-mapper 循环分配动态次设备号，并在 `-cow-img` 或 `-cow` 映射恢复后、返回用户空间前等待对应块设备节点，核对主次设备号，等待上限 1 秒。超时记录告警，不代建节点、不伪造安装成功。普通 Android 不等待。
+- ZIP 安装完成后，用 Skyward CLI 的 `slot` 核对下次启动槽。查询失败时检查 `getprop hwservicemanager.ready` 和 `getprop init.svc.vermeer-boot-hal`。不要按当前槽推断回刷目标。Boot HAL 仅在独立挂载空间内释放挂载，不自动刷写分区。
+- 安装失败时先查 `/skyward/run/recovery.log`，再查 `/skyward/run/update_engine.log` 的首个错误。遇到 `Device or resource busy`，检查服务的 `/proc/<pid>/maps`、`mountinfo` 和 `/sys/block/loop*/loop/backing_file`。VNDK v33 的内存副本约占 55 MiB，确认 Boot HAL 未保留指向 `/mnt/system_ext` 的旧 APEX。不要强制卸载。
+- 遇到 `Engine(7)`，若前面有 `Can't open COW device`，核对映射的主次设备号和内核日志中的 `Vermeer: timed out waiting for`。检查快照和合并状态，不要手删快照或切到安装未完成的槽。合并状态写入仅限 `misc` 偏移 32 KiB 处经校验的单个 4 KiB 块。
+- 若 `Engine(5)` 前出现 `Failed to switch xbl boot partition`，检查目标 XBL 所在磁盘的 `/sys/block/<磁盘>/device/scsi_generic`、对应的 `/dev/sg*` 和 `/dev/ufs-bsg*`。写入进度达到 100% 后仍需确认安装结果和下次启动槽。
 - Skyward 自行挂载 vendor，无法触发 Android 首阶段的 fstab 校验回调。内核在用户空间启动前同时核对设备配置和 `/system/etc/recovery.fstab` 的 SHA-256。两者匹配才允许通过 `userdata` 分区节点写入和丢弃块，保留整盘写保护，避免 F2FS 挂载后因写回失败停止。已验证的 Skyward 可从菜单手动清除数据，系统下发的命令由 Recovery 解析执行。**执行清除可能永久删除 A/B 共用数据。** 挂载失败时仍不会自动格式化。若出现 `unknown Skyward fstab`，请停止对数据分区的操作。
-- Skyward 保留 N11 原生 120 Hz 扫描，不再在启动时强制切换至 60 Hz。降频未解决局部闪线。检测到 Skyward 配置文件时，N11 四通道命令模式使用原厂 DTBO 条目 53 的 `timing@1` 链路参数。调试版可在 `K70DISP` 日志中核对每通道 1.2 Gbit/s 和 PHY 时序 `[00 27 0a 0a 1b 25 0a 0b 0a 02 04 00 20 0f]`。对静止画面闪线的影响尚待实机确认。
+- Skyward 保留 N11 原生 120 Hz 扫描。检测到 Skyward 配置文件时，N11 四通道命令模式使用原厂 DTBO 条目 53 的 `timing@1` 链路参数。调试版可在 `K70DISP` 日志中核对每通道 1.2 Gbit/s 和 PHY 时序 `[00 27 0a 0a 1b 25 0a 0b 0a 02 04 00 20 0f]`。对静止画面闪线的影响尚待实机确认。
 - `CONFIG_RTC_DRV_PM8XXX=y` 配合 PMK8550 的 `rtc@6100` 提供 `/sys/class/rtc/rtc0/since_epoch`。Skyward 可读取硬件计数并结合 `persist` 上的 `time/ats_2` 偏移校时。设备树不启用 `allow-set-time`。验证时比较 `date +%s` 与可信时钟，硬件计数与校正后的系统时间可能不同。 若偏移已过期，即使 `rtc0` 注册成功也可能显示错误日期。可用 `since_epoch`（秒）加 `ats_2`（小端 64 位毫秒偏移）除以 1000 后的值复核。安装包不会修改 `persist` 或 `/data/vendor/time`。
 - N11 驱动在探测到 `/skyward/device.toml` 时使用初始亮度 200，减小启动时与界面亮度的差值。其他环境仍为 2048。
 
@@ -163,12 +160,12 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 
 ## 5. 配置与板级代码如何组织
 
-设备提交已重放到上游提交 `32ad3c73f56946fe24e5d5c8a52c197b171d0692`。维护时用这个提交作为比较基线。仓库仍有必要的公共接口和驱动移植差异，关闭板级开关不等于恢复整棵原生 ACK 源码。
+[基线检查](vendor/xiaomi/vermeer/scripts/check_tree.py) 接受 ACK 6.18.68 原始提交或本仓库的压缩根提交。两者必须匹配同一个固定源码树，所选提交必须是当前分支的祖先。浅克隆缺少基线时先补全当前分支历史。发布分支可直接使用以下命令查看差异，包含本地修改。
 
 ```bash
-ACK=32ad3c73f56946fe24e5d5c8a52c197b171d0692
-git merge-base --is-ancestor "$ACK" HEAD
-git diff --stat "$ACK" HEAD -- arch/arm64/configs drivers/platform/xiaomi vendor/xiaomi/vermeer
+make -f build.mk check-vermeer
+ACK=89a55ea1297392059a1e93c2c92aa19cb8edb4c2
+git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiaomi/vermeer
 ```
 
 [config.mk](vendor/xiaomi/vermeer/build/config.mk) 从原版 [gki_defconfig](arch/arm64/configs/gki_defconfig) 开始，只合并下表列出的 [九个片段](arch/arm64/configs/vermeer/)。[config.py](vendor/xiaomi/vermeer/scripts/config.py) 拒绝片段间的重复设置，并检查 `olddefconfig` 是否兑现请求。排查时比较 `OUT_DIR/vermeer.requested` 与 `OUT_DIR/.config`。调试、启动布局和 DDK 参数由构建模式决定。
@@ -178,7 +175,7 @@ git diff --stat "$ACK" HEAD -- arch/arm64/configs drivers/platform/xiaomi vendor
 | `board.config` | 平台总开关、命令行、GENI 串口、故障处理和版本基础值 |
 | `soc.config` | SM8550 时钟、SMMU、互连、远端处理器和 GLINK |
 | `power.config` | PMIC、电池、充电、热控、RPMh、WALT |
-| `storage.config` | UFS、HWKM、SMCInvoke、zram 和承载 EROFS 的 32 MiB RAM 盘 |
+| `storage.config` | UFS、Boot Control 所需的 SCSI 通用字符设备、HWKM、SMCInvoke、zram 和承载 EROFS 的 32 MiB RAM 盘 |
 | `connectivity.config` | PCIe、WCN7850、ath12k、蓝牙和 NFC |
 | `usb.config` | USB PHY、UCSI、RNDIS 和 USB 网卡 |
 | `input.config` | Goodix 触控和指纹、按键和触觉反馈 |
@@ -216,7 +213,7 @@ git diff --stat "$ACK" HEAD -- arch/arm64/configs drivers/platform/xiaomi vendor
 
 ### 休眠、USB 唤醒与串口
 
-默认 `mem_sleep_default=s2idle`。PSCI `deep` 曾出现卡死重启，根因和 s2idle 长时功耗仍待实测。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。
+默认 `mem_sleep_default=s2idle`。PSCI `deep` 有卡死重启风险，长时待机功耗需单独测量。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。
 
 记录 `/sys/power/suspend_stats/` 和 `vermeer-usb-session` 事件计数，熄屏后停止轮询，稍后发起一次有超时的查询。对比启动 ID、唤醒来源和 USB 枚举状态，再测拔线待机。保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y` 以完成 UART 探测及关联驱动的 `sync_state()`，由 ABL 的 `qcom_geni_serial.con_enabled=0` 控制常规串口输出。
 

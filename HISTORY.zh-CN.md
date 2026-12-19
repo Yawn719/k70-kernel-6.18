@@ -1,0 +1,76 @@
+# Vermeer 内核变更历史
+
+[当前构建与安装指南](README.zh-CN.md) · [AI 查阅与维护规则](AGENTS.md) · [板级说明](vendor/xiaomi/vermeer/README.zh-CN.md)
+
+这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
+
+```bash
+# 查找文档变动、对照源码、追踪后续修改
+git log --oneline -- README.zh-CN.md
+git show 76a84d001e2a -- README.zh-CN.md
+git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
+git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
+```
+
+## 启动与 OTA 修复记录
+
+- `33c101b54e1b` **Recovery 安装 OTA**。Skyward 切换到内存 VNDK 后，Boot HAL 独立挂载空间仍持有旧 APEX，导致 `unmount /mnt/system_ext: Device or resource busy`。在 [启动脚本](vendor/xiaomi/vermeer/recovery/vermeer-skyward.sh) 内先释放该空间的 VNDK v33，再释放 `/mnt/system_ext`。在 OS4.0.2.0.XNKCNXM 的 B 槽 Recovery 临时重启 Boot HAL 后，旧 loop 已释放，服务重新注册，重试通过 DownloadAction 和 FilesystemVerifierAction。重启进入新版调试内核的 Recovery 后，Boot HAL 正常注册，独立挂载空间已释放旧 APEX 和厂商挂载。
+- **OTA 完成写入后出现 `Engine(5)`**。同次重试中，Boot Control 尝试选择 A 槽 XBL 时找不到 `/sys/block/sdb/device/scsi_generic`，`PostinstallRunnerAction` 随后失败。调试版和发布版均缺少 SCSI 通用字符设备驱动。[存储配置](arch/arm64/configs/vermeer/storage.config) 增加 `CONFIG_CHR_DEV_SG=y`。两版构建和镜像检查通过。B 槽新版调试内核在 Recovery 和 Android 均出现 sg4 和 sg5。Android 启动后，旧快照记录从 9 条降到 0，合并状态为 none。完整 OTA 选槽和合并仍待复测。
+- `848d66a13d09` **正常启动**。保留日志显示 `/odm` 下 CIT 服务配置已绑定成功，重复探测 `/system/odm` 返回 `-ENOENT`，触发 `VERMEER FSTAB: label verification failed`。[挂载逻辑](drivers/platform/xiaomi/vermeer/mount.c) 改为只校验实际挂载路径。两种路径和两种挂载顺序已做主机模拟。B 槽 Android 已完成启动，首屏提示仍待复核。
+
+## 中文指南提交索引
+
+| 日期 | 提交 | 主要变更 |
+| --- | --- | --- |
+| 2026-12-19 | `76a84d001e2a` | Skyward OTA 等待 COW 块设备节点，修复 Boot HAL 启动时的工具依赖。 |
+| 2026-12-19 | `f921e3fee438` | 隔离 Boot HAL 的厂商挂载，允许 Android 写入符合约束的 OTA 合并状态。 |
+| 2026-12-19 | `67a3eddf86fe` | N11 探测阶段保持复位，修复 Skyward 解密前的 KeyMint 清单发布。 |
+| 2026-12-19 | `fae02e707a06` | 调整首屏和关机日志绘制、刷新和显示交接。 |
+| 2026-12-19 | `69ce827ebc4b` | 从 ELF 识别已安装的 KernelSU KMI。 |
+| 2026-12-19 | `abd8a181ba23` | 在 CPU 容量归一化后计算 WALT 阈值。 |
+| 2026-12-19 | `fe624ce4c27b` | 默认同时打包普通版和 SukiSU 版 AnyKernel3。 |
+| 2026-12-19 | `ebd88cc67224` | 恢复 Skyward Boot Control，释放安装 OTA 时需要卸载的分区。 |
+| 2026-12-19 | `f337f4dc8c81` | 修复 Skyward 启动、数据访问和 RTC 时钟支持。 |
+| 2026-12-18 | `1dfa0fd2c495` | 压缩 AK3 内核载荷，保留兼容的 KernelSU 安装。 |
+| 2026-12-18 | `15fc3ac9f409` | 加入 AnyKernel3 打包和 Recovery 当前槽启动镜像修补。 |
+| 2026-12-18 | `af298fa02ed6` | 在 `build.sh` 提供发布版和调试版入口。 |
+| 2026-12-18 | `a756401bcdfa` | 重写板级指南，统一 AI 与贡献者的维护检查。 |
+| 2026-12-18 | `76cc50ae0111` | 添加可选的 sysfs 启动诊断和只读 ADB 报告。 |
+| 2026-12-18 | `f39c70397dec` | 将 KernelSU 调试打包设为可选，检查模块导入和 OTA 布局。 |
+| 2026-12-18 | `34682746da96` | 按原厂 A/B 挂载顺序启动 OS4 全量 OTA。 |
+| 2026-12-18 | `467b52a2bce6` | Wi-Fi HAL 报告 Kbuild 版本，记录 ACK 6.18.68 基线。 |
+| 2026-12-16 | `2abf5910f3ca` | 保持 USB 空闲期间的 ADB 命令运行，释放残留触点。 |
+| 2026-12-16 | `a075cee400b6` | 限制 WALT 降簇能耗预算并按负载调整。 |
+| 2026-12-16 | `c3285778e392` | 统计 WALT 任务窗口，跟踪可选的 EAS 降簇迟滞。 |
+| 2026-12-16 | `7b2376286854` | 从 ROM ZIP 提取并校验构建输入。 |
+| 2026-12-16 | `a7dd2ba71b6d` | 构建支持 DBS/HBS 双 STA 射频组合的 nl80211 Wi-Fi HAL。 |
+| 2026-12-16 | `aeeab8dc6dfe` | 将双 STA 和 WoWLAN 策略集中到平台 Wi-Fi 代码。 |
+| 2026-12-16 | `9cdb190f0a44` | 默认按 ROM 构建 `vendor_boot`。 |
+| 2026-12-16 | `fdfc98b13ff5` | 匹配 ROM 的 96 MiB 启动镜像大小。 |
+| 2026-12-16 | `6e26bbbc6938` | 将 `boot` 和 `vendor_boot` 填充至实际分区大小。 |
+| 2026-12-16 | `814c77d85f74` | 将板级资源拆入 ROM 专用的 `vendor_boot`，停止修补 Composer ELF。 |
+| 2026-12-16 | `e30c7d3d69c2` | 内建 zram，支持 USB-C 主机切换和主摄预览。 |
+| 2026-12-16 | `61961955556a` | WQHD+ 启动时清理 WindowManager 残留的 FHD+ 尺寸。 |
+| 2026-12-16 | `01bf8eb665ac` | 为 WQHD+ 启动增加带条件检查的强制尺寸修复。 |
+| 2026-12-16 | `b1b43c1fda71` | 隔离 N11 tearcheck 协调逻辑，集中管理 Composer3 补丁。 |
+| 2026-12-16 | `d8550ba42302` | 隔离启动、挂载、PCIe 与 XO 板级策略。 |
+| 2026-12-16 | `45f555a87434` | 拆分板级支持，将构建迁移到 Make。 |
+| 2026-12-13 | `a19033712fbb` | 默认使用 s2idle，GENI 串口在 panic 前保持静默。 |
+| 2026-12-12 | `42048a8f5b8a` | 移植 SM8550 WALT CPUFreq 调频器。 |
+| 2026-12-12 | `19b13974b12e` | 缩小内核并将 `boot.img` 恢复至 96 MiB。 |
+| 2026-12-12 | `c00388b823e1` | 消除默认 DDK 兼容构建告警。 |
+| 2026-12-18 | `abedd017db05` | 将 Redmi K70 初始设备支持移植到 ACK 6.18.68。 |
+
+## 历史验证与实现细节
+
+### 启动、显示与休眠
+
+- [早期启动记录](reference/boot-proof.txt) 属于 6.18.32。`a756401bcdfa` 记录过 6.18.68 在 OS4.0.2.0.XNKCNXM 的 B 槽启动，不能据此推断其他槽、其他镜像或 OTA 合并结果。
+- `f337f4dc8c81` 记录了 60 Hz 未解决局部闪线。`fae02e707a06` 的首屏用 1440×3200 双缓冲，从最近 4096 条记录提取摘要，之后每 40 ms 检查更新。N11 首次点亮最多等首帧 80 ms。`67a3eddf86fe` 在探测时拉低 GPIO 133，供电和 DSI 就绪后按高、低、高执行 11、1、11 ms 复位。
+- `a19033712fbb` 将默认休眠模式改为 s2idle。此前 PSCI `deep` 曾出现卡死重启，长时间待机功耗需按构建单独测量。
+
+### Skyward 与 Virtual A/B
+
+- `ebd88cc67224` 将服务和依赖复制到内存，避免长期映射厂商库。VNDK 迁移按原始偏移和长度创建只读副本，对比文件及 `libbase.so` 后更换挂载。`67a3eddf86fe` 在同一内存文件系统写完 XML 再原子替换空清单，保留已有非空清单。
+- `f921e3fee438` 让 Boot HAL 在独立挂载空间释放固件子挂载和 `/vendor`。Android 在 vendor fstab 验证后保存 `misc` 偏移 32 KiB 的原块，校验消息版本 2、魔数 `0x56740ab0`、状态 0–4、来源槽 0 或 1 以及第 8 字节起的保留内容。读取失败时继续保护。整盘写、跨块写和丢弃仍被拒绝。
+- `76a84d001e2a` 改用随包 BusyBox 的 `awk` 检查挂载传播。针对 `Engine(7)` 前的 `Can't open COW device`，仅在 Skyward 配置与 fstab 校验通过后，对 `-cow-img` 和 `-cow` 映射等待匹配的主次设备号，最多 1 秒。普通 Android 不等待。
