@@ -71,7 +71,11 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 用 `adb shell dumpsys SurfaceFlinger | grep 'RE Vulkan'` 核实实际后端。相同设置列表滑动测试中，Ganesh 在每帧提交 GPU 后调用两次 `ShaderCache::store`，Graphite 消除了这组重复调用。比较 Perfetto 中主屏 `drawLayersInternal` 耗时和设置图层 FrameTimeline 的实际呈现间隔，另测冷启动、模糊、HDR 和投屏。排查预热退出时保留 EGL、纹理分配及 RenderEngine 日志。
 
-在设置主页来回滑动，用 Perfetto 采集 `android.surfaceflinger.frametimeline` 和 `linux.ftrace` 的 `gfx`、`view` 类别。用 `trace_processor query scroll.pftrace -f vendor/xiaomi/vermeer/scripts/scroll_frames.sql` 分别查看跟手滑动 `AppScroll` 和惯性滚动 `AppFling`。查询用 `display_frame_token` 匹配实际显示帧，排除丢弃帧，按应用开始绘制的时间归入手势，按显示帧结束时间计算帧间隔。只统计至少两帧的手势。比较时保持滑动距离、方向和列表位置一致，避免将回弹或停顿计作连续滚动。
+在设置主页来回滑动，用 Perfetto 采集 `android.surfaceflinger.frametimeline` 和 `linux.ftrace` 的 `gfx`、`view` 类别。用 `trace_processor query scroll.pftrace -f vendor/xiaomi/vermeer/scripts/scroll_frames.sql` 分别查看跟手滑动 `AppScroll` 和惯性滚动 `AppFling`。查询用 `display_frame_token` 匹配 FrameTimeline 显示帧，排除丢弃帧，按应用开始绘制的时间归入手势，按显示帧结束时间计算帧间隔。只统计至少两帧的手势。比较时保持滑动距离、方向和列表位置一致，避免将回弹或停顿计作连续滚动。
+
+`callbacks`、`touch_events`、`traversals` 分别统计设置主线程的帧回调、触摸事件分发和视图遍历次数。自动滑动可能每秒只分发约 60 次触摸事件，即使每秒有近 120 次帧回调，也可能只有约 60 次遍历。先比较这些计数，再用手滑复核。触摸分发次数不能代表触控硬件采样率。
+
+`ui_wait_ms` 和 `buffer_wait_ms` 分别是主线程 `postAndWait` 和渲染线程 `waitForBufferRelease` 的单次平均耗时，按事件开始时间归入手势。两种等待可能重叠，不能相加。缺少对应等待记录时显示 `NULL`。FrameTimeline 的时间戳可能早于本帧硬件提交，排查单帧延迟时需要对照同一时钟下的 DPU 提交和传输完成事件。
 
 相机覆盖层将 `numPCRsBeforeStreamOn` 调为 3，比较相同场景下首次与再次启动的预览帧间隔。
 
