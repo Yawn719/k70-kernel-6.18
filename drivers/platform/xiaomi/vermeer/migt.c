@@ -10,6 +10,7 @@
 #include <linux/sched/cputime.h>
 #include "migt.h"
 #include <linux/workqueue.h>
+#include <trace/events/sched.h>
 
 static DEFINE_MUTEX(game_lock);
 static struct freq_qos_request floors[NR_CPUS];
@@ -36,6 +37,83 @@ static unsigned int glk_min[3], glk_max[3], frame_load;
 static u32 game_uid;
 static u64 frames, late_frames;
 
+/* Only propagate a frame hint within its thread group and original deadline.
+ * sched_waking runs under p->pi_lock, so never allocate or take game_lock.
+ */
+struct wake_member {
+	pid_t pid;
+	u64 start;
+	unsigned int depth;
+};
+
+#define MAX_WAKE_DEPTH 3
+static struct wake_member chain[MAX_VIPS];
+static unsigned int members, wake_chain;
+static unsigned long chain_until;
+static pid_t chain_tgid;
+static DEFINE_RAW_SPINLOCK(chain_lock);
+
+static int find_member(pid_t pid, u64 start)
+{
+	for (unsigned int i = 0; i < members; i++)
+		if (chain[i].pid == pid && chain[i].start == start)
+			return i;
+	return -1;
+}
+
+static void follow_wake(pid_t from, u64 from_start, pid_t to, u64 to_start, unsigned int limit)
+{
+	int source = find_member(from, from_start);
+	int dest;
+	unsigned int depth;
+
+	if (source < 0 || chain[source].depth >= MAX_WAKE_DEPTH)
+		return;
+	depth = chain[source].depth + 1;
+	dest = find_member(to, to_start);
+	if (dest >= 0) {
+		chain[dest].depth = min(chain[dest].depth, depth);
+	} else if (members < limit && members < ARRAY_SIZE(chain)) {
+		chain[members++] = (struct wake_member){ to, to_start, depth };
+	}
+}
+
+static void frame_waking(void *unused, struct task_struct *task)
+{
+	if (!in_task() || task_tgid_nr(current) != READ_ONCE(chain_tgid) ||
+	    !same_thread_group(current, task))
+		return;
+	guard(raw_spinlock_irqsave)(&chain_lock);
+	if (members && time_before(jiffies, chain_until))
+		follow_wake(task_pid_nr(current), current->start_boottime,
+			    task_pid_nr(task), task->start_boottime, READ_ONCE(vip_count));
+}
+
+static void start_chain(void)
+{
+	guard(raw_spinlock_irqsave)(&chain_lock);
+	chain[0] = (struct wake_member){ task_pid_nr(current), current->start_boottime, 0 };
+	members = 1;
+	chain_until = jiffies + msecs_to_jiffies(duration);
+	WRITE_ONCE(chain_tgid, task_tgid_nr(current));
+}
+
+static void stop_chain(void)
+{
+	guard(raw_spinlock_irqsave)(&chain_lock);
+	WRITE_ONCE(chain_tgid, 0);
+	members = 0;
+}
+
+static bool chain_vip(struct task_struct *task)
+{
+	if (!READ_ONCE(wake_chain) || task_tgid_nr(task) != READ_ONCE(chain_tgid))
+		return false;
+	guard(raw_spinlock_irqsave)(&chain_lock);
+	return time_before(jiffies, chain_until) &&
+	       find_member(task_pid_nr(task), task->start_boottime) > 0;
+}
+
 bool vermeer_game_vip(struct task_struct *task)
 {
 	int i;
@@ -46,7 +124,7 @@ bool vermeer_game_vip(struct task_struct *task)
 		if (READ_ONCE(renders[i].pid) == task_pid(task) &&
 		    time_before(jiffies, READ_ONCE(renders[i].until)))
 			return true;
-	return false;
+	return chain_vip(task);
 }
 
 static void clear_renders(void)
@@ -179,6 +257,7 @@ static void frame_timeout(struct work_struct *work)
 static void reset_game(void)
 {
 	waiting = false;
+	stop_chain();
 	clear_renders();
 	put_pid(renderer);
 	renderer = NULL;
@@ -206,6 +285,8 @@ static long frame_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 	frames++;
 	frame_load = update_render(true);
+	if (wake_chain && render_big)
+		start_chain();
 	if (flw && flw_freq && frame_load >= vip_threshold) {
 		vote(true);
 		expires = jiffies + msecs_to_jiffies(duration);
@@ -322,6 +403,20 @@ static ssize_t param_store(struct kobject *kobj, struct kobj_attribute *attr,
 	    value < p->min || value > p->max)
 		return -EINVAL;
 	guard(mutex)(&game_lock);
+	if (p->value == &wake_chain && value != wake_chain) {
+		if (value) {
+			int ret = register_trace_sched_waking(frame_waking, NULL);
+
+			if (ret)
+				return ret;
+		} else {
+			unregister_trace_sched_waking(frame_waking, NULL);
+			tracepoint_synchronize_unregister();
+			stop_chain();
+		}
+	}
+	if (p->value == &render_big && !value)
+		stop_chain();
 	WRITE_ONCE(*p->value, value);
 	if (!policy || p->value == &vip_count)
 		reset_game();
@@ -333,6 +428,7 @@ static ssize_t param_store(struct kobject *kobj, struct kobj_attribute *attr,
 #define GAME_PARAM(name, var, low, high) \
 	static struct game_param name = { __ATTR(name, 0644, param_show, param_store), \
 					  &var, low, high }
+GAME_PARAM(wake_chain_enable, wake_chain, 0, 1);
 GAME_PARAM(migt_ms, duration, 1, 500);
 GAME_PARAM(migt_thresh, threshold, 1, 1000);
 GAME_PARAM(boost_policy, policy, 0, 1);
@@ -396,7 +492,7 @@ static struct kobj_attribute glk_minfreq = __ATTR(glk_minfreq, 0644, cluster_sho
 static struct kobj_attribute glk_maxfreq = __ATTR(glk_maxfreq, 0644, cluster_show, cluster_store);
 static struct kobj_attribute migt_freq = __ATTR_RW(migt_freq);
 static struct attribute *game_attrs[] = {
-	&migt_ms.attr.attr, &migt_thresh.attr.attr, &boost_policy.attr.attr, &migt_freq.attr,
+	&wake_chain_enable.attr.attr, &migt_ms.attr.attr, &migt_thresh.attr.attr, &boost_policy.attr.attr, &migt_freq.attr,
 	&flw_enable.attr.attr, &flw_freq_enable.attr.attr, &glk_disable.attr.attr,
 	&glk_minfreq.attr, &glk_maxfreq.attr, &set_render_as_stask.attr.attr,
 	&vip_task_max_num.attr.attr, &migt_viptask_thresh.attr.attr, &frame_stats.attr, NULL,

@@ -17,6 +17,50 @@ def functions(name, start, end):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_frame_wake_chain(self):
+        code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <sys/types.h>
+typedef uint64_t u64;
+#define MAX_VIPS 8
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define min(a, b) ((a) < (b) ? (a) : (b))
+'''
+        code += functions('migt.c', 'struct wake_member {', 'static unsigned int members,')
+        code += 'static unsigned int members;\n'
+        code += functions('migt.c', 'static int find_member(', 'static void frame_waking(')
+        code += r'''
+int main(void)
+{
+    members = 1;
+    chain[0] = (struct wake_member){1, 10, 0};
+    follow_wake(1, 11, 2, 20, 8);
+    follow_wake(1, 10, 2, 20, 1);
+    assert(members == 1);
+    follow_wake(1, 10, 2, 20, 8);
+    follow_wake(2, 20, 3, 30, 8);
+    follow_wake(3, 30, 4, 40, 8);
+    follow_wake(4, 40, 5, 50, 8);
+    assert(members == 4 && chain[3].depth == 3);
+    follow_wake(2, 20, 1, 10, 8);
+    follow_wake(1, 10, 4, 40, 8);
+    assert(chain[0].depth == 0 && chain[3].depth == 1 && members == 4);
+    assert(find_member(2, 21) < 0);
+    for (int i = 5; i < 100; i++)
+        follow_wake(4, 40, i, 10 * i, 999);
+    assert(members == MAX_VIPS && find_member(8, 80) == 7);
+    members = 0;
+    follow_wake(1, 10, 9, 90, 8);
+    assert(!members);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'chain'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_frequency_watchdog(self):
         code = r'''
 #include <assert.h>
