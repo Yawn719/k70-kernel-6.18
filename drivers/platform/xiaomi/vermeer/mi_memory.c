@@ -44,7 +44,7 @@ static ssize_t dump_health_desc_show(struct device *dev, struct device_attribute
 	ret = ufshcd_read_desc_param(hba, QUERY_DESC_IDN_HEALTH, 0, 0, data, sizeof(data));
 	query_end(hba);
 	if (ret)
-		return ret;
+		return ret > 0 ? -EIO : ret;
 	if (data[0] < sizeof(data) || data[1] != QUERY_DESC_IDN_HEALTH)
 		return -EPROTO;
 	for (i = 0; i < ARRAY_SIZE(fields); i++)
@@ -72,7 +72,7 @@ static ssize_t frag_level_show(struct device *dev, struct device_attribute *attr
 		ret = -EOPNOTSUPP;
 	query_end(hba);
 	if (ret)
-		return ret;
+		return ret > 0 ? -EIO : ret;
 	if (value > 2)
 		return -EPROTO;
 	return sysfs_emit(buf, "%u\n", value + 1);
@@ -130,7 +130,7 @@ static ssize_t fbo_show(struct device *dev, struct device_attribute *attr, char 
 out:
 	query_end(hba);
 	if (ret)
-		return ret;
+		return ret > 0 ? -EIO : ret;
 	return sysfs_emit(buf, "%u\n", value);
 }
 
@@ -151,7 +151,7 @@ static struct attribute *fbo_attrs[] = {
 };
 static const struct attribute_group fbo_group = { .name = "ufsfbo", .attrs = fbo_attrs };
 
-static void remove_memory(void *dev)
+static void mi_memory_unregister(void *dev)
 {
 	device_unregister(dev);
 }
@@ -166,7 +166,7 @@ static void memory_nodes(void *unused, struct ufs_hba *hba)
 					   "mi_memory_device");
 	if (IS_ERR(memory))
 		return;
-	ret = devm_add_action_or_reset(dev, remove_memory, memory);
+	ret = devm_add_action_or_reset(dev, mi_memory_unregister, memory);
 	if (!ret)
 		ret = devm_device_add_group(dev, &cld_group);
 	if (!ret)
