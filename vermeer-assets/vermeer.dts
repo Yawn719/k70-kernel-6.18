@@ -2908,6 +2908,9 @@
 		};
 
 		qcom,ipa@3e00000 {
+			/* IPA AP and uC DMA pools each contain two u32 cells. */
+			#address-cells = <1>;
+			#size-cells = <1>;
 			compatible = "qcom,ipa";
 			reg = <0x00 0x3e00000 0x00 0x84000 0x00 0x3e04000 0x00 0xfc000>;
 			reg-names = "ipa-base", "gsi-base";
