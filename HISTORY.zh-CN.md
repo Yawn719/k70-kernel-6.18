@@ -18,6 +18,11 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### wake4 复测和 v1.0 预发布包
+
+- OS4.0.2.0.XNKCNXM，A 槽启动计数 157，运行 `wake4`，调试内核 Build ID 一致。KernelSU 已加载，Wi-Fi 已连接。来宾请求已完成 MDT 加载和 PAS 认证，等待 READY 时收到初始化失败状态 8，返回 -5，调用方未超时。未确认来宾内部失败原因。
+- `cf7423e3a7cb` 将 AK3 的内核、原始 legacy LZ4 覆盖层和实际嵌入 vendor_boot 的设备树分别以 XZ -9e 压缩。对照原 wake4 Debug 普通包和 SukiSU 包，分别减少 250764 和 250762 字节，三份载荷还原后逐字节一致。114 项主机测试及脚本检查通过。Release 与 Debug 均校验启动镜像、15 个模块和 1935 项 CRC。四个 ZIP 均通过清单检查，在 QEMU 用户模式中用包内 ARM64 工具修补同版原厂镜像副本，核对输出长度、内核、设备树、覆盖层、fstab 和模块选择。未在 Recovery 实刷新版 ZIP。
+
 ### wake3 来宾启动错误与 wake4 诊断
 
 - 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 156，运行 `wake3`，Build ID 一致，KernelSU 已加载。开机约 280 秒时 2.4 GHz Wi-Fi 仍连接，尚未尝试系统休眠。来宾加载器已绑定，启动节点存在且标签为 vendor_sysfs_guestvm。RM 接收中断有活动，qcrosvm 报启动返回 EIO 后退出。观察到 cpusys_vm 线程三组 DAC 能力拒绝，固件也可由 ueventd 回退加载。早期内核日志已滚出，无法确认失败步骤或将其归因于权限。
