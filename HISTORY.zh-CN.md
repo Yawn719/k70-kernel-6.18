@@ -18,6 +18,12 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### guest4 交接前回读实机复测
+
+- 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 167、168，均匹配 `08963d5e4bb3` 对应的 guest4 Debug 构建 ID。两次均通过固定 VMID 确认，交接前 `readback=match`，配置完成后认证 RPC 返回 8，未收到 VM 状态通知，写入方未超时。复位请求返回未实现，保留 VMID。两次 qcrosvm 都因启动返回 -22 退出。计数 167 时管理器属性仍显示 running。
+- 计数 168 时五份来宾固件与同版 OTA 的 SHA-256 分别一致。回读只覆盖主机交接前的元数据副本、ELF 头和两个加载段，无法证明 RM 看到的内容或签名认证结果。原厂资源管理器驱动也把原始错误 8 映射到 -22。当前没有 RM 内部日志，无法确认具体拒绝原因。
+- 同版 vendor_boot 的八份原厂设备树均无 `qcom,no-shutdown`，原厂宿主驱动依赖该属性选择永久转交内存。来宾设备树的 `vm-attrs` 不能替代这一宿主属性。离线对照本地 OS4.0.3.0.XNKCNXM 镜像包，b00、b01 和 b02 相同，b03 和 MDT 内容不同。未混用固件，未改变认证或内存归属策略。
+
 ### guest3 认证回复与 guest4 交接前检查
 
 - 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 165，`guest3` Debug 的 Build ID 匹配，KernelSU 已加载。五份固件与同版 OTA 逐项核对 SHA-256 一致。RM 在认证请求 0x5600000a 返回原始错误 8（按 ACK 定义为校验失败），尚未进入 VM_INIT，也没有 VM 状态通知。复位请求返回未实现，保留 VMID。qcrosvm 已退出，服务属性仍显示 running。
