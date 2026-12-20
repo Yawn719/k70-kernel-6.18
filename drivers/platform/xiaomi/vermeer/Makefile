@@ -43,6 +43,9 @@ obj-y += migt.o
 endif
 obj-y += exception.o
 obj-$(CONFIG_PROC_FS) += mi_log.o
+ifeq ($(CONFIG_ANDROID_VENDOR_HOOKS)$(CONFIG_PROC_FS),yy)
+obj-y += mi_freqwdg.o
+endif
 ifeq ($(CONFIG_SCSI_UFSHCD)$(CONFIG_ANDROID_VENDOR_HOOKS),yy)
 obj-y += mi_memory.o
 endif

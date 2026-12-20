@@ -17,6 +17,49 @@ def functions(name, start, end):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_frequency_watchdog(self):
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <sys/types.h>
+#include <limits.h>
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define PM_QOS_DEFAULT_VALUE -1
+#define FREQ_QOS_MIN 1
+#define FREQ_QOS_MAX 2
+#define FREQ_QOS_MIN_DEFAULT_VALUE 0
+#define FREQ_QOS_MAX_DEFAULT_VALUE INT_MAX
+static unsigned int dropped;
+'''
+        code += functions('mi_freqwdg.c', 'struct vote {', 'static DEFINE_SPINLOCK')
+        code += functions('mi_freqwdg.c', 'static void track_vote(', 'static void update_vote(')
+        code += r'''
+int main(void)
+{
+    for (int i = 1; i <= 128; i++)
+        track_vote(i, FREQ_QOS_MIN, 100, 1, 42);
+    track_vote(129, FREQ_QOS_MAX, 200, 2, 43);
+    assert(dropped == 1 && votes[127].key == 128);
+    track_vote(1, FREQ_QOS_MIN, 0, 3, 42);
+    votes[1].expired = true;
+    track_vote(2, FREQ_QOS_MAX, 300, 4, 44);
+    assert(!votes[0].key && votes[1].value == 300 && !votes[1].expired);
+    assert(votes[1].pid == 44 && votes[1].since == 4);
+    track_vote(2, FREQ_QOS_MAX, INT_MAX, 5, 44);
+    assert(!votes[1].key);
+    track_vote(129, FREQ_QOS_MAX, 200, 6, 43);
+    assert(votes[0].key == 129);
+    track_vote(129, FREQ_QOS_MAX, -1, 7, 43);
+    assert(!votes[0].key);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'votes'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_delay_snapshot(self):
         code = r'''
 #include <assert.h>
