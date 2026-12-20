@@ -12,6 +12,22 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## OS4 小米服务和内核接口适配
+
+- `58e45bf430a6` 恢复服务布局、温控、红外和 ICMP。以下子系统按国行 OS4.0.2.0.XNKCNXM 实际模块与服务布局适配，参考 [dada 的 Millet 和 mi_memory 接口](https://github.com/klarnet2009/dada-closed-modules/tree/052862f0c48b492fccd05a9848f389ce06c7f3b4/ported)。未加载原厂 5.15 内核模块。
+- `07301aeb1964` 接入 Millet Binder 状态查询、信号和 TCP 事件。模块 3 的查询 UID 位于字节 72，回复走模块 2，进程、线程与忙闲字段位于字节 112、116、120。
+- `77a8c236194a` 补 GT9916 掌压命令、状态位和游戏参数打包。`7e10f283d76b` 补 MiMD 与异常日志队列。`144a10e9ab80` 补帧负载、GLK 投票边界和 WALT 的前台渲染线程提示。`50caa9218e57` 实现 iorap v3 区间及受限热页采样。`42c920dae0ef` 补主机回归。
+- `5e3525f12722`、`6038c8ffed7c`、`d93ed3598ef8` 接入 UFS 健康、CLD 等级及 FBO 只读查询。首次调试版实测 `hr` 返回 I/O 错误。6.18 对 0xd0 默认按 10 字节发送，缺少字节 11 的回传长度。固定的 12 字节只读请求在同一 LUN 返回 110 字节，`26b1bf23958c` 改为显式设置 CDB 长度。
+- 本轮在 A 槽两次备份并核验三分区，只更新 `boot_a`。启动计数从 141 到 143。第二次内核 Build ID `7bf328e411e689a32bc4b14b0be901e6f00988b4`，约 34 秒进入系统，Boot Control 成功，SELinux Enforcing，保留的 KernelSU 模块在运行。50 秒内三次采样 MiMD、minetd、mi_thermald、蓝牙和 millet_monitor 的 PID 均不变，MiMD 回收数发生变化。
+- 第二次启动实测 SK hynix UFS 4.0 的 `hr` 返回 1024 个十六进制字符加换行，CLD 等级 1，FBO 支持位 1、进度状态 0。掌压开关收到固件 ACK，模式查询返回边界。Millet 测试查询使发送计数增加 1。iorap v3 合成采样读回 348 字节、一个文件、两个区间并清理缓存，ROM 预读开关仍为 false。异常日志仅测试打开和 poll。未触发存储整理、真实游戏负载和异常上报。
+- 启动仍见时钟、debugfs、设备树合计 8 条警告。qcrosvm 缺少 cpusys_vm 启动节点，poweroffm64 一次性服务收到 SIGABRT。板温仍为空，MIGT 默认关闭且存在 SELinux 拒绝记录。未确认这些问题的引入版本。
+
+- 对照国行 `OS4.0.2.0.XNKCNXM` 的 vendor、vendor_dlkm、DTBO 53/54 和 6.18.68 生效配置。`34682746da96` 为保留 Boot Control，曾把蓝牙放到当时停用的 MiMD 路径。新版拆分覆盖层直接运行带原蓝牙标签的独立文件，保留 MiMD 和 minetd 的原厂启动声明，按 ROM 回读 MI_RIC 服务规则。旧覆盖层按已有文件名兼容。
+- 在 `895e4813cf4b` 的 Millet Binder 通知和 `9eed547278a8` 的 MiNet 基础上，增加 SIGQUIT、SIGABRT、SIGKILL、SIGTERM 及一次性入站 TCP 通知。排除 ICMP 内嵌 TCP 引用。另按原厂 miicmpfilter 的通用 Netlink 协议接入 WLAN 目标不可达事件。
+- 补充 Mi Thermal 与 MiMD 的部分内核接口，启用旧版内存控制器供 ROM 挂载。MiMD 回收按单次 256 MiB 目标限制，不复刻原模块多次扫描。MIGT 默认关闭，最低频率和温控最高频率独立投票。补充 GT9916 用户态手指状态、坐标倍率和 SE9 红外波形发送。
+- 普通版与调试版使用同一套 OS4.0.2.0 输入，在独立目录构建。主机测试覆盖 MIGT 频率解析、温控限频输入、Millet 监听上限和单次消费、N11 状态通知、红外 DT 与服务布局。两版均执行镜像和 15 个模块校验。打包校验仍提示 SukiSU 有 66 个导入不在导出表内。
+- 国行 OS4.0.2.0 A 槽调试版修正前实测，MiMD 三个分组均有进程，但服务约每 20 秒因写入 `/proc/global_reclaim` 失败而异常退出。原厂 16G 策略请求 393216 页，超过 4K 内核的 65536 页上限。超限请求由返回错误改为按上限回收，主机覆盖 8G 和 16G 策略，修正后实测见上。蓝牙已开启，Millet 累计发送报告从 45 条增至 55 条且无丢弃。板温节点为空，PMIC 板温为零，Thermal HAL 2.0 已连接但温度列表为空，尚未验证温度传递、限频变化及红外发射。
+
 ## 蓝牙 PAN 满长 ACL 修复与 IPv4 MSS 优化
 
 - OS4.0.2.0.XNKCNXM A 槽、6.18.68-android17-6-4k-vermeer-v1 实机可配对，打开共享后起初能联网，随后 `bt-pan` 停发。三轮各有 7 次满长 ACL 写入返回 EINVAL，和控制器的 7 个发送额度一致。最后一轮重连时，监测到该连接实际下发 550 个 ACL 包，完成回报也是 550 个。临时限制到 512 kbit/s 仍能复现，已撤销。

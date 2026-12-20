@@ -136,11 +136,25 @@ OS4.0.2.0.XNKCNXM 原厂相机后置普通拍照（Sat，`0x8001`）通过同版
 
 内核就绪标志只表示覆盖层或固件挂载进度。运行时还依赖目标机的固件、设备树、Android HAL、VINTF 和权限策略。模块 CRC 匹配不能证明固件加载、相机出图或无线连接成功。
 
+### OS4.0.2.0.XNKCNXM 小米服务
+
+默认 DDK 拆分版从 `/vendor/vm-system/vermeer-btlinux` 启动蓝牙，保留原厂 MiMD、Boot Control、`minetd` 的 init 声明。蓝牙文件沿用 `hal_bluetooth_btlinux_exec` 标签。OS4.0.2.0 的 `mi_ric.rc` 从匹配的 vendor 镜像读取，包含 PowerKeeper 非驻留运行和上传触发规则，实际运行由 ROM 属性控制。
+
+| 接口 | 生效条件和范围 |
+| --- | --- |
+| `thermal_message`、`power_save` | `mi_thermald` 发布虚拟传感器读数及共享策略值。板温从毫摄氏度换算为 0.1 °C 后送到 PMIC，通道未就绪时写入失败。屏幕状态取自 N11，USB 在线状态取自电源驱动。`cpu_limits` 接受 `cpuN kHz` 正整数上限，独立参与频率 QoS。策略字段本身不会强制改变亮度、闪光灯和调制解调器。 |
+| MiMD 和 `perf_helper` | 启用 `CONFIG_MEMCG_V1`，实际层级由 ROM 挂载。`memory.reclaim_once` 仅允许 root 触发一次非活跃匿名页目标回收，`/proc/global_reclaim` 接收页数。正数请求超过 256 MiB 时按 256 MiB 执行一次，不保证回收量。并发回收返回忙。`/sys/module/perf_helper/mimd/mimdtrigger` 按先进先出传递最多 11 条事件，读取会消费一条。`/proc/mimdlog` 和 `/proc/perflock_records` 各仅在内存保留最近 64 条短记录。未实现 `dump_set` 和 `memory.process_fg`。 |
+| `/dev/migt` | 事件 1 更新前台帧，事件 3 更新渲染线程。默认 `boost_policy=0`。模式 1 按 `migt_thresh` 和 `migt_ms` 提交并撤销 CPU 最低频率请求。开启 `flw_enable` 和 `flw_freq_enable` 后按帧内运行时间加权，`glk_disable=0` 时使用三簇 `glk_minfreq`、`glk_maxfreq` 限制本驱动的投票。开启 `set_render_as_stask` 后，WALT 对最近的前台渲染线程使用限时提示。查看 `/sys/module/migt/parameters/frame_stats`。不支持事件 4、全进程依赖链、私有共享内存及完整原厂策略。 |
+| UFS | `/sys/class/mi_memory/mi_memory_device/ufshcd0/dump_health_desc` 读取标准健康描述符。仅 SK hynix 4.0 支持管理员只读 `hr`。控制器目录下 `ufscld/frag_level` 读取 SK hynix 碎片等级，`ufsfbo/` 读取功能位、范围限制和进度。不提供写入 LBA 列表或启动整理的命令。 |
+| 异常日志 | `/dev/mi_exception_log` 提供内存文本队列和 poll，单次写入最多 1022 字节，最多保留 99 条。读取消费记录，空队列返回 `empty`。访问受 ROM DAC 和 SELinux 限制。未实现原厂 mi_log 延迟分析和频率看门狗。 |
+| `icmp_unreach` | 仅在具备网络管理权限的客户端开启后，向 `events` 组报告 wlan0 或 wlan1 发出的 IPv4 目标不可达消息。只取内嵌 TCP/UDP 目的端口、外层源地址和接口名，不修改报文。 |
+| 红外和触控 | SE9 以 1.92 MHz、32 位字发送 HAL 编码的波形，每次最多 512 KiB。GT9916 的 `resolution_factor` 反映当前输入坐标倍率，`touch_finger_status` 提供独立的用户态状态和变更通知。`palm_sensor` 控制掌压检测，`palm_sensor_data` 报告状态。游戏触控支持模式 0、2 至 5、7、8，包含阈值、容差、瞄准、点击、边缘与方向。原始帧、专家预设和全套报点率策略仍未覆盖。 |
+
 ### OS4.0.2.0.XNKCNXM 启动预读、网络和图形
 
-- `drivers/platform/xiaomi/vermeer/iorap.c` 对接 ROM 的 `iorapd` v2 顺序预读接口。系统用户通过 `/dev/iorap_dev` 控制采样，`/proc/iorap_node/collect` 仅显示采样状态和缓存数量。采样最多持续 10 秒，每次最多记录 64 个文件，内存缓存保留 16 份启动记录。由原厂守护进程执行预读。保留 `persist.sys.stability.PrereadEnable` 原值。未实现 v3 实时时序和热启动 PTE 接口。
+- `drivers/platform/xiaomi/vermeer/iorap.c` 对接 ROM 的 `iorapd` v2 顺序预读和 v3 首次访问区间接口。系统用户通过 `/dev/iorap_dev` 控制采样，`/proc/iorap_node/collect` 仅显示采样状态和缓存数量。采样最多持续 10 秒，每次最多记录 64 个文件，内存缓存保留 16 份启动记录。由原厂守护进程执行预读。保留 `persist.sys.stability.PrereadEnable` 原值。每份 v3 记录最多 4096 段。目标 PID 与 UID 匹配且通过进程访问权限检查时，采样结束补查最多 32 MiB 只读文件映射的近期访问页，不清访问位。不会主动更改预读开关。
 - `minet.c` 与 `minet_wire.h` 基于 [kurukurunel-xaga 的 GPL-2.0-only 实现](https://github.com/lordkryzen/kurukurunel-xaga/commit/59e5d19da3167df692656921db93e49599cafcea)，按 6.18 套接字接口适配。流量分类消息布局参考 [dada-closed-modules](https://github.com/klarnet2009/dada-closed-modules/tree/052862f0c48b492fccd05a9848f389ce06c7f3b4/ported/minet)。`minet_genl` 配置及 `minet_event` 订阅需要 `CAP_NET_ADMIN`。最多跟踪 64 个 UID 和 256 条流，按需汇报，支持 `wlan0` 活动与 3 秒空闲通知。保留系统开关和原有网络标记，未加载 ROM 内的 5.15 模块。
-- `millet.c` 与 `millet_wire.h` 提供原厂 Millet 的 Binder 冻结通知兼容层。它监听 Netlink 31 的注册握手，并在 跨进程 Binder 请求或回复指向已请求冻结的应用（各用户下的应用 ID 为 10000–19999）时发送 144 字节 Binder 记录。检查 v1 的 `cgroup_freezing()` 和 v2 的 `CGRP_FREEZE`。仅接受 root 或系统 UID 的注册，未实现信号、网络包和 Binder 状态查询。内核只发送通知，不直接解冻进程或写入 cgroup。`/proc/millet/version` 和 `/proc/millet/millet_stat` 可用于确认节点和发送计数。需要 ROM 自带的 `millet_monitor` 与 `libmillet_comm.so`，用户态未注册时不会产生通知。
+- `millet.c` 使用 Netlink 31 与原厂 `millet_monitor` 和 `libmillet_comm.so` 通信，仅接受 root 或系统 UID。保留对冻结应用的 Binder 请求与回复通知，补充 SIGQUIT、SIGABRT、SIGKILL、SIGTERM 生成通知。网络通道最多监听 128 个 UID，使用 MiNet 的入站套接字查询，首次匹配 TCP 时移除监听并尝试通知。关闭注册套接字时清空对应订阅。内核不主动解冻进程。模块 3 按 UID 查询 Binder 进程、线程队列和接收中的事务，经模块 2 回复忙闲状态。查看 `/proc/millet/millet_stat` 的 `binder_queries` 计数。
 - 这些板级功能是兼容实现。实机分别检查服务注册、冷启动后缓存数量、MiNet 订阅和 Millet Binder 通知。原厂用户态未开启时，节点存在也不会主动采集。
 - OS4 覆盖层沿用 ROM 的 SurfaceFlinger 时间预算和背压配置，移除强制跳过超广角防畸变的 `LDC.debug=192` 默认值。已有持久属性仍可覆盖默认值。用相同亮度和刷新率对比 GPU 错帧增量，检查超广角取景和成片。高亮验证要同时记录环境光、温控、HBM 模式和面板背光，14 位 `brightness_clone` 是反馈值。
 - QC2 对大帧按完整色度行分块，CPU 将 RGBA 转为线性 NV12。录像中，Route-B 分配器将相机的灵活 YUV 420（`0x23`）按线性 NV12 排布。转换为 Venus NV12（`0x7fa30c04`）时，仅在尺寸、步幅、扫描行、分配大小和偏移符合该布局时直接复制亮度及交错色度。1080p 的色度从第 1088 行后开始。其他布局交给原厂转换器。妙享回归时核对硬件 HEVC 编码器、帧率与 CPU 占用。HDR10+ 另需验证 10 位输入和成片动态元数据。

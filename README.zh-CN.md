@@ -100,7 +100,7 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 
 **使用同一次构建的三份未签名镜像，并确保它们与同一槽的系统及固件匹配。** 仅替换拆分版 `boot.img` 会缺少新 DTB 和覆盖层。构建不会复制系统或固件到另一槽。A/B 共享 `/data`，测试前备份并校验匹配的原版启动镜像。不要假定备用槽有可启动系统。
 
-- ABL 提供当前槽位、initrd 地址和启动参数，Android 通过 `slotselect` 选择分区。官方模式保留 Boot Control 服务与 VINTF 声明，蓝牙改用已停用的 MIMD 路径。`verify-boot` 检查固定槽位参数、两阶段 fstab 和服务布局。
+- ABL 提供当前槽位、initrd 地址和启动参数，Android 通过 `slotselect` 选择分区。官方拆分版保留 Boot Control 和 MiMD 的服务入口。蓝牙由只读覆盖层中的 `/vendor/vm-system/vermeer-btlinux` 提供。`verify-boot` 检查固定槽位参数、两阶段 fstab 和服务布局。
 - 从原厂 vendor_boot 的 `first_stage_ramdisk/fstab.qcom` 生成挂载表，保留逻辑分区的 AVB 标志。打包时去掉板级树中会覆盖 ramdisk 的 DT fstab，官方模式不强制 `androidboot.fstab_suffix`。`persist` 与 `qmcs` 留到第二阶段挂载。
 - `verify-boot` 回读两份首阶段 fstab 并与原厂挂载策略逐字节比对。首阶段移除 `/metadata`、`/data` 和 `qmcs` 的 `formattable`。第二阶段沿用匹配的 F2FS 加密、密钥目录和 `inlinecrypt` 策略。默认 `ALLOW_USERDATA_FORMAT=0`。手工开启格式化选项可能导致挂载失败时丢失全部数据，且会随镜像持续生效。
 - Skyward Recovery 通过 `enable_touch_raw` 写入 `0` 选择 Goodix 已使用的直接坐标上报模式，驱动拒绝开启原始帧。`msm_drm.dsi_display0` 只读参数保留引导程序传入的面板名。`verify-boot` 检查 N11 面板在 `/soc/qcom,mdss_mdp@ae00000/` 下的原厂路径和背光上限。
@@ -179,11 +179,11 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | --- | --- |
 | `board.config` | 平台总开关、命令行、GENI 串口、故障处理和版本基础值 |
 | `soc.config` | SM8550 时钟、SMMU、互连、远端处理器和 GLINK |
-| `power.config` | PMIC、电池、充电、热控、RPMh、WALT |
-| `storage.config` | UFS、Boot Control 所需的 SCSI 通用字符设备、HWKM、SMCInvoke、zram 和承载 EROFS 的 32 MiB RAM 盘 |
+| `power.config` | PMIC、电池、充电、热控、Mi Thermal、RPMh、WALT |
+| `storage.config` | UFS、Boot Control 所需的 SCSI 通用字符设备、HWKM、SMCInvoke、MiMD 所用的内存 cgroup v1、zram 和承载 EROFS 的 32 MiB RAM 盘 |
 | `connectivity.config` | PCIe、WCN7850、ath12k、蓝牙和 NFC |
 | `usb.config` | USB PHY、UCSI、RNDIS 和 USB 网卡 |
-| `input.config` | Goodix 触控和指纹、按键和触觉反馈 |
+| `input.config` | Goodix 触控和指纹、按键、红外发射和触觉反馈 |
 | `audio.config` | LPASS、SoundWire、WCD938x、AW88261 和声卡 |
 | `media.config` | DRM、N11 面板、GPU、DMA-BUF、CAMSS 和相机传感器 |
 
@@ -210,6 +210,15 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | 媒体与供电 | 首次及再次打开相机、视频录制与播放、扬声器、充电状态、温度和 NFC |
 | USB 与存储 | OTG 挂载和安全移除、重插 ADB、`/proc/swaps` 与 `/sys/block/zram0/comp_algorithm`。不要重置正在使用的交换盘 |
 
+### 小米服务与红外
+
+OS4.0.2.0 的服务接口和限制见[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md)。在已授权的调试机上分开检查服务、内核计数和实际效果。
+
+- 用 `getprop init.svc.mimd-service2_0`、`getprop init.svc.minetd`、`getprop init.svc.mi_thermald` 和 `getprop init.svc.vendor.bluetooth-btlinux` 检查服务状态。至少间隔 25 秒重复记录对应的 `init.svc_debug_pid.*`，排除服务崩溃后由 init 自动拉起。MiMD 的 PID 变化时检查日志中的 `Error writing /proc/global_reclaim` 和 `SIGABRT`。确认 `/dev/memcg` 实际挂载了 memory 控制器，检查 `mimd/critical0` 至 `critical2`、后台切换、内存压力和应用重载次数。
+- 对照 `/sys/class/thermal/thermal_message/` 下的 `screen_state`、`usb_online`、`board_sensor_temp` 与亮灭屏、插拔线和充电过程。若板温为空或 PMIC 的 `thermal_board_temp` 为零，用 `dumpsys thermalservice` 检查 HAL 是否返回温度，不能仅看 `HAL Ready`。检查 `cpu_limits` 和各簇 `scaling_max_freq`，同时保留其他温控策略。游戏中结合 `/sys/module/migt/parameters/frame_stats`、帧时间和 CPU 频率核实 MIGT 是否被系统启用，退出后检查频率下限能否恢复。
+- [小米服务接口与限制](vendor/xiaomi/vermeer/README.zh-CN.md#os4020xnkcnxm-小米服务)列出掌压、游戏参数、UFS 健康诊断和异常日志。UFS 的支持位和进度只反映设备状态，不能据此认定整理操作已执行。
+- 检查 `/dev/ir_spi` 的权限和标签，用万能遥控测试短按、长按及待机恢复后真实家电响应。触控回归同时检查十指、屏下指纹和 Recovery。不要根据设备节点存在就判定硬件可用。
+
 ### 蓝牙网络共享
 
 提供网络的一端打开蓝牙网络共享，另一端连接已配对的设备并启用互联网访问。只配对时没有持续的网络服务，不能以设置页的连接标志判断共享是否可用。测试时让客户端暂时只使用蓝牙上网，连续加载网页并下载文件，再恢复原网络设置。
@@ -220,7 +229,7 @@ Vermeer 仅在现有 TCPMSS 路径 MTU 钳制规则处理从 `bt-pan` 进入的 
 
 ### 文件选择器等待冻结应用
 
-在已授权的调试机上检查 `getprop init.svc.millet_monitor` 和 `cat /proc/millet/millet_stat`。服务运行且 `binder_registered 1` 时，记录打开文件选择器前后的 `reports`、`sent`、`dropped` 增量。握手不计入这三项。发送成功只说明内核已交给 Netlink，还需核对目标应用的 cgroup 是否解冻、对应 Binder 等待是否结束。解锁后桌面卡住时也需单独核对等待链。
+在已授权的调试机上检查 `getprop init.svc.millet_monitor` 和 `cat /proc/millet/millet_stat`。服务运行且 `binder_registered 1` 时，记录打开文件选择器前后的 `reports`、`sent`、`dropped` 增量。握手不计入这三项。另看 `signal_registered`、`packet_registered` 和 `signals`、`watches`、`packets`，分别确认信号通知和指定 UID 的一次性 TCP 监听。发送成功只说明内核已交给 Netlink，还需核对目标应用的 cgroup 是否解冻、对应 Binder 等待是否结束。解锁后桌面卡住时也需单独核对等待链。
 
 ### WQHD+ 和刷新率
 
