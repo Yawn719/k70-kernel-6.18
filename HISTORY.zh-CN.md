@@ -18,6 +18,12 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### guest3 认证回复与 guest4 交接前检查
+
+- 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 165，`guest3` Debug 的 Build ID 匹配，KernelSU 已加载。五份固件与同版 OTA 逐项核对 SHA-256 一致。RM 在认证请求 0x5600000a 返回原始错误 8（按 ACK 定义为校验失败），尚未进入 VM_INIT，也没有 VM 状态通知。复位请求返回未实现，保留 VMID。qcrosvm 已退出，服务属性仍显示 running。
+- `08963d5e4bb3` 对照原厂资源管理器驱动处理固定 VMID 的空回复和 4 字节回复，释放回复缓冲区，编号异常时停止交接。调试版在交给 SCM 之前回读已写入区域，比对元数据副本和 OS4 的 ELF 头、两个加载段的 SHA-384。该结果仅用于定位，保留 RM 认证及失败清理。主机以真实 OTA 数据核对通过，分别改变两个段和元数据可识别对应差异。
+- `guest4` 构建包含工作树未提交的 Wi-Fi 重试改动。117 项主机测试和专项检查通过，关闭板级选项编译 40 个对象。Debug、Release 均通过启动镜像、15 个模块及 1935 项符号 CRC 校验。四个 AK3 包的清单和 XZ 载荷回读一致。SukiSU 仍有 66 项导入和缺少 CRC 警告。未实刷 guest4，尚未确认认证失败的根因。
+
 ### guest2 实机复测与 guest3 认证诊断
 
 - OS4.0.2.0.XNKCNXM，A 槽启动计数 163，`guest2` Debug 的 Build ID 匹配，KernelSU 已加载。五个来宾固件文件与同版 OTA 逐个核对 SHA-256 一致。内存交接、借出和配置成功，认证返回 -22，未进入初始化。清理返回 -95，未释放 VMID。启动早期日志已滚出，无法由 errno 确定 RM 原始错误。
