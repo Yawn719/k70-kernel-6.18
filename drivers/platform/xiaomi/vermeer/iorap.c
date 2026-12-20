@@ -147,6 +147,8 @@ static unsigned long expires;
 static struct {
 	u64 versions, starts, saves, empty, expired, cancelled;
 	u64 sizes, misses, fetched, fetched_v3, invalid;
+	u64 hot_target_miss, hot_mm_unavailable, hot_lock_busy;
+	u64 hot_filtered, hot_walks, hot_errors;
 } stats;
 
 static void record_pages(struct file *file, pgoff_t first, unsigned long count)
@@ -205,6 +207,13 @@ static int slot_for(const struct launch *app)
 	return -1;
 }
 
+static bool profile_file(const char *path, loff_t size)
+{
+	return !IS_ERR(path) && size > 0 && size <= MAX_PAGES * PAGE_SIZE &&
+	       (str_has_prefix(path, "/data/app/") || str_has_prefix(path, "/system/") ||
+		str_has_prefix(path, "/apex/") || str_has_prefix(path, "/product/"));
+}
+
 static int save_profile(void)
 {
 	struct profile *p;
@@ -226,9 +235,7 @@ static int save_profile(void)
 		loff_t size = i_size_read(inode);
 
 		map[i] = -1;
-		if (IS_ERR(path) || size <= 0 || size > MAX_PAGES * PAGE_SIZE ||
-		    !(str_has_prefix(path, "/data/app/") || str_has_prefix(path, "/system/") ||
-		      str_has_prefix(path, "/apex/") || str_has_prefix(path, "/product/")))
+		if (!profile_file(path, size))
 			continue;
 		r->mtime = inode_get_mtime(inode);
 		r->ino = inode->i_ino;
@@ -306,36 +313,52 @@ static void sample_hot_pages(void)
 	unsigned long budget = SZ_32M;
 	unsigned int scanned = 0;
 
-	if (target.pid <= 0)
-		return;
-	task = find_get_task_by_vpid(target.pid);
-	if (!task)
-		return;
-	if (__kuid_val(task_uid(task)) != target.uid) {
-		put_task_struct(task);
+	task = target.pid > 0 ? find_get_task_by_vpid(target.pid) : NULL;
+	if (!task || __kuid_val(task_uid(task)) != target.uid) {
+		stats.hot_target_miss++;
+		if (task)
+			put_task_struct(task);
 		return;
 	}
 	mm = mm_access(task, PTRACE_MODE_READ_FSCREDS);
 	put_task_struct(task);
-	if (IS_ERR_OR_NULL(mm))
+	if (IS_ERR_OR_NULL(mm)) {
+		stats.hot_mm_unavailable++;
 		return;
+	}
 	if (mmap_read_trylock(mm)) {
 		VMA_ITERATOR(vmi, mm, 0);
 
 		for_each_vma(vmi, vma) {
+			char buf[sizeof_field(struct record, path)];
+			struct file *file = vma->vm_file;
 			unsigned long len;
 
 			if (!budget || ++scanned > 1024 || nr_ranges == MAX_RANGES)
 				break;
-			if (!vma->vm_file || (vma->vm_flags & (VM_SPECIAL | VM_HUGETLB | VM_WRITE)) ||
-			    !S_ISREG(file_inode(vma->vm_file)->i_mode))
+			if (!file || (vma->vm_flags & (VM_SPECIAL | VM_HUGETLB | VM_WRITE)) ||
+			    !S_ISREG(file_inode(file)->i_mode))
 				continue;
+			/* Leave the walk budget for mappings we can actually save.
+			 * Recheck at save time since files can move or change size.
+			 */
+			if (!profile_file(d_path(&file->f_path, buf, sizeof(buf)),
+					  i_size_read(file_inode(file)))) {
+				stats.hot_filtered++;
+				continue;
+			}
 			len = min(budget, vma->vm_end - vma->vm_start);
-			walk_page_range_vma(vma, vma->vm_start, vma->vm_start + len, &ops, NULL);
+			if (walk_page_range_vma(vma, vma->vm_start, vma->vm_start + len,
+						&ops, NULL))
+				stats.hot_errors++;
+			else
+				stats.hot_walks++;
 			budget -= len;
 			cond_resched();
 		}
 		mmap_read_unlock(mm);
+	} else {
+		stats.hot_lock_busy++;
 	}
 	mmput(mm);
 }
@@ -515,6 +538,10 @@ static int stats_show(struct seq_file *m, void *unused)
 		   stats.versions, stats.starts, stats.saves, stats.empty, stats.expired, stats.cancelled);
 	seq_printf(m, "sizes=%llu misses=%llu fetched=%llu fetched_v3=%llu invalid=%llu\n",
 		   stats.sizes, stats.misses, stats.fetched, stats.fetched_v3, stats.invalid);
+	seq_printf(m, "hot_target_miss=%llu hot_mm_unavailable=%llu hot_lock_busy=%llu\n",
+		   stats.hot_target_miss, stats.hot_mm_unavailable, stats.hot_lock_busy);
+	seq_printf(m, "hot_filtered=%llu hot_walks=%llu hot_errors=%llu\n",
+		   stats.hot_filtered, stats.hot_walks, stats.hot_errors);
 	return 0;
 }
 

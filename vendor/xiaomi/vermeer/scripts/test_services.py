@@ -485,6 +485,97 @@ int main(void)
             else:
                 self.assertEqual(packed, blob)
 
+    def test_iorap_hot_budget(self):
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+#include <sys/types.h>
+#define PAGE_SIZE 4096UL
+#define MAX_PAGES 65536
+#define MAX_RANGES 4096
+#define SZ_32M (32UL << 20)
+#define IS_ERR(path) ((path) == (void *)-1)
+#define IS_ERR_OR_NULL(p) (!(p) || IS_ERR(p))
+#define str_has_prefix(s, p) (!strncmp(s, p, strlen(p)))
+#define sizeof_field(t, f) 256
+#define VM_SPECIAL 1
+#define VM_HUGETLB 2
+#define VM_WRITE 4
+#define S_ISREG(m) (m)
+#define file_inode(f) (f)
+#define i_size_read(f) ((f)->size)
+#define d_path(p, b, n) ((void)(b), *(p))
+#define min(a, b) ((a) < (b) ? (a) : (b))
+struct file { const char *f_path; loff_t size; int i_mode; };
+struct vm_area_struct { struct file *vm_file; unsigned long vm_start, vm_end, vm_flags; };
+static struct vm_area_struct areas[4];
+#define VMA_ITERATOR(i, m, start) int i = start
+#define for_each_vma(i, v) for (; i < 4 && ((v) = &areas[i]); i++)
+struct mm_walk_ops { int pmd_entry, walk_lock; };
+enum { hot_pmd, PGWALK_RDLOCK };
+static struct task_struct { int uid; } task_stub = { 10123 };
+static struct mm_struct { int unused; } mm_stub;
+static struct { int pid, uid; } target = { 12, 10123 };
+static struct { int hot_target_miss, hot_mm_unavailable, hot_lock_busy,
+                    hot_filtered, hot_walks, hot_errors; } stats;
+static int nr_ranges, unavailable, busy, error;
+#define find_get_task_by_vpid(p) (&task_stub)
+#define __kuid_val(v) (v)
+#define task_uid(t) ((t)->uid)
+#define put_task_struct(t) ((void)0)
+#define mm_access(t, flags) (unavailable ? NULL : &mm_stub)
+#define mmap_read_trylock(m) (!busy)
+#define mmap_read_unlock(m) ((void)0)
+#define mmput(m) ((void)0)
+#define cond_resched() ((void)0)
+static int walk_page_range_vma(struct vm_area_struct *area, unsigned long first,
+                               unsigned long end, const struct mm_walk_ops *ops, void *p)
+{
+    assert(area == &areas[2] && end - first == SZ_32M);
+    return error;
+}
+'''
+        code += functions('iorap.c', 'static bool profile_file(', 'static int save_profile(')
+        code += functions('iorap.c', 'static void sample_hot_pages(', 'static int stop_sampling(')
+        code += r'''
+int main(void)
+{
+    struct file files[] = {
+        { "/data/user/0/private", SZ_32M, 1 },
+        { "/system/large", MAX_PAGES * PAGE_SIZE + 1, 1 },
+        { "/data/app/test/base.apk", 2 * SZ_32M, 1 },
+        { "/apex/test", SZ_32M, 1 },
+    };
+    for (int i = 0; i < 4; i++)
+        areas[i] = (struct vm_area_struct){ &files[i], 0, files[i].size, 0 };
+    assert(!profile_file((void *)-1, 1) && !profile_file("/system/a", 0));
+    assert(!profile_file("/data/app2/a", 1));
+    assert(profile_file("/product/a", MAX_PAGES * PAGE_SIZE));
+    target.uid++;
+    sample_hot_pages();
+    target.uid--;
+    unavailable = 1;
+    sample_hot_pages();
+    unavailable = 0;
+    busy = 1;
+    sample_hot_pages();
+    assert(stats.hot_target_miss == 1 && stats.hot_mm_unavailable == 1);
+    assert(stats.hot_lock_busy == 1 && !stats.hot_walks);
+    busy = 0;
+    sample_hot_pages();
+    assert(stats.hot_walks == 1 && stats.hot_filtered == 2);
+    error = -1;
+    sample_hot_pages();
+    assert(stats.hot_walks == 1 && stats.hot_errors == 1);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'hot'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_iorap_daemon_probe(self):
         code = r'''
 #include <assert.h>
