@@ -78,6 +78,9 @@ static int vermeer_n11_dsi_write_hs(struct mipi_dsi_device *dsi, u8 dt,
 	return record(false, dt, buf, len);
 }
 
+static bool thermal_screen = true;
+static void vermeer_thermal_screen(bool on) { thermal_screen = on; }
+
 /* DRIVER */
 
 static void dump(const char *name)
@@ -106,10 +109,12 @@ int main(void)
 	assert(!n11_apply_doze_locked(&ctx) && !sent);
 	ctx.dsi_active = true;
 	assert(!n11_apply_doze_locked(&ctx));
+	assert(!thermal_screen);
 	dump("doze-lbm");
 	n11_power_request(&ctx.lp, N11_LP2);
 	assert(!n11_apply_doze_locked(&ctx) && !length);
 	assert(!n11_request(&ctx, N11_FOD_NORMAL, 1, false) && !restores);
+	assert(thermal_screen);
 	dump("doze-lbm-nolp");
 	assert(!n11_request(&ctx, N11_BRIGHTNESS, N11_DOZE_HBM, false));
 	assert(!length);

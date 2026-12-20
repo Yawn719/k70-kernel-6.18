@@ -26,11 +26,11 @@ config XIAOMI_VERMEER_DEBUG
 	  recorded. This does not enable persistent boot logging.
 
 config XIAOMI_VERMEER_MILLET
-	bool "Vermeer Millet Binder freeze notifications"
+	bool "Vermeer Millet freeze notifications"
 	depends on ANDROID_BINDER_IPC && ANDROID_VENDOR_HOOKS && CGROUP_FREEZER && NET
 	default y
 	help
-	  Report Binder transactions targeting a cgroup-frozen application to the
+	  Report Binder calls, termination signals and watched TCP activity to the
 	  stock Millet userspace monitor. The kernel only sends notifications and
 	  never changes freezer state itself.
 
@@ -48,6 +48,24 @@ config XIAOMI_VERMEER_BATTERY
 	help
 	  Expose the battery, charger and Xiaomi power supply attributes
 	  provided by charger_pd on the ADSP.
+
+config XIAOMI_VERMEER_THERMAL
+	bool "Vermeer thermal policy interface"
+	depends on THERMAL=y && CPU_FREQ && XIAOMI_VERMEER_BATTERY
+	help
+	  Provide thermal_message and power_save to the stock daemon.
+	  Publish panel and USB state, forward virtual board temperature to
+	  the charger and maintain independent CPU maximum frequency votes.
+	  The generic thermal zones and cooling devices remain active.
+
+config XIAOMI_VERMEER_IR
+	bool "Vermeer SPI infrared transmitter"
+	depends on SPI_MASTER && SPI=y && RC_CORE=y
+	help
+	  Accept pre-encoded 32-bit waveforms from the stock IR HAL.
+	  Bind only to the Vermeer transmitter on QUP SE9. The interface
+	  uses a character device with an optional length ioctl and does
+	  not replace the generic rc-core SPI transmitter.
 
 config XIAOMI_VERMEER_NFC
 	bool "Vermeer NXP NFC and secure element"

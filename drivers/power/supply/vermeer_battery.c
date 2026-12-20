@@ -34,6 +34,7 @@
 #include <linux/string.h>
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
+#include <linux/vermeer_thermal.h>
 #ifndef __GENKSYMS__
 #include <linux/suspend.h>
 #endif
@@ -669,6 +670,16 @@ static int vermeer_write_prop_u32(struct vermeer_batt_dev *bc,
 		return -EINVAL;
 	return 0;
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER_THERMAL
+int vermeer_charger_board_temp(int decicelsius)
+{
+	if (!READ_ONCE(g_bc.glink_ready))
+		return -EAGAIN;
+	return vermeer_write_prop_u32(&g_bc, BC_XM_STATUS_SET,
+				      XM_PROP_THERMAL_BOARD_TEMP, decicelsius);
+}
+#endif
 
 static int vermeer_read_batt_model(struct vermeer_batt_dev *bc)
 {

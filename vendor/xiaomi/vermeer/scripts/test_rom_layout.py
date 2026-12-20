@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from overlay import configure_init, preserve_boot_control
+from overlay import configure_init, preserve_boot_control, restore_ric
 from prepare_init_boot import first_stage_fstab
 
 
@@ -14,6 +14,17 @@ SYSTEM = b'system /system erofs ro wait,slotselect,avb=vbmeta_system,logical,fir
 
 
 class RomLayoutTests(unittest.TestCase):
+    def test_ric_requires_both_stock_actions(self):
+        rc = (b'service mi_ric_run_nonresident /vendor/bin/MI_RIC -r 1\n'
+              b'service mi_ric_upload /vendor/bin/MI_RIC -u\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            restore_ric(root, lambda path: rc)
+            self.assertEqual((root / 'mi_ric.rc').read_bytes(), rc)
+            for line in rc.splitlines():
+                with self.assertRaises(ValueError):
+                    restore_ric(root, lambda path: line)
+
     def test_millet_monitor_policy(self):
         base = 'on boot\n    setprop vendor.display.mixer_resolution 1440x3200\n'
         start = 'on property:sys.millet.monitor=1\n    start millet_monitor\n'
@@ -60,5 +71,6 @@ class RomLayoutTests(unittest.TestCase):
             (root / 'vermeer-btlinux-service').write_bytes(b'bluetooth')
             preserve_boot_control(root, None)
             self.assertNotIn('android.hardware.boot@', rc.read_text())
-            self.assertIn('vendor.xiaomi.hardware.mimd@2.0-service', rc.read_text())
-            self.assertEqual((root / 'vermeer-btlinux-mimd').read_bytes(), b'bluetooth')
+            self.assertNotIn('hardware.mimd@', rc.read_text())
+            self.assertIn('/vendor/vm-system/vermeer-btlinux', rc.read_text())
+            self.assertEqual((root / 'vermeer-btlinux').read_bytes(), b'bluetooth')

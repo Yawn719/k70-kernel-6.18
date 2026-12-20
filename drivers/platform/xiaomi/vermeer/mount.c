@@ -294,13 +294,9 @@ static const struct vermeer_bind_entry vermeer_route_b_binds[] = {
 	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
 	  "/vendor/etc/init/vendor.qti.cdsprpc-service.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
-	  "/vendor/etc/init/vendor.xiaomi.hardware.mimd@2.0-service.rc", false },
-	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
 	  "/vendor/etc/init/qwesd.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
 	  "/vendor/etc/init/modemManager.rc", false },
-	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
-	  "/vendor/etc/init/minetd.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
 	  "/vendor/etc/init/init.time_daemon.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/video-codec.rc",
@@ -337,11 +333,18 @@ static void vermeer_bind_btlinux(void)
 	const char *dst = "/vendor/bin/hw/vendor.xiaomi.hardware.mimd@2.0-service";
 	int ret;
 
-	/*
-	 * New overlays reuse the already disabled MIMD executable, keeping
-	 * the stock IBootControl service, init file and VINTF entry intact.
-	 * Older temporary-boot overlays still name the boot HAL in bt_qti.rc.
-	 */
+	/* Current ROM layouts execute the labeled file on the read-only bind. */
+	if (!vermeer_check_exact_label(VERMEER_FSTAB_MOUNT "/vermeer-btlinux", NULL)) {
+		ret = vermeer_check_exact_label("/vendor/vm-system/vermeer-btlinux",
+						"u:object_r:hal_bluetooth_btlinux_exec:s0");
+		if (ret)
+			pr_err("Vermeer: Bluetooth overlay unavailable: %d\n", ret);
+		return;
+	}
+
+	/* Old images repurposed MiMD, or Boot Control on temporary boots. */
+	vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+			      "/vendor/etc/init/vendor.xiaomi.hardware.mimd@2.0-service.rc");
 	if (vermeer_check_exact_label(src, NULL) == -ENOENT) {
 		src = VERMEER_FSTAB_MOUNT "/vermeer-btlinux-service";
 		dst = "/vendor/bin/hw/android.hardware.boot@1.2-service";

@@ -33,3 +33,7 @@ ifeq ($(CONFIG_NF_SOCKET_IPV4)$(CONFIG_NF_SOCKET_IPV6),yy)
 obj-y += minet.o
 endif
 obj-$(CONFIG_CPU_FREQ_GOV_WALT) += perf.o
+obj-$(CONFIG_XIAOMI_VERMEER_THERMAL) += thermal.o
+ifeq ($(CONFIG_INET)$(CONFIG_NETFILTER),yy)
+obj-y += miicmp.o
+endif

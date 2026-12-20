@@ -128,7 +128,17 @@ def place_composer(text):
     return service.replace(old, "    writepid /dev/cpuset/foreground/tasks") + sep + rest
 
 
+def restore_ric(root, read):
+    rc = read("/etc/init/mi_ric.rc")
+    for action in (b"mi_ric_run_nonresident /vendor/bin/MI_RIC -r 1",
+                   b"mi_ric_upload /vendor/bin/MI_RIC -u"):
+        if b"service " + action not in rc.splitlines():
+            raise ValueError("Missing OS4 MI_RIC service")
+    (root / "mi_ric.rc").write_bytes(rc)
+
+
 def configure_os402(root, read, props):
+    restore_ric(root, read)
     # Keep the official fingerprint, patch level, radio and recovery properties.
     # Only transplant the Vermeer graphics overrides and board-specific tail.
     target = root / "build.prop"
@@ -189,8 +199,14 @@ def preserve_boot_control(root, image):
         if b"@1.2::IBootControl/default" not in read("/etc/vintf/manifest/android.hardware.boot@1.2.xml"):
             raise ValueError("Missing stock IBootControl declaration")
     prefix = "service vendor.bluetooth-btlinux /vendor/bin/hw/"
-    replace_line(root / "bt_qti.rc", prefix + boot, prefix + mimd)
-    (root / "vermeer-btlinux-service").rename(root / "vermeer-btlinux-mimd")
+    # The overlay is already mounted here for the graphics and audio libraries.
+    replace_line(root / "bt_qti.rc", prefix + boot,
+                 "service vendor.bluetooth-btlinux /vendor/vm-system/vermeer-btlinux")
+    binary = root / "vermeer-btlinux-service"
+    if image and os.getxattr(binary, "security.selinux").rstrip(b"\0") != (
+            b"u:object_r:hal_bluetooth_btlinux_exec:s0"):
+        raise ValueError("Unexpected Bluetooth executable label")
+    binary.rename(root / "vermeer-btlinux")
 
 
 def vendor_config(image, root):
@@ -344,6 +360,11 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
         preserve_boot_control(root, vendor_image)
     if vendor_image:
         init, stock = vendor_config(vendor_image, root)
+
+    if rom_layout:
+        with (root / "vendor_file_contexts").open("a") as contexts:
+            contexts.write("\n/vendor/vm-system/vermeer-btlinux    "
+                           "u:object_r:hal_bluetooth_btlinux_exec:s0\n")
 
     # Software A2DP encoding defaults: mainline 6.18 has no ADSP A2DP offload,
     # and MIHC/aptX have no software encoder in stock libbluetooth_jni.so.

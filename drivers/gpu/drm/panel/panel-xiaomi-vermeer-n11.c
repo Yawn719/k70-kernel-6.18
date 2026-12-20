@@ -27,6 +27,7 @@
 #include <linux/workqueue.h>
 #include <linux/vermeer_diag.h>
 #include <linux/vermeer_display.h>
+#include <linux/vermeer_thermal.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
@@ -1120,6 +1121,7 @@ static int n11_apply_doze_locked(struct vermeer_n11 *ctx)
 
 	lp->retry = false;
 	lp->applied = target;
+	vermeer_thermal_screen(!target);
 	ctx->doze_changes++;
 	ctx->bl_initialized = false;
 	lp->restore = true;
@@ -1364,6 +1366,7 @@ static int vermeer_n11_enable(struct drm_panel *panel)
 	}
 	ctx->rate_pending = false;
 	ret = n11_apply_doze_locked(ctx);
+	vermeer_thermal_screen(ctx->dsi_active && !ctx->lp.applied);
 	if (!ret && ctx->pending_lhbm)
 		ret = n11_fod_locked(ctx, ctx->pending_lhbm);
 	if (ret)
@@ -1394,6 +1397,7 @@ static int vermeer_n11_disable(struct drm_panel *panel)
 			    !ctx->lp.fod_normal && !ctx->lp.retry && !ctx->lhbm_on &&
 			    n11_can_hold(ctx);
 	ctx->dsi_active = false;
+	vermeer_thermal_screen(false);
 	ctx->pending_lhbm = 0;
 	ctx->lp = (struct n11_low_power){};
 	ctx->lhbm_on = false;

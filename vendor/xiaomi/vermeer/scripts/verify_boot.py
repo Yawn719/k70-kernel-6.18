@@ -12,7 +12,7 @@ from camera_compat import (EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB,
                            SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
-from overlay import perf_ready_action
+from overlay import perf_ready_action, read_vendor_file
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                ota_fstab, parse_cpio, read_init_boot, require_init, same_ksu_kmi)
@@ -85,6 +85,9 @@ def verify_camera_compat(overlay, out, vendor_image=None):
     props = subprocess.check_output(["dump.erofs", "--cat", "--path=/build.prop", overlay])
     if OS402.encode() not in props.splitlines():
         return
+    if vendor_image and overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
+        if read_vendor_file(overlay, "/mi_ric.rc") != read_vendor_file(vendor_image, "/etc/init/mi_ric.rc"):
+            raise ValueError("OS4 MI_RIC actions differ from the selected ROM")
     camx = subprocess.check_output(["dump.erofs", "--cat", "--path=/camxoverridesettings.txt", overlay])
     starts = [line for line in camx.splitlines() if line.startswith(b"numPCRsBeforeStreamOn=")]
     if starts != [b"numPCRsBeforeStreamOn=1"]:
@@ -129,10 +132,13 @@ def verify_ota_slots(out, boot, vendor, overlay, init_image):
             read("hevc-init.rc").count(perf_ready_action().encode()) != 1):
         raise ValueError("Expected one guarded Vermeer perf post-boot action")
     rc = read("bt_qti.rc")
-    if (b"android.hardware.boot@" in rc or
-            b"vendor.bluetooth-btlinux /vendor/bin/hw/vendor.xiaomi.hardware.mimd@2.0-service" not in rc or
-            not read("vermeer-btlinux-mimd").startswith(b"\x7fELF")):
-        raise ValueError("Bluetooth overlay must leave IBootControl available")
+    service = b"service vendor.bluetooth-btlinux /vendor/vm-system/vermeer-btlinux"
+    if (b"android.hardware.boot@" in rc or b"hardware.mimd@" in rc or
+            rc.splitlines().count(service) != 1 or
+            not read("vermeer-btlinux").startswith(b"\x7fELF") or
+            b"/vendor/vm-system/vermeer-btlinux    u:object_r:hal_bluetooth_btlinux_exec:s0"
+            not in read("vendor_file_contexts").splitlines()):
+        raise ValueError("Bluetooth overlay must leave IBootControl and MiMD available")
 
 
 def verify_ota_init(base, result, debug_su=False, vendor_boot=None):

@@ -1540,7 +1540,13 @@
 				operating-points-v2 = <0x3d>;
 				#address-cells = <0x01>;
 				#size-cells = <0x00>;
-				status = "disabled";
+				status = "okay";
+
+				ir-spi@0 {
+					compatible = "xiaomi,vermeer-ir";
+					reg = <0>;
+					spi-max-frequency = <19200000>;
+				};
 			};
 
 			i2c@888000 {

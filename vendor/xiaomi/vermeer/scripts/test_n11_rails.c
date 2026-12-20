@@ -73,6 +73,9 @@ static bool suspending;
 #define drm_dsc_pps_payload_pack(pps, dsc) ((void)(pps))
 #define mipi_dsi_picture_parameter_set(dsi, pps) 0
 
+static bool thermal_screen = true;
+static void vermeer_thermal_screen(bool on) { thermal_screen = on; }
+
 /* DRIVER */
 
 static struct mipi_dsi_device host;
@@ -90,7 +93,9 @@ static struct vermeer_n11 lit(void)
 
 static void blank(struct vermeer_n11 *ctx)
 {
+	thermal_screen = true;
 	assert(!vermeer_n11_disable(&ctx->panel));
+	assert(!thermal_screen);
 	assert(!vermeer_n11_unprepare(&ctx->panel));
 	assert(!ctx->dsi_active && !ctx->prepared);
 }

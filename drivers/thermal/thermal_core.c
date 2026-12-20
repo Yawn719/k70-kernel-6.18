@@ -16,6 +16,7 @@
 #include <linux/kdev_t.h>
 #include <linux/idr.h>
 #include <linux/thermal.h>
+#include <linux/vermeer_thermal.h>
 #include <linux/reboot.h>
 #include <linux/string.h>
 #include <linux/of.h>
@@ -981,6 +982,14 @@ static void thermal_release(struct device *dev)
 }
 
 static struct class *thermal_class;
+
+#ifdef CONFIG_XIAOMI_VERMEER_THERMAL
+/* Vendor policy devices share the class but are neither zones nor coolers. */
+const struct class *__init vermeer_thermal_class(void)
+{
+	return thermal_class;
+}
+#endif
 
 static inline
 void print_bind_err_msg(struct thermal_zone_device *tz,
