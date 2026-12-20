@@ -58,6 +58,14 @@ config XIAOMI_VERMEER_THERMAL
 	  the charger and maintain independent CPU maximum frequency votes.
 	  The generic thermal zones and cooling devices remain active.
 
+config XIAOMI_VERMEER_TOUCH_MODES
+	bool "Experimental GT9916 palm and game firmware modes"
+	depends on TOUCHSCREEN_GOODIX_BERLIN_SPI
+	help
+	  Allow OS4 to change the controller's palm and game modes. Leave
+	  disabled for direct coordinate reporting until real touch and
+	  suspend/resume have been validated with these commands enabled.
+
 config XIAOMI_VERMEER_IR
 	bool "Vermeer SPI infrared transmitter"
 	depends on SPI_MASTER && SPI=y && RC_CORE=y

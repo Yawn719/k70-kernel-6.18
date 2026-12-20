@@ -17,6 +17,51 @@ def functions(name, start, end):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_touch_restore(self):
+        source = (ROOT / 'drivers/input/touchscreen/goodix_berlin_core.c').read_text()
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+static bool enabled, board, controller;
+static int direct, palm, game;
+#define IS_ENABLED(option) enabled
+#define of_machine_is_compatible(name) board
+#define of_device_is_compatible(node, name) controller
+#define dev_warn(...) ((void)0)
+struct goodix_berlin_core { bool palm_enabled; int xt_mode_cur[1]; };
+#define goodix_berlin_disable_thp(cd, flag) (direct++)
+#define goodix_cmd(cd, cmd, a, b, len) (assert((cmd) == 0x70), palm++, 0)
+#define goodix_game(cd) (game++, 0)
+'''
+        for start, end in [('static bool vermeer_touch_modes(', 'static void palm_report('),
+                           ('static void goodix_restore_modes(struct goodix_berlin_core *cd)\n{',
+                            'static int goodix_berlin_request_handle_reset(')]:
+            first = source.index(start)
+            code += source[first:source.index(end, first)]
+        code += r'''
+int main(void)
+{
+    struct goodix_berlin_core cd = { true, {1} };
+    for (int bits = 0; bits < 8; bits++) {
+        enabled = bits & 1;
+        board = bits & 2;
+        controller = bits & 4;
+        goodix_restore_modes(&cd);
+        assert(direct == bits + 1);
+        assert(palm == (bits == 7) && game == (bits == 7));
+    }
+    cd.palm_enabled = false;
+    cd.xt_mode_cur[0] = 0;
+    goodix_restore_modes(&cd);
+    assert(direct == 9 && palm == 1 && game == 1);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'touch'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     @unittest.skipUnless(shutil.which('dtc') and shutil.which('fdtget'), 'requires device-tree tools')
     def test_ir_spi_bus(self):
         tree = ROOT / 'vermeer-assets/vermeer.dtb'

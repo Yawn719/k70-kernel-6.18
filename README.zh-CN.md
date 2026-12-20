@@ -216,7 +216,7 @@ OS4.0.2.0 的服务接口和限制见[板级说明](vendor/xiaomi/vermeer/README
 
 - 用 `getprop init.svc.mimd-service2_0`、`getprop init.svc.minetd`、`getprop init.svc.mi_thermald` 和 `getprop init.svc.vendor.bluetooth-btlinux` 检查服务状态。至少间隔 25 秒重复记录对应的 `init.svc_debug_pid.*`，排除服务崩溃后由 init 自动拉起。MiMD 的 PID 变化时检查日志中的 `Error writing /proc/global_reclaim` 和 `SIGABRT`。确认 `/dev/memcg` 实际挂载了 memory 控制器，检查 `mimd/critical0` 至 `critical2`、后台切换、内存压力和应用重载次数。
 - 对照 `/sys/class/thermal/thermal_message/` 下的 `screen_state`、`usb_online`、`board_sensor_temp` 与亮灭屏、插拔线和充电过程。若板温为空或 PMIC 的 `thermal_board_temp` 为零，用 `dumpsys thermalservice` 检查 HAL 是否返回温度，不能仅看 `HAL Ready`。检查 `cpu_limits` 和各簇 `scaling_max_freq`，同时保留其他温控策略。游戏中结合 `/sys/module/migt/parameters/frame_stats`、帧时间和 CPU 频率核实 MIGT 是否被系统启用，退出后检查频率下限能否恢复。
-- [小米服务接口与限制](vendor/xiaomi/vermeer/README.zh-CN.md#os4020xnkcnxm-小米服务)列出掌压、游戏参数、UFS 健康诊断和异常日志。UFS 的支持位和进度只反映设备状态，不能据此认定整理操作已执行。
+- [小米服务接口与限制](vendor/xiaomi/vermeer/README.zh-CN.md#os4020xnkcnxm-小米服务)列出触控、UFS 健康诊断和异常日志。GT9916 默认只启用直接坐标上报，关闭实验性掌压和游戏固件命令。排查触控时先用 `getevent -pl` 定位 `goodix_ts`，再用 `getevent -l /dev/input/eventN` 检查滑动时是否持续产生位置和同步事件。UFS 的支持位和进度只反映设备状态，不能据此认定整理操作已执行。
 - 检查 `/dev/ir_spi` 的权限和标签，用万能遥控测试短按、长按及待机恢复后真实家电响应。触控回归同时检查十指、屏下指纹和 Recovery。不要根据设备节点存在就判定硬件可用。
 
 ### 蓝牙网络共享

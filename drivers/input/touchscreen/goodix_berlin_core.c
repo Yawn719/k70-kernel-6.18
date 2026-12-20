@@ -386,9 +386,9 @@ static DEVICE_ATTR_RO(resolution_factor);
 
 static int goodix_cmd(struct goodix_berlin_core *cd, u8 cmd, u8 first, u8 second, u8 len);
 
-static bool vermeer_touch(struct goodix_berlin_core *cd)
+static bool vermeer_touch_modes(struct goodix_berlin_core *cd)
 {
-	return IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	return IS_ENABLED(CONFIG_XIAOMI_VERMEER_TOUCH_MODES) &&
 	       of_machine_is_compatible("xiaomi,vermeer") &&
 	       of_device_is_compatible(cd->dev->of_node, "goodix,gt9916");
 }
@@ -483,8 +483,10 @@ static umode_t xiaomi_touch_dev_visible(struct kobject *kobj,
 {
 	struct goodix_berlin_core *cd = dev_get_drvdata(kobj_to_dev(kobj));
 
-	if ((attr == &dev_attr_palm_sensor.attr || attr == &dev_attr_palm_sensor_data.attr ||
-	     attr == &dev_attr_touch_finger_status.attr ||
+	if ((attr == &dev_attr_palm_sensor.attr || attr == &dev_attr_palm_sensor_data.attr) &&
+	    !vermeer_touch_modes(cd))
+		return 0;
+	if ((attr == &dev_attr_touch_finger_status.attr ||
 	     attr == &dev_attr_resolution_factor.attr) &&
 	    (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) ||
 	     !of_machine_is_compatible("xiaomi,vermeer") ||
@@ -528,7 +530,7 @@ static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd,
 			return -EFAULT;
 		}
 		mutex_lock(&cd->xt_lock);
-		if (vermeer_touch(cd) && game_max(d->mode) != 100 &&
+		if (vermeer_touch_modes(cd) && game_max(d->mode) != 100 &&
 		    (d->cmd == 0 || d->cmd == 6 || d->cmd == 7)) {
 			int old = cd->xt_mode_cur[d->mode];
 			int value = d->cmd == 6 ? cd->xt_mode_def[d->mode] : d->data_buf[0];
@@ -567,14 +569,14 @@ static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd,
 				d->data_len = 1;
 				break;
 			case 4: /* GET_MAX_VALUE */
-				d->data_buf[0] = vermeer_touch(cd) ? game_max(d->mode) : 100;
+				d->data_buf[0] = vermeer_touch_modes(cd) ? game_max(d->mode) : 100;
 				d->data_len = 1;
 				break;
 			case 5: /* GET_MODE_VALUE */
 				d->data_buf[0] = cd->xt_mode_cur[d->mode];
 				d->data_buf[1] = cd->xt_mode_def[d->mode];
 				d->data_buf[2] = 0;
-				d->data_buf[3] = vermeer_touch(cd) ? game_max(d->mode) : 100;
+				d->data_buf[3] = vermeer_touch_modes(cd) ? game_max(d->mode) : 100;
 				d->data_len = 4;
 				break;
 			case 6: /* RESET_MODE */
@@ -1135,17 +1137,16 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 		}
 	}
 
-	scoped_guard(mutex, &cd->xt_lock) {
-		if (cd->palm_enabled)
-			palm_report(cd, cd->event.hdr.request_type & BIT(4));
-	}
+	/* Never serialize normal coordinate reporting behind firmware writes. */
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_TOUCH_MODES) && READ_ONCE(cd->palm_enabled))
+		palm_report(cd, cd->event.hdr.request_type & BIT(4));
 	goodix_berlin_report_state(cd, touch_num);
 }
 
 static void goodix_restore_modes(struct goodix_berlin_core *cd)
 {
 	goodix_berlin_disable_thp(cd, false);
-	if (!vermeer_touch(cd))
+	if (!vermeer_touch_modes(cd))
 		return;
 	if (cd->palm_enabled && goodix_cmd(cd, 0x70, 1, 0, 6))
 		dev_warn(cd->dev, "failed to restore palm detection\n");

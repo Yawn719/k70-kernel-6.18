@@ -148,7 +148,7 @@ OS4.0.2.0.XNKCNXM 原厂相机后置普通拍照（Sat，`0x8001`）通过同版
 | UFS | `/sys/class/mi_memory/mi_memory_device/ufshcd0/dump_health_desc` 读取标准健康描述符。仅 SK hynix 4.0 支持管理员只读 `hr`。控制器目录下 `ufscld/frag_level` 读取 SK hynix 碎片等级，`ufsfbo/` 读取功能位、范围限制和进度。不提供写入 LBA 列表或启动整理的命令。 |
 | 异常日志 | `/dev/mi_exception_log` 提供内存文本队列和 poll，单次写入最多 1022 字节，最多保留 99 条。读取消费记录，空队列返回 `empty`。访问受 ROM DAC 和 SELinux 限制。未实现原厂 mi_log 延迟分析和频率看门狗。 |
 | `icmp_unreach` | 仅在具备网络管理权限的客户端开启后，向 `events` 组报告 wlan0 或 wlan1 发出的 IPv4 目标不可达消息。只取内嵌 TCP/UDP 目的端口、外层源地址和接口名，不修改报文。 |
-| 红外和触控 | SE9 以 1.92 MHz、32 位字发送 HAL 编码的波形，每次最多 512 KiB。GT9916 的 `resolution_factor` 反映当前输入坐标倍率，`touch_finger_status` 提供独立的用户态状态和变更通知。`palm_sensor` 控制掌压检测，`palm_sensor_data` 报告状态。游戏触控支持模式 0、2 至 5、7、8，包含阈值、容差、瞄准、点击、边缘与方向。原始帧、专家预设和全套报点率策略仍未覆盖。 |
+| 红外和触控 | SE9 以 1.92 MHz、32 位字发送 HAL 编码的波形，每次最多 512 KiB。GT9916 的 `resolution_factor` 反映当前输入坐标倍率，`touch_finger_status` 提供独立的用户态状态和变更通知。默认关闭 `CONFIG_XIAOMI_VERMEER_TOUCH_MODES`，不暴露掌压节点，也不下发或恢复游戏参数。兼容 ioctl 的缓存值不能证明固件已生效。实验模式下 `palm_sensor` 控制掌压检测，`palm_sensor_data` 报告状态，游戏触控支持模式 0、2 至 5、7、8，包含阈值、容差、瞄准、点击、边缘与方向。原始帧、专家预设和全套报点率策略仍未覆盖。 |
 
 ### OS4.0.2.0.XNKCNXM 启动预读、网络和图形
 
