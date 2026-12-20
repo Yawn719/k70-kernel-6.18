@@ -214,6 +214,9 @@ struct goodix_berlin_core {
 	atomic_t touch_finger_status;
 	atomic_t palm_data;
 	bool palm_enabled;
+	bool high_rate;
+	u32 expert[12];
+	bool expert_valid;
 	bool suspended;
 	u32 fod_show_log_cnt;
 	u32 xt_ioctl_log_cnt;
@@ -437,6 +440,34 @@ static ssize_t palm_sensor_store(struct device *dev, struct device_attribute *at
 }
 static DEVICE_ATTR_RW(palm_sensor);
 
+static ssize_t switch_report_rate_show(struct device *dev, struct device_attribute *attr,
+				       char *buf)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(cd->high_rate));
+}
+
+static ssize_t switch_report_rate_store(struct device *dev, struct device_attribute *attr,
+					const char *buf, size_t count)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+	bool high;
+	int ret;
+
+	if (kstrtobool(buf, &high))
+		return -EINVAL;
+	guard(mutex)(&cd->xt_lock);
+	if (!cd->suspended) {
+		ret = goodix_cmd(cd, 0xc1, high, 0, 6);
+		if (ret)
+			return ret;
+	}
+	WRITE_ONCE(cd->high_rate, high);
+	return count;
+}
+static DEVICE_ATTR_RW(switch_report_rate);
+
 /* GT9916 game packet: orientation, tolerance, up threshold, edge,
  * aim sensitivity and tap stability. Only commit a setting after ACK.
  */
@@ -444,10 +475,20 @@ static int goodix_game(struct goodix_berlin_core *cd)
 {
 	const s32 *m = cd->xt_mode_cur;
 	u8 orientation = m[8] == 1 ? 1 : m[8] == 3 ? 2 : 0;
+	u8 first = m[2] | (m[3] << 3);
+	u8 second = m[5] | (m[4] << 3);
 
-	return goodix_cmd(cd, m[0] ? 0x17 : 0x18,
-			  m[2] | (m[3] << 3) | (orientation << 6),
-			  m[5] | (m[4] << 3) | (m[7] << 6), 6);
+	if (m[6]) {
+		const u32 *preset;
+
+		if (!cd->expert_valid || m[6] < 1 || m[6] > 3)
+			return -EINVAL;
+		preset = &cd->expert[(m[6] - 1) * 4];
+		first = preset[1] | (preset[0] << 3);
+		second = preset[3] | (preset[2] << 3);
+	}
+	return goodix_cmd(cd, m[0] ? 0x17 : 0x18, first | (orientation << 6),
+			  second | (m[7] << 6), 6);
 }
 
 static int game_max(unsigned int mode)
@@ -457,7 +498,7 @@ static int game_max(unsigned int mode)
 		return 1;
 	case 2 ... 5:
 		return 7;
-	case 7 ... 8:
+	case 6 ... 8:
 		return 3;
 	default:
 		return 100;
@@ -465,6 +506,7 @@ static int game_max(unsigned int mode)
 }
 
 static struct attribute *xiaomi_touch_dev_attrs[] = {
+	&dev_attr_switch_report_rate.attr,
 	&dev_attr_palm_sensor.attr,
 	&dev_attr_palm_sensor_data.attr,
 	&dev_attr_touch_finger_status.attr,
@@ -483,7 +525,8 @@ static umode_t xiaomi_touch_dev_visible(struct kobject *kobj,
 {
 	struct goodix_berlin_core *cd = dev_get_drvdata(kobj_to_dev(kobj));
 
-	if ((attr == &dev_attr_palm_sensor.attr || attr == &dev_attr_palm_sensor_data.attr) &&
+	if ((attr == &dev_attr_palm_sensor.attr || attr == &dev_attr_palm_sensor_data.attr ||
+	     attr == &dev_attr_switch_report_rate.attr) &&
 	    !vermeer_touch_modes(cd))
 		return 0;
 	if ((attr == &dev_attr_touch_finger_status.attr ||
@@ -533,17 +576,23 @@ static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd,
 		if (vermeer_touch_modes(cd) && game_max(d->mode) != 100 &&
 		    (d->cmd == 0 || d->cmd == 6 || d->cmd == 7)) {
 			int old = cd->xt_mode_cur[d->mode];
+			int expert = cd->xt_mode_cur[6];
 			int value = d->cmd == 6 ? cd->xt_mode_def[d->mode] : d->data_buf[0];
 
 			if (_IOC_SIZE(cmd) < offsetofend(struct xt_common_data, data_buf[0]) ||
-			    value < 0 || value > game_max(d->mode)) {
+			    value < 0 || value > game_max(d->mode) ||
+			    (d->mode == 6 && value && !cd->expert_valid)) {
 				ret = -EINVAL;
 			} else {
 				cd->xt_mode_cur[d->mode] = value;
+				if (d->mode >= 2 && d->mode <= 5)
+					cd->xt_mode_cur[6] = 0;
 				if (!cd->suspended && (cd->xt_mode_cur[0] || (d->mode == 0 && old)))
 					ret = goodix_game(cd);
-				if (ret)
+				if (ret) {
 					cd->xt_mode_cur[d->mode] = old;
+					cd->xt_mode_cur[6] = expert;
+				}
 			}
 		} else if (d->mode < XT_MAX_MODES) {
 			switch (d->cmd) {
@@ -1148,6 +1197,8 @@ static void goodix_restore_modes(struct goodix_berlin_core *cd)
 	goodix_berlin_disable_thp(cd, false);
 	if (!vermeer_touch_modes(cd))
 		return;
+	if (cd->high_rate && goodix_cmd(cd, 0xc1, 1, 0, 6))
+		dev_warn(cd->dev, "failed to restore high report rate\n");
 	if (cd->palm_enabled && goodix_cmd(cd, 0x70, 1, 0, 6))
 		dev_warn(cd->dev, "failed to restore palm detection\n");
 	if (cd->xt_mode_cur[0] && goodix_game(cd))
@@ -1500,6 +1551,16 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 	}
 
 	mutex_init(&cd->xt_lock);
+	if (vermeer_touch_modes(cd) &&
+	    of_property_count_u32_elems(dev->of_node, "goodix,touch-expert-array") ==
+		    ARRAY_SIZE(cd->expert) &&
+	    !of_property_read_u32_array(dev->of_node, "goodix,touch-expert-array",
+					cd->expert, ARRAY_SIZE(cd->expert))) {
+		cd->expert_valid = true;
+		for (int i = 0; i < ARRAY_SIZE(cd->expert); i++)
+			if (cd->expert[i] > 7)
+				cd->expert_valid = false;
+	}
 	error = devm_request_threaded_irq(dev, cd->irq, NULL, goodix_berlin_irq,
 					  IRQF_ONESHOT, "goodix-berlin", cd);
 	if (error) {

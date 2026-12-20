@@ -2272,6 +2272,7 @@
 					spi-max-frequency = <0x989680>;
 					reg = <0x00>;
 					compatible = "goodix,gt9916";
+					goodix,touch-expert-array = <2 3 2 2>, <4 3 3 2>, <3 3 4 2>;
 				};
 			};
 

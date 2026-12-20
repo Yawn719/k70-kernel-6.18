@@ -150,20 +150,70 @@ int main(void)
                                input=code, text=True, check=True)
                 subprocess.run([binary], check=True)
 
+    @unittest.skipUnless(shutil.which('fdtget'), 'requires device-tree tools')
+    def test_expert_packets(self):
+        tree = ROOT / 'vermeer-assets/vermeer.dtb'
+        node = '/soc/geniqup@ac0000/spi@a90000/touchscreen@0'
+        raw = subprocess.check_output(['fdtget', '-t', 'u', tree, node,
+                                       'goodix,touch-expert-array'], text=True)
+        presets = list(map(int, raw.split()))
+        self.assertEqual(presets, [2, 3, 2, 2, 4, 3, 3, 2, 3, 3, 4, 2])
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <errno.h>
+typedef int s32;
+typedef unsigned int u32;
+typedef unsigned char u8;
+struct goodix_berlin_core { s32 xt_mode_cur[9]; bool expert_valid; u32 expert[12]; };
+static int first_byte, second_byte;
+static int goodix_cmd(struct goodix_berlin_core *cd, u8 cmd, u8 a, u8 b, u8 len)
+{
+    assert(cmd == 0x17 && len == 6);
+    first_byte = a;
+    second_byte = b;
+    return 0;
+}
+'''
+        source = (ROOT / 'drivers/input/touchscreen/goodix_berlin_core.c').read_text()
+        code += source[source.index('static int goodix_game('):source.index('static int game_max(')]
+        code += r'''
+int main(void)
+{
+    struct goodix_berlin_core cd = { {1,0,1,2,3,4,0,2,3}, true, {PRESETS} };
+    int expected[] = {0x119c, 0x1392, 0x239a, 0x1ba2};
+    for (int i = 0; i <= 3; i++) {
+        cd.xt_mode_cur[6] = i;
+        assert(!goodix_game(&cd));
+        assert((first_byte << 8 | second_byte) == (expected[i] | 0x8000));
+    }
+    cd.xt_mode_cur[6] = 4;
+    assert(goodix_game(&cd) == -EINVAL);
+    cd.xt_mode_cur[6] = 1;
+    cd.expert_valid = false;
+    assert(goodix_game(&cd) == -EINVAL);
+}
+'''.replace('PRESETS', ','.join(map(str, presets)))
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'expert'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_touch_restore(self):
         source = (ROOT / 'drivers/input/touchscreen/goodix_berlin_core.c').read_text()
         code = r'''
 #include <assert.h>
 #include <stdbool.h>
 static bool enabled, board, controller;
-static int direct, palm, game;
+static int direct, palm, game, rate;
 #define IS_ENABLED(option) enabled
 #define of_machine_is_compatible(name) board
 #define of_device_is_compatible(node, name) controller
 #define dev_warn(...) ((void)0)
-struct goodix_berlin_core { bool palm_enabled; int xt_mode_cur[1]; };
+struct goodix_berlin_core { bool palm_enabled; int xt_mode_cur[1]; bool high_rate; };
 #define goodix_berlin_disable_thp(cd, flag) (direct++)
-#define goodix_cmd(cd, cmd, a, b, len) (assert((cmd) == 0x70), palm++, 0)
+#define goodix_cmd(cd, cmd, a, b, len) ((cmd) == 0x70 ? palm++ : (assert((cmd) == 0xc1), rate++), 0)
 #define goodix_game(cd) (game++, 0)
 '''
         for start, end in [('static bool vermeer_touch_modes(', 'static void palm_report('),
@@ -174,19 +224,19 @@ struct goodix_berlin_core { bool palm_enabled; int xt_mode_cur[1]; };
         code += r'''
 int main(void)
 {
-    struct goodix_berlin_core cd = { true, {1} };
+    struct goodix_berlin_core cd = { true, {1}, true };
     for (int bits = 0; bits < 8; bits++) {
         enabled = bits & 1;
         board = bits & 2;
         controller = bits & 4;
         goodix_restore_modes(&cd);
         assert(direct == bits + 1);
-        assert(palm == (bits == 7) && game == (bits == 7));
+        assert(palm == (bits == 7) && game == (bits == 7) && rate == (bits == 7));
     }
-    cd.palm_enabled = false;
+    cd.high_rate = cd.palm_enabled = false;
     cd.xt_mode_cur[0] = 0;
     goodix_restore_modes(&cd);
-    assert(direct == 9 && palm == 1 && game == 1);
+    assert(direct == 9 && palm == 1 && game == 1 && rate == 1);
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
