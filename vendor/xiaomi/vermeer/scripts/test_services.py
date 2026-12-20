@@ -179,6 +179,46 @@ int main(void)
                            input=code, text=True, check=True)
             subprocess.run([binary], check=True)
 
+    def test_binder_delay(self):
+        code = r'''
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+typedef uint64_t u64;
+typedef uint32_t u32;
+typedef int32_t s32;
+#define static_assert _Static_assert
+'''
+        code += functions('mi_log.c', 'struct mi_delay_info {', 'static void mi_delay_snapshot')
+        code += functions('mi_log.c', 'struct mi_binder_info {', '/* A collision')
+        code += functions('mi_log.c', 'static void mi_complete(', 'static void mi_end(')
+        code += r'''
+int main(void)
+{
+    struct mi_slot slot = { .transaction = 19, .info = {
+        .caller = 4, .tid = 8, .blkio = 1, .swapin = 2, .freepages = 3,
+        .runtime = 4, .run_delay = 5, .voluntary = 6, .involuntary = 7 } };
+    struct mi_delay_info after = {3, 2, 4, 6, 8, 10, 12, 14};
+    mi_complete(&slot, 18, 4, 8, &after);
+    mi_complete(&slot, 19, 5, 8, &after);
+    mi_complete(&slot, 19, 4, 9, &after);
+    assert(!slot.info.state);
+    mi_complete(&slot, 19, 4, 8, &after);
+    after.cpu_runtime++;
+    mi_complete(&slot, 19, 4, 8, &after);
+    assert(slot.info.state == 1 && slot.info.runtime == 4 && !slot.info.reserved);
+    assert(slot.info.blkio == 1 && slot.info.swapin == 2 && slot.info.freepages == 3);
+    assert(slot.info.run_delay == 5 && slot.info.voluntary == 6 && slot.info.involuntary == 7);
+    assert(offsetof(struct mi_binder_info, blkio) == 40 && !slot.info.full);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'binder'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_delay_snapshot(self):
         code = r'''
 #include <assert.h>
@@ -188,7 +228,8 @@ typedef uint64_t u64;
 #define static_assert _Static_assert
 #define guard(type) (void)
 struct task_delay_info { int lock; u64 blkio_delay, swapin_delay, freepages_delay; };
-static struct {
+#define READ_ONCE(a) (a)
+static struct task_struct {
     struct task_delay_info *delays;
     struct { u64 sum_exec_runtime; } se;
     struct { u64 run_delay; } sched_info;
@@ -206,7 +247,7 @@ int main(void)
 #ifdef CONFIG_SCHED_INFO
     expected[5] = 55;
 #endif
-    mi_delay_snapshot(&info);
+    mi_delay_snapshot(&info, current);
     assert(!memcmp(&info, expected, 64));
     task.delays = &d;
 #ifdef CONFIG_TASK_DELAY_ACCT
@@ -214,7 +255,7 @@ int main(void)
     expected[2] = 22;
     expected[3] = 33;
 #endif
-    mi_delay_snapshot(&info);
+    mi_delay_snapshot(&info, current);
     assert(!memcmp(&info, expected, 64));
 }
 '''
