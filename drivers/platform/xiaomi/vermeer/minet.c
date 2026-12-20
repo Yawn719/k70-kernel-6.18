@@ -16,6 +16,7 @@
 #include <net/netfilter/nf_socket.h>
 #include <net/sock.h>
 #include "minet_wire.h"
+#include "millet_packet.h"
 
 #define MINET_UIDS 64
 #define MINET_FLOWS 256
@@ -439,6 +440,17 @@ static bool packet_tuple(struct sk_buff *skb, u8 family, bool incoming,
 	return true;
 }
 
+/* nf_sk_lookup_slow can also return a TCP socket for a quoted ICMP error. */
+static bool incoming_tcp(struct sk_buff *skb, u8 family)
+{
+	unsigned int offset = 0;
+	unsigned short frag = 0;
+
+	if (family == NFPROTO_IPV4)
+		return ip_hdr(skb)->protocol == IPPROTO_TCP;
+	return ipv6_find_hdr(skb, &offset, -1, &frag, NULL) == IPPROTO_TCP && !frag;
+}
+
 static unsigned int observe_packet(void *unused, struct sk_buff *skb,
 				   const struct nf_hook_state *state)
 {
@@ -449,8 +461,9 @@ static unsigned int observe_packet(void *unused, struct sk_buff *skb,
 	bool incoming = state->hook == NF_INET_LOCAL_IN;
 	bool wifi = incoming && READ_ONCE(tc.version) && state->in &&
 		    !strcmp(state->in->name, "wlan0");
+	bool watch = incoming && millet_watching_tcp() && incoming_tcp(skb, state->pf);
 
-	if (!wifi && !READ_ONCE(active_apps))
+	if (!wifi && !watch && !READ_ONCE(active_apps))
 		return NF_ACCEPT;
 	if (incoming) {
 		sk = state->pf == NFPROTO_IPV4 ?
@@ -468,6 +481,8 @@ static unsigned int observe_packet(void *unused, struct sk_buff *skb,
 		return NF_ACCEPT;
 	}
 	uid = __kuid_val(sk_uid(sk));
+	if (watch && sk->sk_protocol == IPPROTO_TCP)
+		millet_tcp_input(uid);
 	if (incoming)
 		sock_gen_put(sk);
 	if (!uid)

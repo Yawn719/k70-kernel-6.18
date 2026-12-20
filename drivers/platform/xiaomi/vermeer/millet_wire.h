@@ -18,6 +18,7 @@
 
 #define VERMEER_MILLET_MSG_REGISTER 1
 #define VERMEER_MILLET_MSG_REPORT 2
+#define VERMEER_MILLET_MSG_COMMAND 3
 
 /* The 80-byte registration message sent by libmillet_comm.so. */
 struct vermeer_millet_user_msg {
@@ -43,8 +44,20 @@ struct vermeer_millet_report {
 	__le64 mono_sec;
 	__le64 mono_nsec;
 	__le64 subtype;
-	__u8 reserved2[56];
-	__le32 caller_uid;
+	__u8 reserved2[40];
+	__le32 packet_uid;
+	__u8 reserved_packet[4];
+	union {
+		struct {
+			__le32 stat_pid;
+			__le32 stat_tid;
+			__le32 stat_busy;
+		};
+		struct {
+			__u8 reserved_trans[8];
+			__le32 caller_uid;
+		};
+	};
 	__le32 caller_tgid;
 	__le32 caller_tid;
 	__le32 target_tgid;
@@ -54,12 +67,16 @@ struct vermeer_millet_report {
 } __packed;
 
 static_assert(sizeof(struct vermeer_millet_user_msg) == 80);
+static_assert(offsetof(struct vermeer_millet_user_msg, arg0) == 72);
+static_assert(offsetof(struct vermeer_millet_report, stat_pid) == 112);
+static_assert(offsetof(struct vermeer_millet_report, stat_busy) == 120);
 static_assert(sizeof(struct vermeer_millet_report) == 144);
 static_assert(offsetof(struct vermeer_millet_report, msg) == 8);
 static_assert(offsetof(struct vermeer_millet_report, source) == 16);
 static_assert(offsetof(struct vermeer_millet_report, target_uid) == 32);
 static_assert(offsetof(struct vermeer_millet_report, mono_sec) == 40);
 static_assert(offsetof(struct vermeer_millet_report, subtype) == 56);
+static_assert(offsetof(struct vermeer_millet_report, packet_uid) == 104);
 static_assert(offsetof(struct vermeer_millet_report, caller_uid) == 120);
 static_assert(offsetof(struct vermeer_millet_report, caller_tid) == 128);
 static_assert(offsetof(struct vermeer_millet_report, target_tgid) == 132);

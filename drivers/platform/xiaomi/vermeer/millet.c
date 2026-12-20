@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Xiaomi Millet Binder notifications for Vermeer.
+ * Xiaomi Millet Binder, signal and one-shot TCP notifications for Vermeer.
  *
- * HyperOS freezes cached application cgroups through Millet. The stock
- * Binder extension reports a transaction targeting a frozen application so
- * userspace can thaw it. This driver only emits that notification.
+ * HyperOS decides when to thaw cached application cgroups. The registered
+ * monitor receives Binder and signal events for frozen apps, plus one TCP
+ * notification for each explicitly watched UID.
  */
 
 #include <linux/cgroup.h>
@@ -27,6 +27,9 @@
 #include <net/netlink.h>
 #include <net/sock.h>
 #include <trace/hooks/binder.h>
+#include <trace/events/signal.h>
+
+#include "millet_packet.h"
 
 #include "../../../android/binder_internal.h"
 #include "millet_wire.h"
@@ -36,6 +39,13 @@
 
 static struct sock *millet_nl;
 static atomic_t millet_binder_port;
+static atomic_t signal_port;
+static u32 packet_port;
+static DEFINE_SPINLOCK(packet_lock);
+static u32 packet_uids[128];
+static unsigned int packet_count;
+static atomic64_t signal_sent;
+static atomic64_t packet_sent;
 static atomic64_t millet_report_count;
 static atomic64_t millet_send_count;
 static atomic64_t millet_drop_count;
@@ -81,6 +91,152 @@ static bool millet_send_user(u32 portid, struct vermeer_millet_report *report)
 	return netlink_unicast(millet_nl, skb, portid, MSG_DONTWAIT) >= 0;
 }
 
+/* OS4 millet_pkg consumes a watch on the first incoming TCP packet. */
+static void packet_command(u32 port, u32 op, u32 uid)
+{
+	unsigned int i;
+
+	guard(spinlock_bh)(&packet_lock);
+	if (port != packet_port)
+		return;
+	if (op == 3) {
+		WRITE_ONCE(packet_count, 0);
+		return;
+	}
+	if (uid < VERMEER_MILLET_MIN_APP_UID || uid == U32_MAX)
+		return;
+	for (i = 0; i < packet_count; i++)
+		if (packet_uids[i] == uid)
+			break;
+	if (op == 1 && i == packet_count && i < ARRAY_SIZE(packet_uids)) {
+		packet_uids[i] = uid;
+		WRITE_ONCE(packet_count, i + 1);
+	} else if (op == 2 && i < packet_count) {
+		packet_uids[i] = packet_uids[packet_count - 1];
+		WRITE_ONCE(packet_count, packet_count - 1);
+	}
+}
+
+bool millet_watching_tcp(void)
+{
+	return READ_ONCE(packet_count) != 0;
+}
+
+void millet_tcp_input(u32 uid)
+{
+	struct vermeer_millet_report report = {
+		.module = cpu_to_le32(VERMEER_MILLET_MODULE_PKG),
+		.route = cpu_to_le32(VERMEER_MILLET_MODULE_PKG),
+		.msg = cpu_to_le32(VERMEER_MILLET_MSG_REPORT),
+		.target_uid = cpu_to_le32(uid),
+		.packet_uid = cpu_to_le32(uid),
+	};
+	unsigned int i;
+	u32 port;
+
+	scoped_guard(spinlock_bh, &packet_lock) {
+		for (i = 0; i < packet_count; i++)
+			if (packet_uids[i] == uid)
+				break;
+		if (i == packet_count)
+			return;
+		packet_uids[i] = packet_uids[packet_count - 1];
+		WRITE_ONCE(packet_count, packet_count - 1);
+		port = packet_port;
+	}
+	if (millet_send_user(port, &report))
+		atomic64_inc(&packet_sent);
+}
+
+static void millet_signal(void *unused, int sig, struct kernel_siginfo *info,
+			  struct task_struct *task, int group, int result)
+{
+	struct vermeer_millet_report report = {};
+	u32 port = atomic_read(&signal_port);
+	u32 uid;
+
+	if (!port || result != TRACE_SIGNAL_DELIVERED ||
+	    (sig != SIGQUIT && sig != SIGABRT && sig != SIGKILL && sig != SIGTERM) ||
+	    !millet_task_is_frozen(task))
+		return;
+	uid = __kuid_val(task_uid(task));
+	if (uid % 100000 < VERMEER_MILLET_MIN_APP_UID)
+		return;
+	report.module = cpu_to_le32(VERMEER_MILLET_MODULE_SIG);
+	report.route = report.module;
+	report.msg = cpu_to_le32(VERMEER_MILLET_MSG_REPORT);
+	report.target_uid = cpu_to_le32(uid);
+	/* The signal union puts the target TGID at byte 120. */
+	report.caller_uid = cpu_to_le32(task_tgid_nr(task));
+	if (millet_send_user(port, &report))
+		atomic64_inc(&signal_sent);
+}
+
+/* binder_preset supplies the two static objects used by binder_open(). */
+static struct hlist_head *binder_list;
+static struct mutex *binder_list_lock;
+static atomic64_t binder_queries;
+
+static void millet_binder_preset(void *unused, struct hlist_head *head,
+				 struct mutex *lock, struct binder_proc *proc)
+{
+	WRITE_ONCE(binder_list, head);
+	smp_store_release(&binder_list_lock, lock);
+}
+
+/* Called with binder_procs_lock held. Follow Binder's inner -> transaction
+ * lock ordering. A caller waiting for its own reply isn't a busy receiver.
+ */
+static bool binder_receiver_busy(struct binder_proc *proc)
+{
+	struct rb_node *node;
+
+	guard(spinlock)(&proc->inner_lock);
+	if (!list_empty(&proc->todo))
+		return true;
+	for (node = rb_first(&proc->threads); node; node = rb_next(node)) {
+		struct binder_thread *thread = rb_entry(node, struct binder_thread, rb_node);
+		struct binder_transaction *t = thread->transaction_stack;
+
+		if (!list_empty(&thread->todo))
+			return true;
+		if (t) {
+			guard(spinlock)(&t->lock);
+			if (t->to_thread == thread)
+				return true;
+		}
+	}
+	return false;
+}
+
+static void binder_query(u32 uid)
+{
+	struct mutex *lock = smp_load_acquire(&binder_list_lock);
+	struct vermeer_millet_report reply = {
+		.module = cpu_to_le32(VERMEER_MILLET_MODULE_BINDER_STAT),
+		.route = cpu_to_le32(VERMEER_MILLET_MODULE_BINDER),
+		.msg = cpu_to_le32(VERMEER_MILLET_MSG_REPORT),
+		.target_uid = cpu_to_le32(uid),
+		.stat_pid = cpu_to_le32(task_pid_nr(current)),
+	};
+	struct binder_proc *proc;
+	u32 port = atomic_read(&millet_binder_port);
+
+	if (!port || !lock || uid == U32_MAX)
+		return;
+	scoped_guard(mutex, lock) {
+		hlist_for_each_entry(proc, READ_ONCE(binder_list), proc_node) {
+			if (__kuid_val(task_uid(proc->tsk)) == uid && binder_receiver_busy(proc)) {
+				reply.stat_busy = cpu_to_le32(1);
+				break;
+			}
+		}
+	}
+	/* The querying socket can differ from the registered monitor. */
+	if (port == atomic_read(&millet_binder_port) && millet_send_user(port, &reply))
+		atomic64_inc(&binder_queries);
+}
+
 static void millet_netlink_input(struct sk_buff *skb)
 {
 	struct vermeer_millet_report reply = {};
@@ -97,17 +253,39 @@ static void millet_netlink_input(struct sk_buff *skb)
 	msg = nlmsg_data(nlh);
 	module = le32_to_cpu(msg->module);
 	if (!millet_valid_module(module) ||
-	    le32_to_cpu(msg->msg) != VERMEER_MILLET_MSG_REGISTER ||
 	    le64_to_cpu(msg->source) != VERMEER_MILLET_MAGIC_SOURCE ||
 	    le64_to_cpu(msg->dest) != VERMEER_MILLET_MAGIC_DEST)
+		return;
+
+	if (le32_to_cpu(msg->msg) == VERMEER_MILLET_MSG_COMMAND &&
+	    module == VERMEER_MILLET_MODULE_BINDER_STAT) {
+		binder_query(le32_to_cpu(msg->arg0));
+		return;
+	}
+	if (le32_to_cpu(msg->msg) == VERMEER_MILLET_MSG_COMMAND &&
+	    module == VERMEER_MILLET_MODULE_PKG) {
+		packet_command(portid, le32_to_cpu(msg->arg0), le32_to_cpu(msg->arg1));
+		return;
+	}
+	if (le32_to_cpu(msg->msg) != VERMEER_MILLET_MSG_REGISTER)
 		return;
 
 	/* The library learns the route from loopback before accepting events. */
 	reply.module = msg->module;
 	reply.route = msg->module;
 	reply.msg = cpu_to_le32(VERMEER_MILLET_MSG_REGISTER);
-	if (millet_send_user(portid, &reply) && module == VERMEER_MILLET_MODULE_BINDER)
+	if (!millet_send_user(portid, &reply))
+		return;
+	if (module == VERMEER_MILLET_MODULE_BINDER)
 		atomic_set(&millet_binder_port, portid);
+	else if (module == VERMEER_MILLET_MODULE_SIG)
+		atomic_set(&signal_port, portid);
+	else if (module == VERMEER_MILLET_MODULE_PKG) {
+		guard(spinlock_bh)(&packet_lock);
+		if (portid != packet_port)
+			WRITE_ONCE(packet_count, 0);
+		WRITE_ONCE(packet_port, portid);
+	}
 }
 
 static int millet_netlink_notify(struct notifier_block *nb,
@@ -121,6 +299,13 @@ static int millet_netlink_notify(struct notifier_block *nb,
 		return NOTIFY_DONE;
 
 	atomic_cmpxchg(&millet_binder_port, notify->portid, 0);
+	atomic_cmpxchg(&signal_port, notify->portid, 0);
+	scoped_guard(spinlock_bh, &packet_lock) {
+		if (packet_port == notify->portid) {
+			WRITE_ONCE(packet_port, 0);
+			WRITE_ONCE(packet_count, 0);
+		}
+	}
 	return NOTIFY_OK;
 }
 
@@ -197,6 +382,10 @@ static int millet_stat_show(struct seq_file *m, void *v)
 		   atomic64_read(&millet_report_count),
 		   atomic64_read(&millet_send_count),
 		   atomic64_read(&millet_drop_count));
+	seq_printf(m, "binder_queries %lld\n", atomic64_read(&binder_queries));
+	seq_printf(m, "signal_registered %d\nsignals %lld\npacket_registered %d\nwatches %u\npackets %lld\n",
+		   !!atomic_read(&signal_port), atomic64_read(&signal_sent),
+		   !!READ_ONCE(packet_port), READ_ONCE(packet_count), atomic64_read(&packet_sent));
 	return 0;
 }
 
@@ -226,14 +415,24 @@ static int __init millet_init(void)
 	if (ret)
 		goto err_transaction;
 
+	ret = register_trace_signal_generate(millet_signal, NULL);
+	if (ret)
+		goto err_reply;
+	ret = register_trace_android_vh_binder_preset(millet_binder_preset, NULL);
+	if (ret) {
+		unregister_trace_signal_generate(millet_signal, NULL);
+		goto err_reply;
+	}
 	dir = proc_mkdir("millet", NULL);
 	if (dir) {
 		proc_create_single("version", 0444, dir, millet_version_show);
 		proc_create_single("millet_stat", 0444, dir, millet_stat_show);
 	}
-	pr_info("K70MILLET: Binder freeze notifications enabled\n");
+	pr_info("K70MILLET: Binder, signal and TCP notifications enabled\n");
 	return 0;
 
+err_reply:
+	unregister_trace_android_vh_binder_reply(millet_binder_reply, NULL);
 err_transaction:
 	unregister_trace_android_vh_binder_proc_transaction_finish(
 		millet_binder_transaction_finish, NULL);
