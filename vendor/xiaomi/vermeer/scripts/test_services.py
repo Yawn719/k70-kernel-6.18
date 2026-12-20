@@ -1,0 +1,238 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Exercise OS4 request handling without a phone, firmware or root."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[4]
+BOARD = ROOT / 'drivers/platform/xiaomi/vermeer'
+
+
+def functions(name, start, end):
+    source = (BOARD / name).read_text()
+    first = source.index(start)
+    return source[first:source.index(end, first)]
+
+
+class ServiceTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('dtc') and shutil.which('fdtget'), 'requires device-tree tools')
+    def test_ir_spi_bus(self):
+        tree = ROOT / 'vermeer-assets/vermeer.dtb'
+        bus = '/soc/geniqup@8c0000/spi@884000'
+
+        def read(node, key, fmt='s'):
+            return subprocess.check_output(['fdtget', '-t', fmt, tree, node, key],
+                                           text=True).strip()
+
+        self.assertEqual(read(bus, 'status'), 'okay')
+        self.assertEqual(read(bus.replace('spi@', 'i2c@'), 'status'), 'disabled')
+        self.assertEqual(read(bus + '/ir-spi@0', 'compatible'), 'xiaomi,vermeer-ir')
+        self.assertEqual(read(bus + '/ir-spi@0', 'spi-max-frequency', 'u'), '19200000')
+        self.assertEqual(read(bus + '/ir-spi@0', 'reg', 'u'), '0')
+        for src in [tree, tree.with_suffix('.dts')]:
+            blob = subprocess.check_output(['dtc', '-q', '-s', '-I', src.suffix[1:],
+                                            '-O', 'dtb', src])
+            if src == tree:
+                packed = blob
+            else:
+                self.assertEqual(packed, blob)
+
+    def test_iorap_v3_wire(self):
+        code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef int32_t s32;
+typedef uint64_t u64;
+struct timespec64 { int64_t tv_sec, tv_nsec; };
+#define ALIGN(v, n) (((v) + (n) - 1) & ~((n) - 1))
+#define kvzalloc(n, flags) calloc(1, n)
+#define struct_size(p, field, n) (sizeof(*(p)) + sizeof(*(p)->field) * (n))
+'''
+        code += functions('iorap.c', 'struct launch {', 'struct sample {')
+        code += r'''
+int main(void)
+{
+    assert(!timed_cache[0]);
+    struct profile *p = calloc(1, sizeof(*p) + 2 * (sizeof(struct record) + 8));
+    struct record *a = (void *)p->records;
+    struct record *b = (void *)a + sizeof(*a) + 8;
+    int map[] = {0, -1, 1};
+    p->count = 2;
+    p->app.uid = 10234;
+    a->words = b->words = 1;
+    a->mtime.tv_sec = 123;
+    b->mtime.tv_sec = 456;
+    strcpy(a->path, "/system/a");
+    strcpy(b->path, "/product/b");
+    timeline = calloc(MAX_RANGES, sizeof(*timeline));
+    remember_range(2, 5, 6);
+    remember_range(2, 6, 8);
+    remember_range(1, 0, 1);
+    remember_range(0, 1, 4);
+    struct timed_profile *v = pack_timeline(p, map);
+    assert(sizeof(*v) == 304 && offsetof(struct timed_profile, size) == 272);
+    assert(v->format == 1 && v->files == 2 && v->ranges == 2);
+    assert(v->app.uid == 10234 && v->mtime_bytes == 8 && v->path_bytes == 24);
+    assert(!memcmp(v->data, (uint32_t[]){123,456}, 8));
+    assert(!memcmp(v->data + 8, "/system/a\0/product/b\0", 22));
+    struct page_range *r = (void *)(v->data + 32);
+    assert(v->size == 304 + 32 + 24);
+    assert(r[0].index == 1 && r[0].first == 5 && r[0].end == 8);
+    assert(r[1].index == 0 && r[1].first == 1 && r[1].end == 4);
+    for (int i = 0; i < MAX_RANGES; i++) remember_range(0, 1, 2);
+    assert(nr_ranges == MAX_RANGES);
+    free(timeline);
+    free(p);
+    free(v);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'timeline'
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Werror', '-O2', '-x', 'c',
+                            '-', '-o', binary], input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
+    def test_thermal_migt_and_millet(self):
+        code = r'''
+#include <assert.h>
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint32_t u32;
+#define U32_MAX UINT32_MAX
+#define S32_MAX INT_MAX
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof(*(x)))
+#define guard(x) (void)
+#define scoped_guard(x, y) if (1)
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, y) ((x) = (y))
+#define cpu_to_le32(x) (x)
+#define atomic64_inc(x) (++*(x))
+#define VERMEER_MILLET_MIN_APP_UID 10000
+#define VERMEER_MILLET_MODULE_PKG 5
+#define VERMEER_MILLET_MSG_REPORT 2
+static u32 packet_port = 33, packet_uids[128], packet_count, packet_sent;
+static int packet_lock, limit_lock;
+struct vermeer_millet_report { u32 module, route, msg, target_uid, packet_uid; };
+static bool millet_send_user(u32 port, const struct vermeer_millet_report *r)
+{
+    assert(port == 33 && r->target_uid == 10010 && r->packet_uid == 10010);
+    assert(r->module == 5 && r->route == 5 && r->msg == 2);
+    return true;
+}
+#define nr_cpu_ids 8
+#define cpu_present(i) ((i) < 8)
+#define for_each_present_cpu(i) for ((i) = 0; (i) < 8; (i)++)
+#define min_t(t, x, y) ((t)(x) < (t)(y) ? (x) : (y))
+#define __free(x) __attribute__((cleanup(drop_copy)))
+static void drop_copy(char **s) { free(*s); }
+#define kstrdup(buf, flags) strdup(buf)
+struct device;
+struct device_attribute;
+static int caps[8];
+#define freq_qos_request_active(r) (*(r) >= 0)
+#define freq_qos_update_request(r, v) (*(r) = (v), 1)
+static char *skip_spaces(char *p) { while (isspace(*p)) p++; return p; }
+static char *strim(char *p)
+{
+    char *end = p + strlen(p);
+    while (end > p && isspace(end[-1])) *--end = 0;
+    return skip_spaces(p);
+}
+static int kstrtouint(char *s, int base, unsigned int *out)
+{
+    char *end;
+    unsigned long v = strtoul(s, &end, base);
+    if (s == end || *s == '-' || *end || v > UINT_MAX) return -EINVAL;
+    *out = v;
+    return 0;
+}
+'''
+        code += r'''
+#define RECLAIM_MAX_PAGES 65536UL
+#define min(x, y) ((x) < (y) ? (x) : (y))
+struct mem_cgroup;
+static int reclaim_lock;
+static unsigned long requested, last_reclaimed;
+#define mutex_trylock(lock) (!*(lock))
+#define mutex_unlock(lock) ((void)(lock))
+#define atomic_long_set(p, v) (*(p) = (v))
+#define try_to_free_mem_cgroup_pages(cg, n, gfp, opts, sw) (requested = (n), 23UL)
+'''
+        code += functions('perf_helper.c', 'static int reclaim_pages_once(', 'static ssize_t reclaim_once(')
+        code += r'''
+typedef uint64_t u64;
+#define div_u64(a, b) ((a) / (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
+static unsigned int freq[8], glk_min[3], glk_max[3], flw, flw_freq, glk_off, frame_load;
+'''
+        code += functions('migt.c', 'static unsigned int frame_floor(', 'static bool top_app(')
+        code += functions('millet.c', 'static void packet_command(', 'static void millet_signal(')
+        code += functions('migt.c', 'static int parse_freq(', 'static ssize_t migt_freq_store(')
+        code += functions('thermal.c', 'static ssize_t cpu_limits_store(', 'static DEVICE_ATTR_RW(cpu_limits)')
+        code += r'''
+#define cap(s) cpu_limits_store(NULL, NULL, s, sizeof(s) - 1)
+#define game(s) parse_freq((char[]){s}, values)
+int main(void)
+{
+    unsigned int values[8] = {};
+    freq[3] = 2000;
+    flw = flw_freq = 1;
+    frame_load = 60;
+    assert(frame_floor(3) == 1200);
+    glk_min[1] = 1500;
+    glk_max[1] = 1800;
+    assert(frame_floor(3) == 1500);
+    frame_load = 100;
+    assert(frame_floor(3) == 1800);
+    glk_off = 1;
+    assert(frame_floor(3) == 2000);
+    assert(reclaim_pages_once(NULL, 0) == -ERANGE);
+    assert(!reclaim_pages_once(NULL, 4096) && requested == 4096);
+    assert(!reclaim_pages_once(NULL, 262144) && requested == 65536);
+    assert(!reclaim_pages_once(NULL, 393216) && requested == 65536);
+    assert(last_reclaimed == 23);
+    reclaim_lock = 1;
+    assert(reclaim_pages_once(NULL, 4096) == -EBUSY);
+    assert(cap("cpu3 1800000\n") > 0 && caps[3] == 1800000);
+    assert(cap("cpu3 0") < 0 && cap("cpu3 -1") < 0 && cap("cpu3 12bad") < 0);
+    assert(cap("cpu3 9\0x") < 0 && caps[3] == 1800000);
+    assert(cap("cpu8 1") < 0 && cap("cpu4294967296 1") < 0);
+    caps[7] = -1;
+    assert(cap("cpu7 500000") == -ENODEV);
+    assert(!game("0:100 3:200 7:300\n") && values[3] == 200 && values[7] == 300);
+    assert(!game("0") && !values[3] && !values[7]);
+    assert(game("8:5") < 0 && game("3:500:1") < 0 && game("-1") < 0);
+    packet_command(31, 1, 10010);
+    packet_command(33, 1, 1000);
+    assert(!millet_watching_tcp());
+    for (int i = 0; i < 130; i++) packet_command(33, 1, 10000 + i);
+    assert(packet_count == 128);
+    packet_command(33, 2, 10011);
+    packet_command(33, 1, 10010);
+    assert(packet_count == 127);
+    millet_tcp_input(10011);
+    millet_tcp_input(10010);
+    millet_tcp_input(10010);
+    assert(packet_sent == 1 && packet_count == 126);
+    packet_command(33, 3, 0);
+    assert(!millet_watching_tcp());
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'services'
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Werror', '-O2', '-x', 'c',
+                            '-', '-o', binary], input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
