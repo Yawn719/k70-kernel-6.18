@@ -18,6 +18,12 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### guest5b 来宾元数据写入顺序与预留区清零
+
+- `990f88940b2b` 对照同版原厂 Gunyah 驱动，将 MDT 元数据写入提前到加载固件分段之前，同时移除了预留区清零。主机模拟将 4 MiB 预填为 0xcc，用国行 OS4.0.2.0.XNKCNXM 的 MDT、b01 和 b02 运行各版的 `stage_image`，模拟分段复制和内存映射，发现 guest5 会将 3657087 字节未覆盖的内容随整块内存借给来宾。
+- `8851211fb20b` 恢复交接前整区清零，保留元数据先写及分段范围限制。上述模拟中 guest5b 与 guest4 的最终 4 MiB 逐字节一致。加载顺序对 RM 认证的影响待实机确认。
+- guest5b 编译时工作树包含并行开发的 ath12k 扫描恢复改动。117 项主机测试、关闭板级配置的 39 个对象编译通过。Debug 和 Release 均通过启动镜像、15 个模块及 1935 项符号 CRC 校验。四个 AK3 包的清单和三项 XZ 载荷回读一致。SukiSU 仍有 66 项导入和缺少 CRC 警告。
+
 ### guest4 交接前回读实机复测
 
 - 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 167、168，均匹配 `08963d5e4bb3` 对应的 guest4 Debug 构建 ID。两次均通过固定 VMID 确认，交接前 `readback=match`，配置完成后认证 RPC 返回 8，未收到 VM 状态通知，写入方未超时。复位请求返回未实现，保留 VMID。两次 qcrosvm 都因启动返回 -22 退出。计数 167 时管理器属性仍显示 running。
