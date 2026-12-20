@@ -702,6 +702,10 @@ int gunyah_rm_call(struct gunyah_rm *rm, u32 message_id, const void *req_buf,
 		goto out;
 	}
 
+	/* The fixed legacy guest loses distinct RM errors in errno translation. */
+	if (rm->legacy_dev)
+		vermeer_guest_reply(message_id, message.reply.rm_error, message.size);
+
 	/* Got a response, did resource manager give us an error? */
 	if (message.reply.rm_error != GUNYAH_RM_ERROR_OK) {
 		pr_warn("RM rejected message %08x. Error: %d\n",

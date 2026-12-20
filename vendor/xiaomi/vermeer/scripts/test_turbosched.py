@@ -176,6 +176,7 @@ static struct device mock_device;
 #define gunyah_rm_alloc_vmid(r,v) (scenario == ALLOC ? -EBUSY : 0)
 #define gunyah_rm_dealloc_vmid(r,v) (++frees, 0)
 #define guest_phase(s) ((void)0)
+#define guest_cleanup(s) ((void)0)
 #define load_guest(d,p) (assert((d) == &mock_device), *(p) = scenario != PAS_INIT, \
                          scenario == AUTH || scenario == PAS_INIT ? -EACCES : 0)
 #define wait_for_completion_timeout(c,t) (scenario != TIMEOUT)
@@ -502,11 +503,13 @@ struct gunyah_rm_vm_authenticate_param_entry { int param_type, param; };
 #define GUNYAH_RM_VM_AUTH_QCOM_TRUSTED_VM 1
 #define GUNYAH_VM_AUTH_PARAM_PAS_ID 0
 enum { PREPARING, WAIT_READY, WAIT_RESET, RESET_OK };
-enum { OK, METADATA, ZERO, HUGE, OVERLAP, ASSIGN, LEND, CONFIGURE, AUTH, INIT,
+enum { OK, METADATA, ZERO, HUGE, OVERLAP, ASSIGN, LEND, LATE_LEND, CONFIGURE, LATE_CONFIG, AUTH, INIT,
        RESET, TIMEOUT, FAILED, RECLAIM, RESTORE };
 static int step, requested, guest_state, assigned, lent, configured, authenticated, mapped;
 static unsigned char region[SZ_4M];
 #define guest_phase(s) ((void)0)
+#define guest_cleanup(s) ((void)0)
+#define guest_metadata(o,l) assert((o) == 0x3fb000 && (l) == 16500)
 #define IS_ENABLED(x) 0
 #define atomic_read(p) (*(p))
 #define atomic_set(p,v) (*(p) = (v))
@@ -542,13 +545,14 @@ static int lend(struct gunyah_rm_mem_parcel *p)
     assert(p->mem_entries->phys_addr == CPUSYS_BASE && p->mem_entries->size == SZ_4M);
     assert(region[0x3fb000] == 0x5a && !region[SZ_4M-1] && !region[0x300000]);
     if (step == LEND) return -EIO;
+    if (step == LATE_LEND) requested = 1;
     lent = 1;
     p->mem_handle = 123;
     return 0;
 }
 #define gunyah_rm_mem_share(r,p) lend(p)
 #define gunyah_rm_vm_configure(r,v,a,h,o,l,x,y) (assert(lent && (h)==123 && (v)==50 && (a)==1 && \
-    (o)==0x3fb000 && (l)==16500 && !(x) && !(y)), step==CONFIGURE ? -EIO : (configured=1,0))
+    (o)==0x3fb000 && (l)==16500 && !(x) && !(y)), step==CONFIGURE ? -EIO : (configured=1,requested=step==LATE_CONFIG,0))
 #define gunyah_rm_vm_authenticate(r,v,n,a) (assert(configured && (n)==1 && (a)->param==35 && \
     !(a)->param_type), step==AUTH ? -EACCES : (authenticated=1,0))
 #define gunyah_rm_vm_init(r,v) (assert(authenticated && guest_state == WAIT_READY), step==INIT ? -EIO : 0)
@@ -562,9 +566,12 @@ int main(void)
 {
     for (step = OK; step <= RESTORE; step++) {
         struct guest_image image = {};
+        requested = PREPARING;
         assigned = lent = configured = authenticated = guest_state = 0;
         memset(region, 0xcc, sizeof(region));
         int rc = load_rm_guest(NULL, &image);
+        if (step == LATE_LEND || step == LATE_CONFIG)
+            assert(rc == -ECANCELED && configured == (step == LATE_CONFIG));
         assert(!mapped && (!rc == (step == OK || step >= RESET)));
         assert(authenticated == (step == OK || step >= INIT));
         rc = release_rm_guest(&image);
@@ -630,7 +637,11 @@ int main(void)
 #define READ_ONCE(v) (v)
 #define WRITE_ONCE(v,x) ((v) = (x))
 #define smp_load_acquire(p) (*(p))
-#define sysfs_emit(buf,...) snprintf(buf, 256, __VA_ARGS__)
+#define sysfs_emit(buf,...) snprintf(buf, 512, __VA_ARGS__)
+typedef unsigned int u32;
+struct task_struct { int id; };
+static struct task_struct worker, other;
+static struct task_struct *current = &worker;
 struct kobject {};
 struct kobj_attribute { int mode; void *store; };
 #define __ATTR(n,m,r,w) {m,w}
@@ -654,12 +665,29 @@ struct gunyah_rm_vm_status_payload { int vmid, vm_status, os_status, app_status;
         run_c(code + r'''
 int main(void)
 {
-    char buf[256];
+    char buf[512];
     struct gunyah_rm_vm_status_payload msg = {50, 2, 3, 65535};
     assert(boot_status.mode == 0400 && !boot_status.store);
     boot_status_show(NULL, NULL, buf);
     assert(strstr(buf, "stage=idle done=0") && strstr(buf, "vm_status=-1"));
+    vermeer_guest_reply(1, 5, 0);
+    assert(boot_reply.id == 0);
+    guest_worker = current;
+    guest_metadata(0x3fb000, 16500);
     guest_phase("auth");
+    vermeer_guest_reply(0x56000009, 0, 0);
+    vermeer_guest_reply(0x5600000a, 0, 4);
+    boot_status_show(NULL, NULL, buf);
+    assert(strstr(buf, "rpc=5600000a rm_error=00000000 reply_size=4"));
+    vermeer_guest_reply(0x5600000a, 8, 0);
+    current = &other;
+    vermeer_guest_reply(0x5600000b, 0, 0);
+    current = &worker;
+    guest_cleanup("reset");
+    vermeer_guest_reply(0x56000006, 0xffffffff, 0);
+    boot_status_show(NULL, NULL, buf);
+    assert(strstr(buf, "mdt_offset=3fb000 mdt_size=16500 rpc=5600000a rm_error=00000008 reply_size=0"));
+    assert(strstr(buf, "cleanup=reset cleanup_rpc=56000006 cleanup_error=ffffffff cleanup_size=0"));
     vm_event(NULL, 1, &msg);
     assert(!completions && vm_status == -1);
     guest_state = WAIT_READY;

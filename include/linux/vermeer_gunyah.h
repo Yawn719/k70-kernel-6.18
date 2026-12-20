@@ -3,6 +3,13 @@
 #define _LINUX_VERMEER_GUNYAH_H
 #include <linux/of.h>
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && IS_BUILTIN(CONFIG_GUNYAH) && \
+	IS_BUILTIN(CONFIG_QCOM_SCM) && IS_BUILTIN(CONFIG_QCOM_MDT_LOADER)
+void vermeer_guest_reply(u32 id, u32 error, size_t size);
+#else
+static inline void vermeer_guest_reply(u32 id, u32 error, size_t size) { }
+#endif
+
 static inline bool vermeer_legacy_rm(void)
 {
 	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&

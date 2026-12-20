@@ -42,6 +42,42 @@ static int vm_status = -1, os_status = -1, app_status = -1;
 static const char *event_phase = "none";
 static int shutdown_rc = -ENODATA, dealloc_rc = -ENODATA;
 static bool finished, writer_timeout;
+static struct task_struct *guest_worker;
+static const char *cleanup_phase;
+static size_t metadata_offset, metadata_size;
+
+struct guest_reply {
+	u32 id, error;
+	size_t size;
+};
+
+static struct guest_reply boot_reply, cleanup_reply;
+
+/* Called synchronously in the sender. Keep only the last reply in each
+ * phase, never request data, handles or authentication material.
+ */
+void vermeer_guest_reply(u32 id, u32 error, size_t size)
+{
+	struct guest_reply *reply;
+
+	if (current != READ_ONCE(guest_worker))
+		return;
+	reply = cleanup_phase == NULL ? &boot_reply : &cleanup_reply;
+	WRITE_ONCE(reply->id, id);
+	WRITE_ONCE(reply->error, error);
+	WRITE_ONCE(reply->size, size);
+}
+
+static void guest_cleanup(const char *name)
+{
+	WRITE_ONCE(cleanup_phase, name);
+}
+
+static void guest_metadata(size_t offset, size_t length)
+{
+	WRITE_ONCE(metadata_offset, offset);
+	WRITE_ONCE(metadata_size, length);
+}
 
 static void guest_phase(const char *name)
 {
@@ -51,17 +87,27 @@ static void guest_phase(const char *name)
 static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	bool ended = smp_load_acquire(&finished);
+	const char *cleanup = READ_ONCE(cleanup_phase);
 
 	return sysfs_emit(buf, "stage=%s done=%d rc=%d vm_status=%d writer_timeout=%d "
-			  "event_stage=%s os_status=%d app_status=%d shutdown_rc=%d dealloc_rc=%d\n",
+			  "event_stage=%s os_status=%d app_status=%d shutdown_rc=%d dealloc_rc=%d "
+			  "mdt_offset=%zx mdt_size=%zu rpc=%08x rm_error=%08x reply_size=%zu "
+			  "cleanup=%s cleanup_rpc=%08x cleanup_error=%08x cleanup_size=%zu\n",
 			  READ_ONCE(phase), ended, ended ? result : -EINPROGRESS,
 			  READ_ONCE(vm_status), READ_ONCE(writer_timeout),
 			  READ_ONCE(event_phase), READ_ONCE(os_status), READ_ONCE(app_status),
-			  READ_ONCE(shutdown_rc), READ_ONCE(dealloc_rc));
+			  READ_ONCE(shutdown_rc), READ_ONCE(dealloc_rc),
+			  READ_ONCE(metadata_offset), READ_ONCE(metadata_size),
+			  READ_ONCE(boot_reply.id), READ_ONCE(boot_reply.error),
+			  READ_ONCE(boot_reply.size), cleanup ?: "none",
+			  READ_ONCE(cleanup_reply.id), READ_ONCE(cleanup_reply.error),
+			  READ_ONCE(cleanup_reply.size));
 }
 static struct kobj_attribute boot_status = __ATTR(boot_status, 0400, boot_status_show, NULL);
 #else
 static inline void guest_phase(const char *name) { }
+static inline void guest_cleanup(const char *name) { }
+static inline void guest_metadata(size_t offset, size_t length) { }
 #endif
 
 static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
@@ -229,6 +275,7 @@ static int stage_image(struct device *dev, const struct resource *res,
 		goto free_metadata;
 	}
 	*offset = SZ_4M - ALIGN(*length, SZ_4K);
+	guest_metadata(*offset, *length);
 	guest_phase("map");
 	base = memremap(res->start, SZ_4M, MEMREMAP_WC);
 	if (!base) {
@@ -308,12 +355,16 @@ static int load_rm_guest(struct device *dev, struct guest_image *image)
 	if (ret)
 		return ret;
 	image->lent = true;
+	if (atomic_read(&requested) != PREPARING)
+		return -ECANCELED;
 	guest_phase("configure");
 	ret = gunyah_rm_vm_configure(rm, CPUSYS_VMID, GUNYAH_RM_VM_AUTH_QCOM_TRUSTED_VM,
 				     parcel->mem_handle, offset, length, 0, 0);
 	if (ret)
 		return ret;
 	image->configured = true;
+	if (atomic_read(&requested) != PREPARING)
+		return -ECANCELED;
 	guest_phase("auth");
 	ret = gunyah_rm_vm_authenticate(rm, CPUSYS_VMID, 1, &auth);
 	if (ret)
@@ -331,6 +382,7 @@ static int release_rm_guest(struct guest_image *image)
 	int ret;
 
 	if (image->configured) {
+		guest_cleanup("reset");
 		atomic_set(&guest_state, WAIT_RESET);
 		ret = gunyah_rm_vm_reset(rm, CPUSYS_VMID);
 		if (ret)
@@ -341,11 +393,15 @@ static int release_rm_guest(struct guest_image *image)
 			return -EIO;
 	}
 	if (image->lent) {
+		guest_cleanup("reclaim");
 		ret = gunyah_rm_mem_reclaim(rm, &image->parcel);
 		if (ret)
 			return ret;
 	}
-	return image->assigned ? assign_image(false) : 0;
+	if (!image->assigned)
+		return 0;
+	guest_cleanup("restore");
+	return assign_image(false);
 }
 
 static int start_guest(void *unused)
@@ -357,6 +413,9 @@ static int start_guest(void *unused)
 	bool pas_initialized = false;
 	int ret, cleanup;
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(guest_worker, current);
+#endif
 	guest_phase("notifier");
 	ret = gunyah_rm_notifier_register(rm, &vm_nb);
 	if (ret)
@@ -407,6 +466,7 @@ shutdown:
 	} else {
 		if (!pas_initialized)
 			goto dealloc;
+		guest_cleanup("pas_shutdown");
 		cleanup = qcom_scm_pas_shutdown(CPUSYS_PAS);
 	}
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
@@ -417,6 +477,7 @@ shutdown:
 		goto unregister;
 	}
 dealloc:
+	guest_cleanup("dealloc");
 	cleanup = gunyah_rm_dealloc_vmid(rm, CPUSYS_VMID);
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	WRITE_ONCE(dealloc_rc, cleanup);
@@ -433,6 +494,7 @@ out:
 		pr_info("cpusys_vm: RM accepted secure start\n");
 	result = ret;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(guest_worker, NULL);
 	smp_store_release(&finished, true);
 #endif
 	complete(&done);
