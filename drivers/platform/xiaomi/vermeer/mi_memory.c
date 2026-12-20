@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Vermeer OS4 UFS diagnostics. Fixed read-only queries for the fitted device. */
+/* Vermeer OS4 UFS diagnostics. Fixed queries and administrator-triggered CLD. */
 #include <linux/of.h>
+#include <linux/suspend.h>
+#include <linux/reboot.h>
 #include <linux/unaligned.h>
 #include <ufs/ufshcd.h>
 #include <ufs/ufs_quirks.h>
@@ -183,8 +185,196 @@ static ssize_t cld_show(struct device *dev, struct device_attribute *attr, char 
 }
 static DEVICE_ATTR(frag_level, 0444, cld_show, NULL);
 static DEVICE_ATTR(cld_operation_status, 0444, cld_show, NULL);
+/* OS4 SK hynix UFS 4.0 only. A trigger holds the WLUN runtime reference
+ * and prevents clock gating until stop, suspend, reset or the 420 s limit.
+ * Never retain host_sem across work items.
+ */
+static DEFINE_MUTEX(cld_lock);
+static struct ufs_hba *cld_host;
+static unsigned long cld_deadline;
+static u64 cld_resets;
+static bool cld_suspended;
+static int cld_error;
+
+static int cld_progress(u32 level, bool timeout, bool reset)
+{
+	if (reset)
+		return -ECONNRESET;
+	if (level > 2)
+		return -EPROTO;
+	if (!level)
+		return 0;
+	return timeout ? -ETIMEDOUT : -EINPROGRESS;
+}
+
+static int cld_set(struct ufs_hba *hba, u32 enable)
+{
+	int ret = ufshcd_query_attr(hba, UPIU_QUERY_OPCODE_WRITE_ATTR, 0x12, 0, 0, &enable);
+
+	return ret > 0 ? -EIO : ret;
+}
+
+static void cld_poll(struct work_struct *work);
+static DECLARE_DELAYED_WORK(cld_work, cld_poll);
+
+static int cld_stop_locked(int status)
+{
+	struct ufs_hba *hba = cld_host;
+	int ret;
+
+	lockdep_assert_held(&cld_lock);
+	if (!hba)
+		return 0;
+	cancel_delayed_work(&cld_work);
+	down(&hba->host_sem);
+	ret = ufshcd_is_user_access_allowed(hba) ? cld_set(hba, 0) : -ESHUTDOWN;
+	ufshcd_ahit_enable(hba);
+	ufshcd_release(hba);
+	query_end(hba);
+	cld_host = NULL;
+	cld_error = ret ?: status;
+	return ret;
+}
+
+static void cld_poll(struct work_struct *work)
+{
+	struct ufs_hba *hba;
+	u32 level = 0;
+	int ret;
+
+	guard(mutex)(&cld_lock);
+	hba = cld_host;
+	if (!hba)
+		return;
+	down(&hba->host_sem);
+	ret = ufshcd_is_user_access_allowed(hba) ?
+		ufshcd_query_attr(hba, UPIU_QUERY_OPCODE_READ_ATTR, 0x13, 0, 0, &level) :
+		-ESHUTDOWN;
+	up(&hba->host_sem);
+	if (ret) {
+		cld_stop_locked(ret > 0 ? -EIO : ret);
+		return;
+	}
+	ret = cld_progress(level, time_after_eq(jiffies, cld_deadline),
+				   READ_ONCE(hba->ufs_stats.event[UFS_EVT_HOST_RESET].cnt) != cld_resets);
+	if (ret == -EINPROGRESS)
+		mod_delayed_work(system_freezable_wq, &cld_work, HZ);
+	else
+		cld_stop_locked(ret);
+}
+
+static int cld_start_locked(struct ufs_hba *hba)
+{
+	u32 level = 0, active = 0;
+	int ret;
+
+	if (cld_suspended || cld_host)
+		return -EBUSY;
+	if (hba->dev_info.wmanufacturerid != UFS_VENDOR_SKHYNIX ||
+	    hba->dev_info.wspecversion != 0x400)
+		return -EOPNOTSUPP;
+	ret = query_begin(hba);
+	if (ret)
+		return ret;
+	ret = ufshcd_query_attr(hba, UPIU_QUERY_OPCODE_READ_ATTR, 0x13, 0, 0, &level);
+	if (ret || !level || level > 2) {
+		if (!ret && level > 2)
+			ret = -EPROTO;
+		goto out;
+	}
+	ret = ufshcd_query_attr(hba, UPIU_QUERY_OPCODE_READ_ATTR, 0x12, 0, 0, &active);
+	if (ret || active) {
+		ret = ret ?: -EBUSY;
+		goto out;
+	}
+	ufshcd_hold(hba);
+	if (ufshcd_is_auto_hibern8_supported(hba)) {
+		ufshcd_ahit_disable(hba);
+		ufshcd_writel(hba, 0, REG_AUTO_HIBERNATE_IDLE_TIMER);
+	}
+	cld_resets = READ_ONCE(hba->ufs_stats.event[UFS_EVT_HOST_RESET].cnt);
+	ret = cld_set(hba, 1);
+	if (ret) {
+		/* A timeout can occur after the device accepted the request. */
+		cld_set(hba, 0);
+		ufshcd_ahit_enable(hba);
+		ufshcd_release(hba);
+		goto out;
+	}
+	up(&hba->host_sem);
+	cld_host = hba;
+	cld_deadline = jiffies + 420 * HZ;
+	mod_delayed_work(system_freezable_wq, &cld_work, HZ);
+	return 0;
+out:
+	query_end(hba);
+	return ret > 0 ? -EIO : ret;
+}
+
+static ssize_t trigger_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	guard(mutex)(&cld_lock);
+	return sysfs_emit(buf, "%u\n", !!cld_host);
+}
+
+static ssize_t trigger_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t len)
+{
+	unsigned int value;
+	int ret;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (memchr(buf, 0, len) || kstrtouint(buf, 10, &value) || value > 1)
+		return -EINVAL;
+	guard(mutex)(&cld_lock);
+	ret = value ? cld_start_locked(dev_get_drvdata(dev)) : cld_stop_locked(0);
+	if (!cld_host || !ret)
+		cld_error = ret;
+	return ret ? ret : (ssize_t)len;
+}
+static DEVICE_ATTR(trigger, 0600, trigger_show, trigger_store);
+
+static ssize_t trigger_error_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	guard(mutex)(&cld_lock);
+	return sysfs_emit(buf, "%d\n", cld_error);
+}
+static DEVICE_ATTR_RO(trigger_error);
+
+static int cld_pm_event(struct notifier_block *nb, unsigned long event, void *data)
+{
+	guard(mutex)(&cld_lock);
+	switch (event) {
+	case PM_SUSPEND_PREPARE:
+	case PM_HIBERNATION_PREPARE:
+	case PM_RESTORE_PREPARE:
+		cld_suspended = true;
+		cld_stop_locked(-ECANCELED);
+		break;
+	case PM_POST_SUSPEND:
+	case PM_POST_HIBERNATION:
+	case PM_POST_RESTORE:
+		cld_suspended = false;
+		break;
+	}
+	return NOTIFY_OK;
+}
+
+static int cld_shutdown(struct notifier_block *nb, unsigned long event, void *data)
+{
+	guard(mutex)(&cld_lock);
+	cld_suspended = true;
+	cld_stop_locked(-ESHUTDOWN);
+	return NOTIFY_OK;
+}
+
+static struct notifier_block cld_reboot = { .notifier_call = cld_shutdown };
+static struct notifier_block cld_pm = { .notifier_call = cld_pm_event };
+
 static struct attribute *cld_attrs[] = {
-	&dev_attr_frag_level.attr, &dev_attr_cld_operation_status.attr, NULL,
+	&dev_attr_frag_level.attr, &dev_attr_cld_operation_status.attr,
+	&dev_attr_trigger.attr, &dev_attr_trigger_error.attr, NULL,
 };
 static const struct attribute_group cld_group = { .name = "ufscld", .attrs = cld_attrs };
 
@@ -263,6 +453,14 @@ static const struct attribute_group fbo_group = { .name = "ufsfbo", .attrs = fbo
  */
 static struct device *memory_dev;
 
+static void remove_cld(struct device *dev)
+{
+	sysfs_remove_group(&dev->kobj, &cld_group);
+	scoped_guard(mutex, &cld_lock)
+		cld_stop_locked(-ENODEV);
+	cancel_delayed_work_sync(&cld_work);
+}
+
 static int memory_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
 	struct device *dev = ptr;
@@ -274,7 +472,7 @@ static int memory_event(struct notifier_block *nb, unsigned long event, void *pt
 		return NOTIFY_DONE;
 	if (event == BUS_NOTIFY_UNBIND_DRIVER && memory_dev && memory_dev->parent == dev) {
 		sysfs_remove_group(&dev->kobj, &fbo_group);
-		sysfs_remove_group(&dev->kobj, &cld_group);
+		remove_cld(dev);
 		device_unregister(memory_dev);
 		memory_dev = NULL;
 		return NOTIFY_OK;
@@ -297,7 +495,7 @@ static int memory_event(struct notifier_block *nb, unsigned long event, void *pt
 	ret = sysfs_create_group(&dev->kobj, &fbo_group);
 	if (!ret)
 		return NOTIFY_OK;
-	sysfs_remove_group(&dev->kobj, &cld_group);
+	remove_cld(dev);
 remove:
 	device_unregister(memory_dev);
 	memory_dev = NULL;
@@ -317,9 +515,20 @@ static int __init memory_init(void)
 	ret = class_register(&memory_class);
 	if (ret)
 		return ret;
-	ret = bus_register_notifier(&platform_bus_type, &memory_nb);
+	ret = register_pm_notifier(&cld_pm);
 	if (ret)
-		class_unregister(&memory_class);
+		goto remove_class;
+	ret = register_reboot_notifier(&cld_reboot);
+	if (ret)
+		goto remove_pm;
+	ret = bus_register_notifier(&platform_bus_type, &memory_nb);
+	if (!ret)
+		return 0;
+	unregister_reboot_notifier(&cld_reboot);
+remove_pm:
+	unregister_pm_notifier(&cld_pm);
+remove_class:
+	class_unregister(&memory_class);
 	return ret;
 }
 subsys_initcall(memory_init);

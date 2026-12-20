@@ -67,6 +67,88 @@ int main(void)
                            input=code, text=True, check=True)
             subprocess.run([binary], check=True)
 
+    def test_cld_lifecycle(self):
+        code = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+typedef unsigned int u32;
+struct ufs_hba {
+    struct { int wmanufacturerid, wspecversion; } dev_info;
+    struct { struct { unsigned long cnt; } event[1]; } ufs_stats;
+    int host_sem;
+};
+static struct ufs_hba *cld_host;
+static unsigned long cld_deadline, cld_resets, jiffies;
+static int cld_error, rpm, holds, ahit, pending, fail_start, fail_stop;
+static bool cld_suspended;
+static u32 level, active;
+#define UFS_VENDOR_SKHYNIX 1
+#define UFS_EVT_HOST_RESET 0
+#define HZ 100
+#define UPIU_QUERY_OPCODE_READ_ATTR 3
+#define UPIU_QUERY_OPCODE_WRITE_ATTR 4
+#define READ_ONCE(v) (v)
+#define up(p) assert(--*(p) == 0)
+#define down(p) assert(++*(p) == 1)
+#define guard(lock) (void)
+static int cld_lock;
+#define lockdep_assert_held(lock) ((void)(lock))
+#define ufshcd_is_user_access_allowed(hba) true
+#define ufshcd_is_auto_hibern8_supported(hba) true
+#define ufshcd_ahit_disable(hba) (ahit++)
+#define ufshcd_ahit_enable(hba) (ahit--)
+#define ufshcd_writel(hba, value, reg) assert(!value)
+#define ufshcd_hold(hba) (holds++)
+#define ufshcd_release(hba) (holds--)
+#define mod_delayed_work(q, w, t) (pending = 1)
+#define cancel_delayed_work(w) (pending = 0)
+#define time_after_eq(a,b) ((a) >= (b))
+struct work_struct;
+static int query_begin(struct ufs_hba *h) { down(&h->host_sem); rpm++; return 0; }
+static void query_end(struct ufs_hba *h) { up(&h->host_sem); rpm--; }
+static int ufshcd_query_attr(struct ufs_hba *h, int op, int id, int i, int s, u32 *v)
+{
+    assert(h->host_sem && rpm == 1);
+    if (op == 3) { *v = id == 0x13 ? level : active; return 0; }
+    assert(op == 4 && id == 0x12 && holds && ahit);
+    active = *v;
+    return *v ? fail_start : fail_stop;
+}
+'''
+        code += functions('mi_memory.c', 'static int cld_progress(', 'static void cld_poll(')
+        code += functions('mi_memory.c', 'static int cld_stop_locked(', 'static ssize_t trigger_show(')
+        code += r'''
+#define idle() assert(!cld_host && !rpm && !holds && !ahit && !pending && !h.host_sem)
+int main(void)
+{
+    struct ufs_hba h = { .dev_info = {1, 0x400} };
+    assert(!cld_start_locked(&h)); idle();
+    level = 3;
+    assert(cld_start_locked(&h) == -EPROTO); idle();
+    level = 1; fail_start = -EIO;
+    assert(cld_start_locked(&h) == -EIO && !active); idle();
+    fail_start = 0;
+    assert(!cld_start_locked(&h) && active && pending);
+    assert(cld_start_locked(&h) == -EBUSY);
+    cld_poll(NULL); assert(active && pending && rpm == 1);
+    level = 0; cld_poll(NULL); idle(); assert(!active && !cld_error);
+    level = 2; assert(!cld_start_locked(&h));
+    jiffies = cld_deadline; cld_poll(NULL); idle(); assert(cld_error == -ETIMEDOUT);
+    assert(!cld_start_locked(&h)); h.ufs_stats.event[0].cnt++;
+    cld_poll(NULL); idle(); assert(cld_error == -ECONNRESET);
+    assert(!cld_start_locked(&h)); fail_stop = -EIO;
+    assert(cld_stop_locked(-ENODEV) == -EIO && cld_error == -EIO); idle();
+    cld_suspended = true; assert(cld_start_locked(&h) == -EBUSY); idle();
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'cld-lifecycle'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_hynix_cld_status(self):
         code = r'''
 #include <assert.h>
