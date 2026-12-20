@@ -18,6 +18,12 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### guest1 实机复测与 guest2 的 RM 认证路径
+
+- OS4.0.2.0.XNKCNXM，A 槽启动计数 159，`guest1` Debug 的 Build ID 一致，KernelSU 已加载。qcrosvm 进入 `boot_vm_v1`，等待 READY 时收到状态 8，OS 和应用状态均为 0，未发生写入超时。PAS 关闭返回 -22，未释放 VMID。qcrosvm 因 EIO 退出，qvirtmgr 的来宾属性仍为 running。
+- 同版 OTA 的 5.15.197 内核及 vendor_boot、vendor_dlkm、system_dlkm 中未发现旧版启动节点字符串。system_ext 中 qcrosvm 的 Build ID 与崩溃记录一致，包含设备接口和旧版 sysfs 路径。原厂 `gunyah.ko` 的 `gh_vm_ioctl_set_fw_name`、`gh_provide_mem` 和 `gh_vm_configure` 显示固件经内存交接、RM 配置、认证和初始化。静态对照未证明原厂实机启动成功。
+- `ffdf642b2759` 在 Vermeer 旧版 RM 上沿用受限的固定来宾入口，改用上述安全加载顺序。使用同版 modem 固件核对两个加载段和 16500 字节签名元数据，尾部偏移 0x3fb000，无重叠。115 项主机测试与专项检查通过。Debug 和 Release 均完成 `config`、构建、`verify-boot`、`verify-modules`，各校验 15 个模块和 1935 项符号 CRC。四个 AK3 包清单及解压载荷一致。SukiSU 的 66 项导入及缺少 CRC 警告仍在。未实刷 guest2，内存交接、RM 认证和启动仍需设备验证。
+
 ### guest1 来宾认证与失败清理
 
 - `7605d6376569` 对照 OS4.0.2.0.XNKCNXM 的 `mdt_loader.ko` 分段加载失败路径和 ACK 的 `qcom_q6v5_pas` 元数据管理。此前 `cpusys_vm` 使用一次性 MDT 接口，PAS 初始化后立即释放元数据，分段加载或认证失败会直接释放 VMID。现保留元数据至认证返回，PAS 初始化成功后遇错先关闭 PAS，关闭失败则保留 VMID。忽略认证前的旧通知，锁存首次初始化失败、退出或复位通知。调试版保留通知阶段、OS 和应用状态及清理结果。
