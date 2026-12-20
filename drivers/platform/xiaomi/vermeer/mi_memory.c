@@ -5,6 +5,7 @@
 #include <ufs/ufshcd.h>
 #include <ufs/ufs_quirks.h>
 #include <linux/platform_device.h>
+#include <scsi/scsi_cmnd.h>
 #include <scsi/scsi_device.h>
 
 #include "../../../ufs/core/ufshcd-priv.h"
@@ -60,14 +61,42 @@ static DEVICE_ATTR_RO(dump_health_desc);
  */
 static DEFINE_MUTEX(hr_lock);
 
+static int hynix_read_health(struct scsi_device *sdev, u8 *data)
+{
+	/* COMMAND_SIZE(0xd0) is 10. The transfer size lives at byte 11 of
+	 * this vendor command, so scsi_execute_cmd() would truncate it.
+	 */
+	static const u8 cdb[12] = { 0xd0, 0x0f, 0x53, [11] = 0x6e };
+	struct scsi_cmnd *cmd;
+	struct request *rq;
+	int ret;
+
+	rq = scsi_alloc_request(sdev->request_queue, REQ_OP_DRV_IN, 0);
+	if (IS_ERR(rq))
+		return PTR_ERR(rq);
+	ret = blk_rq_map_kern(rq, data, cdb[11], GFP_NOIO);
+	if (ret)
+		goto out;
+	cmd = blk_mq_rq_to_pdu(rq);
+	cmd->cmd_len = sizeof(cdb);
+	memcpy(cmd->cmnd, cdb, sizeof(cdb));
+	cmd->allowed = 0;
+	rq->timeout = 30 * HZ;
+	rq->rq_flags |= RQF_QUIET;
+	ret = blk_status_to_errno(blk_execute_rq(rq, true));
+	if (!ret && (cmd->result || scsi_get_resid(cmd)))
+		ret = -EIO;
+out:
+	blk_mq_free_request(rq);
+	return ret;
+}
+
 static ssize_t hr_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	static const u8 cdb[16] = { 0xd0, 0x0f, 0x53, [11] = 0x6e };
 	struct ufs_hba *hba = dev_get_drvdata(dev);
 	struct scsi_device *sdev;
 	u8 *data __free(kfree) = NULL;
-	int resid = 0, ret;
-	struct scsi_exec_args args = { .resid = &resid };
+	int ret;
 
 	if (!mutex_trylock(&hr_lock))
 		return -EBUSY;
@@ -99,10 +128,8 @@ static ssize_t hr_show(struct device *dev, struct device_attribute *attr, char *
 	ret = scsi_autopm_get_device(sdev);
 	if (ret)
 		goto put;
-	ret = scsi_execute_cmd(sdev, cdb, REQ_OP_DRV_IN, data + 0x80, 0x6e, 30 * HZ, 0, &args);
+	ret = hynix_read_health(sdev, data + 0x80);
 	scsi_autopm_put_device(sdev);
-	if (!ret && resid)
-		ret = -EIO;
 put:
 	scsi_device_put(sdev);
 end:
