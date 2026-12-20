@@ -40,6 +40,7 @@ struct record {
 	unsigned long bitmap[];
 };
 
+#define IORAP_VERSION 0x30000
 #define LB_CMD(n) _IOWR('L', n, struct launch)
 #define MAX_FILES 64
 #define MAX_PAGES 65536
@@ -413,7 +414,7 @@ static long launch_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (cmd == _IOR('L', 20, u32)) {
 		guard(mutex)(&control);
 		stats.versions++;
-		if (put_user(0x30000, (u32 __user *)arg))
+		if (put_user(IORAP_VERSION, (u32 __user *)arg))
 			return -EFAULT;
 		return 0;
 	}
@@ -493,6 +494,7 @@ static struct miscdevice launch_dev = {
 	.mode = 0600,
 };
 
+/* OS4 reads just the first line and only tries GET_VERSION if open fails. */
 static int collect_show(struct seq_file *m, void *unused)
 {
 	int i, count = 0;
@@ -500,6 +502,8 @@ static int collect_show(struct seq_file *m, void *unused)
 	guard(mutex)(&control);
 	for (i = 0; i < MAX_PROFILES; i++)
 		count += !!cache[i];
+	seq_printf(m, "iorap version: %u.%u.%u\n", IORAP_VERSION >> 16,
+		   (IORAP_VERSION >> 8) & 0xff, IORAP_VERSION & 0xff);
 	seq_printf(m, "collecting=%u profiles=%d\n", !!samples, count);
 	return 0;
 }

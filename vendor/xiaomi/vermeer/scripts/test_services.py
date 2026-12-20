@@ -485,6 +485,36 @@ int main(void)
             else:
                 self.assertEqual(packed, blob)
 
+    def test_iorap_daemon_probe(self):
+        code = r'''
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+struct seq_file { char text[128]; };
+#define seq_printf(m, ...) sprintf((m)->text + strlen((m)->text), __VA_ARGS__)
+#define guard(type) (void)
+static int control, samples, cache[16];
+#define MAX_PROFILES 16
+'''
+        code += functions('iorap.c', '#define IORAP_VERSION', '#define LB_CMD')
+        code += functions('iorap.c', 'static int collect_show(', 'static int stats_show(')
+        code += r'''
+int main(void)
+{
+    struct seq_file m = {};
+    unsigned major, minor, patch;
+    assert(!collect_show(&m, NULL));
+    assert(sscanf(m.text, "iorap version: %u.%u.%u", &major, &minor, &patch) == 3);
+    assert(major == 3 && !minor && !patch);
+    assert(!strcmp(strchr(m.text, '\n'), "\ncollecting=0 profiles=0\n"));
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'probe'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_iorap_v3_wire(self):
         code = r'''
 #include <assert.h>
