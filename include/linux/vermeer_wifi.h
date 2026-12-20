@@ -20,6 +20,9 @@ struct ieee80211_mutable_offsets;
 int vermeer_wifi_private_cmd(struct net_device *dev, struct ifreq *ifr,
 			     void __user *data, int cmd);
 bool vermeer_wifi_legacy_p2p(struct device *dev);
+bool vermeer_wifi_is_wcn7850(struct device *dev);
+void vermeer_wifi_sta_tx(struct device *dev, struct ieee80211_vif *vif);
+void vermeer_wifi_assoc_wake(struct device *dev, struct ieee80211_vif *vif);
 void vermeer_wifi_load_mac(void);
 u32 vermeer_wifi_max_sta_ifaces(struct device *dev);
 void vermeer_wifi_setup_wiphy_addrs(struct device *dev, struct wiphy *wiphy,
@@ -33,7 +36,15 @@ bool vermeer_wifi_force_sta_wow_wakeups(struct device *dev);
 void vermeer_wifi_filter_ap_vht(struct ieee80211_vif *vif, struct sk_buff *skb,
 				struct ieee80211_mutable_offsets *offs);
 #else
+static inline void vermeer_wifi_sta_tx(struct device *dev, struct ieee80211_vif *vif) {}
+static inline void vermeer_wifi_assoc_wake(struct device *dev, struct ieee80211_vif *vif) {}
+
 static inline bool vermeer_wifi_legacy_p2p(struct device *dev)
+{
+	return false;
+}
+
+static inline bool vermeer_wifi_is_wcn7850(struct device *dev)
 {
 	return false;
 }
@@ -76,5 +87,4 @@ vermeer_wifi_filter_ap_vht(struct ieee80211_vif *vif, struct sk_buff *skb,
 {
 }
 #endif
-
-#endif /* _LINUX_VERMEER_WIFI_H */
+#endif

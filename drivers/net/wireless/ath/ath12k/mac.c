@@ -3862,6 +3862,7 @@ static void ath12k_bss_assoc(struct ath12k *ar,
 
 	arvif->is_up = true;
 	arvif->rekey_data.enable_offload = false;
+	vermeer_wifi_assoc_wake(ar->ab->dev, vif);
 
 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC,
 		   "mac vdev %d up (associated) bssid %pM aid %d\n",
@@ -4991,7 +4992,10 @@ static int ath12k_start_scan(struct ath12k *ar,
 	 * firmware, but no need to wedge the driver due to that...
 	 */
 	spin_lock_bh(&ar->data_lock);
-	if (ar->scan.state == ATH12K_SCAN_IDLE) {
+	if (ar->scan.state == ATH12K_SCAN_IDLE ||
+	    (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	     ar->scan.state == ATH12K_SCAN_STARTING && !ar->scan.is_roc &&
+	     completion_done(&ar->scan.completed) && vermeer_wifi_is_wcn7850(ar->ab->dev))) {
 		spin_unlock_bh(&ar->data_lock);
 		return -EINVAL;
 	}
@@ -5270,6 +5274,8 @@ static int ath12k_mac_initiate_hw_scan(struct ieee80211_hw *hw,
 	ath12k_wmi_start_scan_init(ar, arg);
 	arg->vdev_id = arvif->vdev_id;
 	arg->scan_id = ATH12K_SCAN_ID;
+	if (vermeer_wifi_is_wcn7850(ar->ab->dev))
+		arg->scan_ev_start_failed = 1;
 
 	if (req->ie_len) {
 		arg->extraie.ptr = kmemdup(req->ie, req->ie_len, GFP_KERNEL);
@@ -9705,6 +9711,7 @@ static void ath12k_mac_update_vif_offload(struct ath12k_link_vif *arvif)
 	u32 param_id, param_value;
 	int ret;
 
+	vermeer_wifi_sta_tx(ab->dev, vif);
 	param_id = WMI_VDEV_PARAM_TX_ENCAP_TYPE;
 	if (vif->type != NL80211_IFTYPE_STATION &&
 	    vif->type != NL80211_IFTYPE_AP)
@@ -10357,6 +10364,7 @@ static int ath12k_mac_op_add_interface(struct ieee80211_hw *hw,
 	arvif = &ahvif->deflink;
 
 	ath12k_mac_init_arvif(ahvif, arvif, -1);
+	vermeer_wifi_sta_tx(ath12k_ah_to_ar(ah, 0)->ab->dev, vif);
 
 	/* Allocate Default Queue now and reassign during actual vdev create */
 	vif->cab_queue = ATH12K_HW_DEFAULT_QUEUE;

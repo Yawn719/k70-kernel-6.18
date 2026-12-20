@@ -53,15 +53,44 @@ void vermeer_wifi_load_mac(void)
 	ether_addr_copy(vermeer_wifi_mac, addr);
 }
 
-/* HyperOS uses p2p_no_group_iface and changes the MAC on p2p0 itself.
- * A separate P2P_DEVICE has no netdev for that operation.
- */
-bool vermeer_wifi_legacy_p2p(struct device *dev)
+bool vermeer_wifi_is_wcn7850(struct device *dev)
 {
 	return dev && of_machine_is_compatible("xiaomi,vermeer") &&
 	       !strcmp(dev_driver_string(dev), "ath12k_pci");
 }
+EXPORT_SYMBOL_GPL(vermeer_wifi_is_wcn7850);
+
+/* HyperOS uses p2p_no_group_iface and changes the MAC on p2p0 itself. */
+bool vermeer_wifi_legacy_p2p(struct device *dev)
+{
+	return vermeer_wifi_is_wcn7850(dev);
+}
 EXPORT_SYMBOL_GPL(vermeer_wifi_legacy_p2p);
+
+static bool vermeer_wifi_station(struct device *dev, const struct ieee80211_vif *vif)
+{
+	return vif->type == NL80211_IFTYPE_STATION && !vif->p2p &&
+	       vermeer_wifi_is_wcn7850(dev);
+}
+
+/* Keep EAPOL and data on the same native Wi-Fi TX path. In Ethernet
+ * mode ath12k has to reinject EAPOL via firmware with a raw descriptor.
+ * Decide before mac80211 selects netdev ops and before TCL bank setup.
+ */
+void vermeer_wifi_sta_tx(struct device *dev, struct ieee80211_vif *vif)
+{
+	if (vermeer_wifi_station(dev, vif))
+		vif->offload_flags &= ~IEEE80211_OFFLOAD_ENCAP_ENABLED;
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_sta_tx);
+
+/* Cover the AP's four one-second handshake attempts, not every RX packet. */
+void vermeer_wifi_assoc_wake(struct device *dev, struct ieee80211_vif *vif)
+{
+	if (vermeer_wifi_station(dev, vif) && device_may_wakeup(dev))
+		pm_wakeup_event(dev, 4500);
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_assoc_wake);
 
 u32 vermeer_wifi_max_sta_ifaces(struct device *dev)
 {

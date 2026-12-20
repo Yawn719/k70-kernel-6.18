@@ -21,10 +21,18 @@ typedef unsigned int u32;
 #define htons(x) (x)
 #endif
 #define ether_addr_copy(d, s) memcpy(d, s, ETH_ALEN)
-struct ieee80211_vif { struct { bool assoc; } cfg; bool p2p; u8 addr[6]; };
+struct ieee80211_vif { struct { bool assoc; } cfg; bool p2p; u8 addr[6]; int type, offload_flags; };
+struct device { bool matched, wake; int hold; };
+#define NL80211_IFTYPE_STATION 2
+#define IEEE80211_OFFLOAD_ENCAP_ENABLED 1
+#define vermeer_wifi_is_wcn7850(dev) ((dev)->matched)
+#define device_may_wakeup(dev) ((dev)->wake)
+#define pm_wakeup_event(dev, ms) ((dev)->hold = (ms))
+#define EXPORT_SYMBOL_GPL(name)
 struct cfg80211_wowlan { bool magic_pkt; int n_patterns; };
 struct cfg80211_pkt_pattern { const u8 *mask, *pattern; int pattern_len, pkt_offset; };
 C
+sed -n '/^static bool vermeer_wifi_station(/,/^EXPORT_SYMBOL_GPL(vermeer_wifi_assoc_wake)/p' drivers/platform/xiaomi/vermeer/wifi.c
 sed -n '/^int vermeer_wifi_sta_patterns(/,/^}/p' drivers/platform/xiaomi/vermeer/wifi.c
 cat <<'C'
 static bool matches(struct cfg80211_pkt_pattern *p, struct ethhdr *packet)
@@ -94,6 +102,17 @@ int main(void)
         vif.p2p = false;
         vif.cfg.assoc = false;
         assert(!filters());
+
+        for (int i = 0; i < 16; i++) {
+                struct device dev = { .matched = i & 1, .wake = i & 2 };
+                vif.type = (i & 4) ? NL80211_IFTYPE_STATION : 3;
+                vif.p2p = i & 8;
+                vif.offload_flags = 3;
+                vermeer_wifi_sta_tx(&dev, &vif);
+                vermeer_wifi_assoc_wake(&dev, &vif);
+                assert(vif.offload_flags == ((i == 5 || i == 7) ? 2 : 3));
+                assert(dev.hold == (i == 7 ? 4500 : 0));
+        }
 
         for (int i = 0; i < 4; i++) {
                 board = i & 1;

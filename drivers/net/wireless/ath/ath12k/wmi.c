@@ -14,6 +14,7 @@
 #include <linux/uuid.h>
 #include <linux/time.h>
 #include <linux/of.h>
+#include <linux/vermeer_wifi.h>
 #include "core.h"
 #include "debugfs.h"
 #include "debug.h"
@@ -7323,6 +7324,12 @@ static void ath12k_scan_event(struct ath12k_base *ab, struct sk_buff *skb)
 		ath12k_wmi_event_scan_start_failed(ar);
 		break;
 	case WMI_SCAN_EVENT_DEQUEUED:
+		/* A queued scan can be removed before STARTED. The cleanup
+		 * work cannot acquire the wiphy lock held by the starter.
+		 */
+		if (ar->scan.state == ATH12K_SCAN_STARTING && !ar->scan.is_roc &&
+		    vermeer_wifi_is_wcn7850(ab->dev))
+			complete(&ar->scan.started);
 		__ath12k_mac_scan_finish(ar);
 		break;
 	case WMI_SCAN_EVENT_PREEMPTED:
