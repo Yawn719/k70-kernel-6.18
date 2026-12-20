@@ -271,7 +271,7 @@ int main(void)
             subprocess.run([binary], check=True)
 
     @unittest.skipUnless(shutil.which('dtc') and shutil.which('fdtget'), 'requires device-tree tools')
-    def test_ipa_dma_pools(self):
+    def test_ipa_and_cvp_dma_pools(self):
         tree = ROOT / 'vermeer-assets/vermeer.dtb'
         ipa = '/soc/qcom,ipa@3e00000'
 
@@ -279,6 +279,11 @@ int main(void)
             raw = subprocess.check_output(['fdtget', '-t', 'u', tree, node, key], text=True)
             return list(map(int, raw.split()))
 
+        cvp = '/soc/qcom,cvp@ab00000'
+        self.assertEqual(cells(cvp, '#address-cells'), [1])
+        self.assertEqual(cells(cvp, '#size-cells'), [1])
+        for child in ('cvp_secure_pixel_cb', 'cvp_secure_nonpixel_cb', 'cvp_non_secure_cb'):
+            self.assertEqual(len(cells(f'{cvp}/{child}', 'qcom,iommu-dma-addr-pool')), 2)
         self.assertEqual(cells(ipa, '#address-cells'), [1])
         self.assertEqual(cells(ipa, '#size-cells'), [1])
         for child in ('ipa_smmu_ap', 'ipa_smmu_uc'):
