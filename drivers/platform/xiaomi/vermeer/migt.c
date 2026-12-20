@@ -38,6 +38,9 @@ static struct {
 static unsigned int vip_count = 2, vip_threshold = 60, render_big;
 static unsigned int flw, flw_freq, glk_off = 1;
 static unsigned int glk_min[3], glk_max[3], frame_load;
+static unsigned int candidates = MAX_VIPS, super_tasks = MAX_VIPS, force_big, reset_runtime;
+static unsigned int fps_ratio = 10, delta_us = 1650, fbreak, walt_limit;
+static bool frame_break;
 static u32 game_uid;
 static u64 frames, late_frames;
 
@@ -122,9 +125,9 @@ bool vermeer_game_vip(struct task_struct *task)
 {
 	int i;
 
-	if (!READ_ONCE(render_big) || !READ_ONCE(policy))
+	if ((!READ_ONCE(render_big) && !READ_ONCE(force_big)) || !READ_ONCE(policy))
 		return false;
-	for (i = 0; i < READ_ONCE(vip_count); i++)
+	for (i = 0; i < READ_ONCE(candidates); i++)
 		if (READ_ONCE(renders[i].pid) == task_pid(task) &&
 		    time_before(jiffies, READ_ONCE(renders[i].until)))
 			return true;
@@ -145,6 +148,7 @@ static void clear_renders(void)
 		put_pid(pid);
 	}
 	frame_load = 0;
+	frame_break = false;
 }
 
 static unsigned int update_render(bool frame)
@@ -152,7 +156,7 @@ static unsigned int update_render(bool frame)
 	u64 now = ktime_get_ns(), runtime = task_sched_runtime(current);
 	int i, slot = 0;
 
-	for (i = 0; i < vip_count; i++) {
+	for (i = 0; i < candidates; i++) {
 		if (renders[i].pid == task_pid(current)) {
 			slot = i;
 			break;
@@ -160,7 +164,7 @@ static unsigned int update_render(bool frame)
 		if (renders[i].last_frame < renders[slot].last_frame)
 			slot = i;
 	}
-	if (i == vip_count) {
+	if (i == candidates) {
 		struct pid *old = renders[slot].pid;
 
 		WRITE_ONCE(renders[slot].until, jiffies);
@@ -181,8 +185,23 @@ static unsigned int update_render(bool frame)
 	}
 	renders[slot].last_frame = now;
 	renders[slot].last_runtime = runtime;
-	if (frame || renders[slot].load >= vip_threshold)
+	if (frame || force_big || renders[slot].load >= vip_threshold) {
+		unsigned int live = 0, weakest = slot;
+
+		for (i = 0; i < candidates; i++) {
+			if (i == slot || !renders[i].pid || !time_before(jiffies, renders[i].until))
+				continue;
+			if (!live || renders[i].load < renders[weakest].load)
+				weakest = i;
+			live++;
+		}
+		if (live >= min(vip_count, super_tasks)) {
+			if (!frame && renders[slot].load <= renders[weakest].load)
+				return renders[slot].load;
+			WRITE_ONCE(renders[weakest].until, jiffies);
+		}
 		WRITE_ONCE(renders[slot].until, jiffies + msecs_to_jiffies(duration));
+	}
 	return renders[slot].load;
 }
 
@@ -195,7 +214,7 @@ static unsigned int frame_floor(unsigned int cpu)
 		khz = div_u64((u64)khz * frame_load, 100);
 	if (!glk_off) {
 		khz = max(khz, glk_min[cluster]);
-		if (glk_max[cluster])
+		if (glk_max[cluster] && !frame_break)
 			khz = min(khz, glk_max[cluster]);
 	}
 	return khz;
@@ -203,7 +222,12 @@ static unsigned int frame_floor(unsigned int cpu)
 
 static int frame_cap(unsigned int cpu, bool active)
 {
-	return active && ceiling[cpu] ? ceiling[cpu] : FREQ_QOS_MAX_DEFAULT_VALUE;
+	unsigned int cluster = cpu < 3 ? 0 : cpu < 7 ? 1 : 2;
+	int cap = active && ceiling[cpu] ? ceiling[cpu] : FREQ_QOS_MAX_DEFAULT_VALUE;
+
+	if (active && walt_limit && !glk_off && glk_max[cluster] && !frame_break)
+		cap = min(cap, (int)glk_max[cluster]);
+	return cap;
 }
 
 static bool top_app(struct task_struct *task)
@@ -235,6 +259,16 @@ static void limit_frame(bool on)
 	capped = on;
 }
 
+/* FLW advances the frame deadline by target_delta microseconds. */
+static unsigned int frame_budget_us(void)
+{
+	unsigned int budget = threshold * 1000;
+
+	if (flw)
+		budget -= min(delta_us, budget - 1000);
+	return budget + (flw ? budget * fps_ratio / 100 : 0);
+}
+
 static void frame_timeout(struct work_struct *work);
 static DECLARE_DELAYED_WORK(frame_work, frame_timeout);
 
@@ -258,12 +292,19 @@ static void frame_timeout(struct work_struct *work)
 	guard(mutex)(&game_lock);
 	if (capped && time_after_eq(jiffies, cap_expires))
 		limit_frame(false);
-	if (boosted && time_after_eq(jiffies, expires))
+	if (boosted && time_after_eq(jiffies, expires)) {
+		frame_break = false;
 		vote(false);
+		if (capped)
+			limit_frame(true);
+	}
 	if (waiting && time_after_eq(jiffies, deadline)) {
 		task = get_pid_task(renderer, PIDTYPE_PID);
 		if (task && policy && top_app(task)) {
 			late_frames++;
+			frame_break = fbreak || vermeer_metis_break();
+			if (frame_break && capped)
+				limit_frame(true);
 			frame_load = 100;
 			vote(true);
 			expires = jiffies + msecs_to_jiffies(duration);
@@ -317,7 +358,7 @@ static long frame_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 	frames++;
 	frame_load = update_render(true);
-	if (wake_chain && render_big)
+	if (wake_chain && (render_big || force_big))
 		start_chain();
 	if (flw && flw_freq && frame_load >= vip_threshold) {
 		vote(true);
@@ -326,7 +367,7 @@ static long frame_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	put_pid(renderer);
 	renderer = get_task_pid(current, PIDTYPE_PID);
 	waiting = true;
-	deadline = jiffies + msecs_to_jiffies(threshold);
+	deadline = jiffies + usecs_to_jiffies(frame_budget_us());
 	arm_timer();
 	return 0;
 }
@@ -441,6 +482,11 @@ static ssize_t param_store(struct kobject *kobj, struct kobj_attribute *attr,
 	    value < p->min || value > p->max)
 		return -EINVAL;
 	guard(mutex)(&game_lock);
+	if (p->value == &reset_runtime) {
+		if (value)
+			reset_game();
+		return count;
+	}
 	if (p->value == &wake_chain && value != wake_chain) {
 		if (value) {
 			int ret = register_trace_sched_waking(frame_waking, NULL);
@@ -456,16 +502,29 @@ static ssize_t param_store(struct kobject *kobj, struct kobj_attribute *attr,
 	if (p->value == &render_big && !value)
 		stop_chain();
 	WRITE_ONCE(*p->value, value);
-	if (!policy || p->value == &vip_count)
+	if (!policy || p->value == &vip_count || p->value == &candidates ||
+	    p->value == &super_tasks)
 		reset_game();
-	else if (boosted)
-		vote(true);
+	else {
+		if (boosted)
+			vote(true);
+		if (capped)
+			limit_frame(true);
+	}
 	return count;
 }
 
 #define GAME_PARAM(name, var, low, high) \
 	static struct game_param name = { __ATTR(name, 0644, param_show, param_store), \
 					  &var, low, high }
+GAME_PARAM(force_reset_runtime, reset_runtime, 0, 1);
+GAME_PARAM(force_stask_to_big, force_big, 0, 1);
+GAME_PARAM(fps_variance_ratio, fps_ratio, 0, 100);
+GAME_PARAM(glk_fbreak_enable, fbreak, 0, 1);
+GAME_PARAM(glk_freq_limit_walt, walt_limit, 0, 1);
+GAME_PARAM(stask_candidate_num, candidates, 1, MAX_VIPS);
+GAME_PARAM(super_task_max_num, super_tasks, 1, MAX_VIPS);
+GAME_PARAM(target_delta, delta_us, 0, 1000000);
 GAME_PARAM(wake_chain_enable, wake_chain, 0, 1);
 GAME_PARAM(ceiling_slack_ms, slack_ms, 1, 5000);
 GAME_PARAM(migt_ms, duration, 1, 500);
@@ -515,6 +574,8 @@ static ssize_t cluster_store(struct kobject *kobj, struct kobj_attribute *attr,
 	if (next)
 		return -EINVAL;
 	memcpy(lower ? glk_min : glk_max, values, sizeof(values));
+	if (capped)
+		limit_frame(true);
 	if (boosted)
 		vote(true);
 	return count;
@@ -533,6 +594,10 @@ static struct kobj_attribute migt_freq = __ATTR_RW(migt_freq);
 static struct kobj_attribute migt_ceiling_freq =
 	__ATTR(migt_ceiling_freq, 0644, migt_freq_show, migt_freq_store);
 static struct attribute *game_attrs[] = {
+	&force_reset_runtime.attr.attr, &force_stask_to_big.attr.attr,
+	&fps_variance_ratio.attr.attr, &glk_fbreak_enable.attr.attr,
+	&glk_freq_limit_walt.attr.attr, &stask_candidate_num.attr.attr,
+	&super_task_max_num.attr.attr, &target_delta.attr.attr,
 	&migt_ceiling_freq.attr, &ceiling_slack_ms.attr.attr,
 	&wake_chain_enable.attr.attr, &migt_ms.attr.attr, &migt_thresh.attr.attr, &boost_policy.attr.attr, &migt_freq.attr,
 	&flw_enable.attr.attr, &flw_freq_enable.attr.attr, &glk_disable.attr.attr,
@@ -592,6 +657,8 @@ static int __init game_init(void)
 	if (!dir)
 		return -ENOMEM;
 	ret = sysfs_create_group(dir, &game_group);
+	if (!ret)
+		ret = sysfs_create_files(dir, vermeer_migt_aliases);
 	if (!ret)
 		ret = misc_register(&game_dev);
 	if (ret)

@@ -39,7 +39,7 @@ ifeq ($(CONFIG_INET)$(CONFIG_NETFILTER),yy)
 obj-y += miicmp.o
 endif
 ifeq ($(CONFIG_CPU_FREQ_GOV_WALT)$(CONFIG_CPUSETS),yy)
-obj-y += migt.o
+obj-y += migt.o metis.o
 endif
 obj-y += exception.o
 obj-$(CONFIG_PROC_FS) += mi_log.o

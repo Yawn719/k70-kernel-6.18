@@ -744,7 +744,7 @@ typedef uint64_t u64;
 #define div_u64(a, b) ((a) / (b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define FREQ_QOS_MAX_DEFAULT_VALUE INT_MAX
-static unsigned int ceiling[8], freq[8], glk_min[3], glk_max[3], flw, flw_freq, glk_off, frame_load;
+static unsigned int ceiling[8], freq[8], glk_min[3], glk_max[3], flw, flw_freq, glk_off, frame_load, frame_break, walt_limit;
 '''
         code += functions('migt.c', 'static unsigned int frame_floor(', 'static bool top_app(')
         code += functions('millet.c', 'static void packet_command(', 'static void millet_signal(')
@@ -768,6 +768,11 @@ int main(void)
     assert(frame_floor(3) == 1500);
     frame_load = 100;
     assert(frame_floor(3) == 1800);
+    walt_limit = 1;
+    assert(frame_cap(3, true) == 1800);
+    frame_break = 1;
+    assert(frame_floor(3) == 2000 && frame_cap(3, true) == 1900);
+    frame_break = 0;
     glk_off = 1;
     assert(frame_floor(3) == 2000);
     assert(reclaim_pages_once(NULL, 0) == -ERANGE);
