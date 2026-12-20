@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
+obj-$(CONFIG_SND_SOC_QDSP6_APM_DAI) += audio.o
 obj-y += boot.o mount.o storage.o display.o reboot.o compat.o
 ifeq ($(CONFIG_DRM_MSM)$(CONFIG_DRM_MSM_KMS)$(CONFIG_DRM_CLIENT)$(CONFIG_FONT_8x16),yyyy)
 obj-y += bootscreen.o

@@ -15,6 +15,7 @@
 #include <asm/dma.h>
 #include <linux/dma-mapping.h>
 #include <sound/pcm_params.h>
+#include <sound/vermeer.h>
 #include "q6apm.h"
 
 #define DRV_NAME "q6apm-dai"
@@ -57,6 +58,9 @@ enum stream_state {
 };
 
 struct q6apm_dai_rtd {
+#ifdef CONFIG_XIAOMI_VERMEER
+	struct vermeer_eq_state eq;
+#endif
 	struct snd_pcm_substream *substream;
 	struct snd_compr_stream *cstream;
 	struct snd_codec codec;
@@ -228,6 +232,9 @@ static int q6apm_dai_prepare(struct snd_soc_component *component,
 		return -EINVAL;
 	}
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	memset(&prtd->eq, 0, sizeof(prtd->eq));
+#endif
 	cfg.direction = substream->stream;
 	cfg.sample_rate = runtime->rate;
 	cfg.num_channels = runtime->channels;
@@ -879,6 +886,28 @@ static const struct snd_soc_component_driver q6apm_fe_dai_component = {
 	.remove_order   = SND_SOC_COMP_ORDER_EARLY,
 };
 
+#ifdef CONFIG_XIAOMI_VERMEER
+static int vermeer_pcm_copy(struct snd_soc_component *component,
+			    struct snd_pcm_substream *substream, int channel,
+			    unsigned long pos, struct iov_iter *iter,
+			    unsigned long bytes)
+{
+	struct snd_pcm_runtime *rt = substream->runtime;
+	struct q6apm_dai_rtd *prtd = rt->private_data;
+	void *buf = rt->dma_area + pos + channel * (rt->dma_bytes / rt->channels);
+
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+		return copy_to_iter(buf, bytes, iter) == bytes ? 0 : -EFAULT;
+
+	if (!copy_from_iter_full(buf, bytes, iter))
+		return -EFAULT;
+
+	vermeer_process_pcm(&prtd->eq, substream, buf, bytes / 4);
+	return 0;
+}
+
+#endif
+
 static int q6apm_dai_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -899,6 +928,18 @@ static int q6apm_dai_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(dev, pdata);
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (of_machine_is_compatible("xiaomi,vermeer")) {
+		struct snd_soc_component_driver *driver;
+
+		driver = devm_kmemdup(dev, &q6apm_fe_dai_component, sizeof(*driver), GFP_KERNEL);
+		if (!driver)
+			return -ENOMEM;
+		driver->copy = vermeer_pcm_copy;
+		return devm_snd_soc_register_component(dev, driver, NULL, 0);
+	}
+
+#endif
 	return devm_snd_soc_register_component(dev, &q6apm_fe_dai_component, NULL, 0);
 }
 

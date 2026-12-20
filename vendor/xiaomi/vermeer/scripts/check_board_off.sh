@@ -31,6 +31,7 @@ objects=(
     net/bluetooth/hci_sock.o net/netfilter/xt_TCPMSS.o
     drivers/net/wireless/ath/ath12k/pci.o
     drivers/net/wireless/ath/ath12k/{mhi,wow}.o sound/soc/qcom/sc8280xp.o
+    sound/soc/qcom/qdsp6/q6apm-dai.o
     sound/soc/qcom/qdsp6/topology.o sound/soc/codecs/aw88261.o kernel/sched/build_utility.o
 )
 make -s O="$tmp" ARCH=arm64 LLVM=1 "${objects[@]}"
