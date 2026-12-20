@@ -12,6 +12,20 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## OS4 触控恢复与后续服务验证
+
+- `d72726963269` 默认关闭 GT9916 掌压和游戏固件命令，保留直接坐标、FOD、手指状态和倍率。旧版开机即失去触控时，掌压状态为 1 的一次采样内中断增加 423 次却无触点事件，临时关闭后恢复上报。系统会重新开启掌压。固件 ACK 无法验证真实触控，观察结果尚不能区分掌压误判与命令竞争。
+- 国行 OS4.0.2.0.XNKCNXM 的 A 槽已备份并校验三份启动分区，只更新 `boot_a`，回读通过。启动计数从 144 到 145，恢复版 Build ID `072317cc1abee6883b2f3043fa2fddec572ee859`。Boot Control 成功，SELinux Enforcing。启动阶段仅观察到 0x90 和 0x91，连续三轮采集到 839、1161、297 个同步帧，用户确认点击、滑动和熄屏再亮屏均正常。
+- 同一恢复版临时切换 `persist.sys.stability.PrereadEnable`，各组去掉预热后分别统计 5 次 HOT 启动。设置的 TotalTime 中位数从 116 到 119 毫秒，计算器从 132 到 117 毫秒。设置 UID 为 1000，低于采样门槛。开启后守护进程在运行，但采样检查点均无缓存记录，无法据此确认命中或加速。测试后已核对开关恢复 false，服务停止。
+- 恢复版仍有 8 条启动警告。后续 `f9941f30d104` 根据 IPA AP 和 uC 的双单元 DMA 池声明地址和长度位宽，`164144db2aa8` 跳过无法写入源和目的节点的互连调试客户端，保留互连统计。
+- `60171644b87d` 增加当前线程的 mi_log 延迟快照，`db872a998bb3` 增加只观察请求的频率看门狗，`cd584ef0b46e` 增加 MIGT 同进程唤醒链。此版原厂 `migt_mmap` 直接返回 0，未发现页映射。`vendor_init` 对 `/dev/migt` 的 getattr 被拒绝，实际字符设备已有 `migt_dev` 标签。另有 `migt_file` 文件和目录访问拒绝。未放宽权限。
+- `52569d0c08b2` 根据同版 DTBO 54 和 GT9916 驱动接入实验性专家预设及报点率开关。`81edf45e7a93` 增加 SK hynix CLD 状态查询，未启动整理。`a448454b654a` 增加板温检查。恢复版实测 39 个热区中缺少原厂虚拟板温所需的六路 ADC5 Gen3 输入，仅有 battery，对应的板温输出为空。
+- `poweroffm64` 启动时设置 `u:r:poweroffm64:s0` 返回 Invalid argument，程序标签为 `vendor_file`。`qcrosvm` 所需的 `/sys/kernel/load_guestvm_cpusys_vm/boot_guestvm` 仍缺失。未修改 ROM 策略或创建占位节点。
+- 第二轮同 ROM A 槽备份三份启动镜像后更新 `boot_a` 和 `vendor_boot_a`，保持 `init_boot_a` 不变。启动计数 146，Build ID `299a78ebe678199840153bbed2d4d760047bad7a`，约 33 秒进入系统。触控采到 276 个同步帧。mi_log 连续两次返回 64 字节，CLD 等级和操作状态均为 1，FBO 支持位 1、进度 0，健康报告 1025 字节。MIGT 和看门狗均保持默认关闭。两条 debugfs 警告消失，IPA 不再报告缺少地址和长度字段，设备树的两条首次告警转移到 CVP。
+- `92af1df6353b` 为 CVP 的三个 SMMU 子节点各声明一个地址单元和一个长度单元，与 EVA 驱动读取的两个 u32 一致。`ae9bcc145a8e` 仅在四个指定显示和 GPU 分支存在启动投票但硬件确认已停时跳过临时引用，保留运行期启用和超时检查。
+- 最后一轮同 ROM A 槽重新备份并核验三分区，仅更新 `boot_a` 和 `vendor_boot_a`，两分区完整回读通过。启动计数 147，调试版 Build ID `61cee8f35569e96b3910c82e9e5a4f36ce34381c`。约 31 秒完成启动，Boot Control 成功、SELinux Enforcing、KernelSU 在运行。从开机 0 秒起的日志和启动后复查均未见 `WARNING: CPU`，原来的 8 条警告均未复现。DSI 已连接，SurfaceFlinger 在运行，GPU 固件初次加载失败后从备用位置成功加载，观察到 220 和 680 MHz。一次 12 秒采样收到 621 个触控同步帧和 65 个 BTN_TOUCH 事件。
+- 最终版 mi_log 两次读回 64 字节，节点标签为 `proc_mi_log`，UFS 查询与上一版一致。虚拟板温输入缺失、MIGT 拒绝、Guest VM 节点缺失和 poweroffm64 启动异常仍在。未验证实验触控模式、实际游戏负载、激活后的频率看门狗或主动存储整理。普通版和调试版通过镜像校验、15 个 EROFS 模块及 1935 个符号 CRC 校验，关闭板级配置后各编译 30 个共享对象，主机回归通过 89 项。
+
 ## OS4 小米服务和内核接口适配
 
 - `58e45bf430a6` 恢复服务布局、温控、红外和 ICMP。以下子系统按国行 OS4.0.2.0.XNKCNXM 实际模块与服务布局适配，参考 [dada 的 Millet 和 mi_memory 接口](https://github.com/klarnet2009/dada-closed-modules/tree/052862f0c48b492fccd05a9848f389ce06c7f3b4/ported)。未加载原厂 5.15 内核模块。
