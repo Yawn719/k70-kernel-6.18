@@ -18,6 +18,7 @@ typedef uint32_t u32;
 #define schedule_work(x) (queued++)
 #define cancel_delayed_work(x) ((void)0)
 #define mi_disp_notify_clients(...) ((void)0)
+#define pr_info(...) ((void)0)
 #define pr_emerg(...) ((void)0)
 #define dev_dbg(...) ((void)0)
 #define dev_err_ratelimited(...) ((void)0)
@@ -147,9 +148,17 @@ int main(void)
 	length = 0;
 	assert(!n11_ambient_locked(&ctx, 1, 3));
 	assert(ctx.lp.applied == N11_DOZE_COVERED);
-	assert(stream[length - 14] == 0 && stream[length - 13] == 0);
+	/* Display Off follows the three brightness packets when covered. */
+	assert(last >= 20 && length == last + 5);
+	assert(stream[last - 20] == 7 && stream[last - 19] == 0x51);
+	assert(stream[last - 14] == 0 && stream[last - 13] == 0);
+	assert(!stream[last] && stream[last + 1] == 0x05 && stream[last + 2] == 20 &&
+	       stream[last + 3] == 1 && stream[last + 4] == 0x28);
 	length = 0;
 	assert(!n11_ambient_locked(&ctx, 1, 2));
+	/* Uncover restores emission in HS before any new AOD packets. */
+	assert(length > 5 && !stream[0] && stream[1] == 0x05 &&
+	       stream[3] == 1 && stream[4] == 0x29);
 	assert(ctx.lp.applied == N11_DOZE_LBM);
 	length = 0;
 	n11_power_request(&ctx.lp, N11_LP2);
