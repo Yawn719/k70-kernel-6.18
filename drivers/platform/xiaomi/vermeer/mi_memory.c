@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Vermeer OS4 UFS diagnostics. Only issue read queries, never vendor CDBs. */
+/* Vermeer OS4 UFS diagnostics. Fixed read-only queries for the fitted device. */
 #include <linux/of.h>
 #include <linux/unaligned.h>
 #include <ufs/ufshcd.h>
 #include <ufs/ufs_quirks.h>
-#include <trace/hooks/ufshcd.h>
+#include <linux/platform_device.h>
+#include <scsi/scsi_device.h>
 
 #include "../../../ufs/core/ufshcd-priv.h"
 
@@ -54,7 +55,72 @@ static ssize_t dump_health_desc_show(struct device *dev, struct device_attribute
 }
 static DEVICE_ATTR_RO(dump_health_desc);
 
-static struct attribute *health_attrs[] = { &dev_attr_dump_health_desc.attr, NULL };
+/* Stock UFS 4.0 SK hynix report. Fixed LUN, CDB and data-in length.
+ * No externally supplied command, address or transfer direction.
+ */
+static DEFINE_MUTEX(hr_lock);
+
+static ssize_t hr_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	static const u8 cdb[16] = { 0xd0, 0x0f, 0x53, [11] = 0x6e };
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+	struct scsi_device *sdev;
+	u8 *data __free(kfree) = NULL;
+	int resid = 0, ret;
+	struct scsi_exec_args args = { .resid = &resid };
+
+	if (!mutex_trylock(&hr_lock))
+		return -EBUSY;
+	data = kzalloc(512, GFP_KERNEL);
+	if (!data) {
+		ret = -ENOMEM;
+		goto unlock;
+	}
+	ret = query_begin(hba);
+	if (ret)
+		goto unlock;
+	if (hba->dev_info.wmanufacturerid != UFS_VENDOR_SKHYNIX ||
+	    hba->dev_info.wspecversion != 0x400) {
+		ret = -EOPNOTSUPP;
+		goto end;
+	}
+	ret = ufshcd_read_desc_param(hba, QUERY_DESC_IDN_HEALTH, 0, 0, data, 0x25);
+	if (ret)
+		goto end;
+	sdev = scsi_device_lookup(hba->host, 0, 0, 0);
+	if (!sdev) {
+		ret = -ENODEV;
+		goto end;
+	}
+	if (!scsi_device_online(sdev) || strncmp(sdev->vendor, "SKhynix", 7)) {
+		ret = -ENODEV;
+		goto put;
+	}
+	ret = scsi_autopm_get_device(sdev);
+	if (ret)
+		goto put;
+	ret = scsi_execute_cmd(sdev, cdb, REQ_OP_DRV_IN, data + 0x80, 0x6e, 30 * HZ, 0, &args);
+	scsi_autopm_put_device(sdev);
+	if (!ret && resid)
+		ret = -EIO;
+put:
+	scsi_device_put(sdev);
+end:
+	query_end(hba);
+	if (!ret) {
+		bin2hex(buf, data, 512);
+		buf[1024] = '\n';
+		ret = 1025;
+	} else if (ret > 0) {
+		ret = -EIO;
+	}
+unlock:
+	mutex_unlock(&hr_lock);
+	return ret;
+}
+static DEVICE_ATTR_ADMIN_RO(hr);
+
+static struct attribute *health_attrs[] = { &dev_attr_dump_health_desc.attr, &dev_attr_hr.attr, NULL };
 static const struct attribute_group health_group = { .name = "ufshcd0", .attrs = health_attrs };
 static const struct attribute_group *health_groups[] = { &health_group, NULL };
 
@@ -151,29 +217,55 @@ static struct attribute *fbo_attrs[] = {
 };
 static const struct attribute_group fbo_group = { .name = "ufsfbo", .attrs = fbo_attrs };
 
-static void mi_memory_unregister(void *dev)
-{
-	device_unregister(dev);
-}
+/* A blocking platform bus notifier runs after probe and before remove.
+ * Sysfs creation may sleep. Drain readers before UFS tears down its host.
+ */
+static struct device *memory_dev;
 
-static void memory_nodes(void *unused, struct ufs_hba *hba)
+static int memory_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
-	struct device *dev = hba->dev;
-	struct device *memory;
+	struct device *dev = ptr;
+	struct ufs_hba *hba;
 	int ret;
 
-	memory = device_create_with_groups(&memory_class, dev, 0, hba, health_groups,
-					   "mi_memory_device");
-	if (IS_ERR(memory))
-		return;
-	ret = devm_add_action_or_reset(dev, mi_memory_unregister, memory);
-	if (!ret)
-		ret = devm_device_add_group(dev, &cld_group);
-	if (!ret)
-		ret = devm_device_add_group(dev, &fbo_group);
+	if (!of_device_is_compatible(dev->of_node, "qcom,sm8550-ufshc") ||
+	    !dev->driver || strcmp(dev->driver->name, "ufshcd-qcom"))
+		return NOTIFY_DONE;
+	if (event == BUS_NOTIFY_UNBIND_DRIVER && memory_dev && memory_dev->parent == dev) {
+		sysfs_remove_group(&dev->kobj, &fbo_group);
+		sysfs_remove_group(&dev->kobj, &cld_group);
+		device_unregister(memory_dev);
+		memory_dev = NULL;
+		return NOTIFY_OK;
+	}
+	if (event != BUS_NOTIFY_BOUND_DRIVER || memory_dev)
+		return NOTIFY_DONE;
+	hba = dev_get_drvdata(dev);
+	if (!hba)
+		return NOTIFY_DONE;
+	memory_dev = device_create_with_groups(&memory_class, dev, 0, hba, health_groups,
+					       "mi_memory_device");
+	if (IS_ERR(memory_dev)) {
+		ret = PTR_ERR(memory_dev);
+		memory_dev = NULL;
+		goto warn;
+	}
+	ret = sysfs_create_group(&dev->kobj, &cld_group);
 	if (ret)
-		dev_warn(dev, "Xiaomi UFS diagnostics unavailable: %d\n", ret);
+		goto remove;
+	ret = sysfs_create_group(&dev->kobj, &fbo_group);
+	if (!ret)
+		return NOTIFY_OK;
+	sysfs_remove_group(&dev->kobj, &cld_group);
+remove:
+	device_unregister(memory_dev);
+	memory_dev = NULL;
+warn:
+	dev_warn(dev, "Xiaomi UFS diagnostics unavailable: %d\n", ret);
+	return NOTIFY_DONE;
 }
+
+static struct notifier_block memory_nb = { .notifier_call = memory_event };
 
 static int __init memory_init(void)
 {
@@ -184,7 +276,7 @@ static int __init memory_init(void)
 	ret = class_register(&memory_class);
 	if (ret)
 		return ret;
-	ret = register_trace_android_vh_ufs_update_sysfs(memory_nodes, NULL);
+	ret = bus_register_notifier(&platform_bus_type, &memory_nb);
 	if (ret)
 		class_unregister(&memory_class);
 	return ret;
