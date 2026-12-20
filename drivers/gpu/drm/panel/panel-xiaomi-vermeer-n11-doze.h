@@ -18,6 +18,7 @@ enum n11_doze {
 	N11_NORMAL,
 	N11_DOZE_HBM,
 	N11_DOZE_LBM,
+	N11_DOZE_COVERED, /* Internal only, keep DDIC in LP with zero AOD DBV. */
 };
 
 /* OS4 DFMessageThread values, distinct from Android PowerMode. */
@@ -28,9 +29,14 @@ enum n11_power {
 	N11_LP2,
 };
 
+#define N11_AOD_MIN 0x155
+#define N11_AOD_MAX 0xfff
+
 struct n11_low_power {
 	enum n11_doze requested;
 	enum n11_doze applied;
+	u16 ambient; /* Legacy 0..3 or a visible AOD DBV. */
+	u16 applied_dbv;
 	bool fod_normal;
 	bool retry;
 	bool restore;
@@ -39,7 +45,24 @@ struct n11_low_power {
 
 static inline enum n11_doze n11_target(const struct n11_low_power *lp)
 {
-	return lp->fod_normal ? N11_NORMAL : lp->requested;
+	if (lp->fod_normal || !lp->requested)
+		return N11_NORMAL;
+	/* FOD and NOLP have just two calibrated profiles. */
+	if (lp->ambient >= N11_AOD_MIN)
+		return lp->ambient >= (N11_AOD_MIN + N11_AOD_MAX) / 2 ?
+			N11_DOZE_HBM : N11_DOZE_LBM;
+	return lp->ambient ?: lp->requested;
+}
+
+static inline u16 n11_target_dbv(const struct n11_low_power *lp)
+{
+	enum n11_doze target = n11_target(lp);
+
+	if (!target || target == N11_DOZE_COVERED)
+		return 0;
+	if (lp->ambient >= N11_AOD_MIN)
+		return lp->ambient;
+	return target == N11_DOZE_HBM ? N11_AOD_MAX : N11_AOD_MIN;
 }
 
 static inline void n11_power_request(struct n11_low_power *lp, enum n11_power mode)
@@ -71,10 +94,9 @@ struct n11_packet {
 #define N11_PAGE(n) N11_PKT(0x39, 0xf0, 0x55, 0xaa, 0x52, 0x08, (n))
 
 /* The seven-byte 0x51 uses the AOD register, not the normal DBV. */
-static inline int n11_enter_doze(struct vermeer_n11 *ctx, enum n11_doze level,
+static inline int n11_enter_doze(struct vermeer_n11 *ctx, u16 dbv,
 				 bool from_lhbm)
 {
-	bool high = level == N11_DOZE_HBM;
 	static const struct n11_packet enter[] = {
 		N11_PAGE(2), N11_PKT(0x15, 0xcc, 0x00),
 		N11_PAGE(0), N11_PKT(0x39, 0x6f, 0x01), N11_PKT(0x39, 0xbe, 0x41),
@@ -86,7 +108,7 @@ static inline int n11_enter_doze(struct vermeer_n11 *ctx, enum n11_doze level,
 		N11_PKT(0x39, 0xb2, 0x0f, 0x2f, 0x4f, 0x0b, 0x03, 0x00, 0x00),
 	};
 	const struct n11_packet brightness[] = {
-		N11_PKT(0x39, 0x51, 0, 0, 0, 0, high ? 0x0f : 0x01, high ? 0xff : 0x55),
+		N11_PKT(0x39, 0x51, 0, 0, 0, 0, dbv >> 8, dbv & 0xff),
 		N11_PKT(0x39, 0x39, 0x00), N11_PKT(0x39, 0x65, 0x01),
 	};
 	int ret;

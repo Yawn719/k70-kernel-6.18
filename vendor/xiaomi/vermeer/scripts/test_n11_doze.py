@@ -25,11 +25,77 @@ EXPECTED = {
 
 
 class N11DozeTest(unittest.TestCase):
+    def test_ambient_overlay(self):
+        import overlay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hal = root / "displayfeature-service"
+            hal.write_bytes(b"display")
+            hal.chmod(0o755)
+            client = root / "client"
+            client.write_bytes(b"sensor")
+            overlay.install_aod(root, client)
+            target = root / "vermeer-aod"
+            self.assertEqual(target.read_bytes(), client.read_bytes())
+            self.assertEqual(target.stat().st_mode, hal.stat().st_mode)
+            self.assertEqual(hal.read_bytes(), b"display")
+            rc = (root / "init.qcom.rc").read_text()
+            self.assertIn("service vendor.vermeer-aod /vendor/vm-system/vermeer-aod", rc)
+            self.assertIn("property:ro.build.version.incremental=OS4.0.2.0.XNKCNXM", rc)
+            self.assertIn("    user system", rc)
+
+    def test_ambient_policy(self):
+        code = r"""
+#define HOST_TEST
+#include "aod.c"
+#include <assert.h>
+int main(void)
+{
+    struct ambient a = {0};
+
+    assert(!update(&a, LIGHT, -1, 0));
+    assert(update(&a, PROXIMITY, 5, 0) == MIN_DBV);
+    assert(light_dbv(0) == 341 && light_dbv(5) == 900);
+    assert(light_dbv(20) == 1800 && light_dbv(70) == 3000);
+    assert(light_dbv(150) == 3700 && light_dbv(300) == MAX_DBV);
+    assert(light_dbv(4500) == MAX_DBV);
+    for (unsigned int lux = 1; lux <= 300; ++lux)
+        assert(light_dbv(lux) > light_dbv(lux - 1));
+    assert(update(&a, LIGHT, 68, 0) == 2952);
+    a.sent = 2952;
+    /* Recorded indoor range, well above the old 596 code. */
+    for (int i = 1; i <= 100; i++)
+        assert(!update(&a, LIGHT, i % 2 ? 65 : 71, 20 * i));
+    assert(!flush_light(&a, 2300));
+    assert(!update(&a, LIGHT, 4500, 2400));
+    assert(!flush_light(&a, 2649));
+    assert(flush_light(&a, 2650) == MAX_DBV);
+    a.sent = MAX_DBV;
+    assert(!update(&a, LIGHT, 60, 2800));
+    assert(update(&a, PROXIMITY, 0, 2810) == COVERED);
+    a.sent = COVERED;
+    assert(!update(&a, LIGHT, 20, 2820));
+    assert(update(&a, PROXIMITY, 5, 2830) == 1800);
+    a.sent = 1800;
+    assert(!flush_light(&a, 3100));
+    assert(!update(&a, LIGHT, 0, 3200));
+    assert(flush_light(&a, 3450) == MIN_DBV);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "ambient"
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-O2",
+                            "-I", str(HERE.parent / "hal/display"), "-x", "c",
+                            "-", "-o", str(binary)], input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_transitions_and_packets(self):
         driver = (PANEL / "panel-xiaomi-vermeer-n11.c").read_text()
 
-        def function(name):
-            start = driver.rindex("static int " + name + "(")
+        def function(name, result="int"):
+            start = driver.rindex(f"static {result} {name}(")
             return driver[start:driver.index("\n}", start) + 2]
 
         # Compile the actual transition and shared fingerprint tail with mock I/O.
@@ -42,6 +108,8 @@ class N11DozeTest(unittest.TestCase):
             + "\n" + function("n11_fod_locked")
             + "\n" + driver[driver.index("enum n11_request {"):
                             driver.index("static int n11_fod_locked(")]
+            + function("n11_aod_session_locked", "void")
+            + function("n11_ambient_locked")
             + function("n11_request"))
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "n11"

@@ -516,7 +516,25 @@ def install_modules(root, sources, module_dir):
         shutil.copyfile(stripped, target)
 
 
-def main(out, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
+def install_aod(root, client):
+    # Use the same executable label and sensor/display permissions as the HAL.
+    target = root / "vermeer-aod"
+    subprocess.run(["cp", "-a", root / "displayfeature-service", target], check=True)
+    target.write_bytes(client.read_bytes())
+    with (root / "init.qcom.rc").open("a") as rc:
+        rc.write("""
+service vendor.vermeer-aod /vendor/vm-system/vermeer-aod
+    class late_start
+    disabled
+    user system
+    group system graphics
+
+on property:sys.boot_completed=1 && property:ro.product.device=vermeer && property:ro.build.version.incremental=OS4.0.2.0.XNKCNXM
+    start vendor.vermeer-aod
+""")
+
+
+def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
          allow_userdata_format, rom_layout):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
@@ -537,6 +555,7 @@ def main(out, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, mod
         snpe = root / "lib64" / SNPE_LIB
         snpe.write_bytes(disable_snpe_spin(snpe.read_bytes()))
         if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
+            install_aod(root, aod)
             camera = root / 'camera.xiaomi.so'
             camera.write_bytes(preserve_video_stabilization(camera.read_bytes()))
             config = stream_input(vendor_image)
@@ -585,6 +604,7 @@ if __name__ == "__main__":
     parser.add_argument("--wifi-hal", type=Path)
     parser.add_argument("--bt-shim", type=Path)
     parser.add_argument("--btaudio-fix", type=Path)
+    parser.add_argument("--aod", type=Path, required=True)
     parser.add_argument("--qc2", type=Path, required=True)
     parser.add_argument("--vendor-image", type=Path)
     parser.add_argument("--rom-layout", action="store_true")

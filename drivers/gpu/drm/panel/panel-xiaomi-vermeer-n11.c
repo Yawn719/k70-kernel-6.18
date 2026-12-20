@@ -330,6 +330,8 @@ struct vermeer_n11 {
 	u32 pending_lhbm;
 	bool rate_pending;
 	u32 power_events;
+	u32 aod_session;
+	u16 aod_peak_dbv;
 	u32 doze_changes;
 	u32 doze_errors;
 	bool lhbm_on;
@@ -590,11 +592,13 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode, bool 
 		u16 bl = ctx->last_bl;
 
 		if (to_lp) {
-			ret = n11_enter_doze(ctx, n11_target(&ctx->lp), true);
+			ret = n11_enter_doze(ctx, n11_target_dbv(&ctx->lp), true);
 			if (!ret) {
 				ctx->lhbm_on = false;
 				ctx->lhbm_mode = mode;
 				ctx->lp.applied = n11_target(&ctx->lp);
+				ctx->lp.applied_dbv = n11_target_dbv(&ctx->lp);
+				ctx->aod_peak_dbv = max(ctx->aod_peak_dbv, ctx->lp.applied_dbv);
 				ctx->lp.retry = false;
 				ctx->bl_initialized = false;
 				ctx->doze_changes++;
@@ -738,6 +742,7 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode, bool 
 		if (!ret) {
 			ctx->gamma_update_pending = false;
 			ctx->lp.applied = N11_NORMAL;
+			ctx->lp.applied_dbv = 0;
 			ctx->lp.retry = false;
 			ctx->lhbm_on = true;
 			ctx->lhbm_mode = mode;
@@ -1093,12 +1098,13 @@ static int n11_apply_doze_locked(struct vermeer_n11 *ctx)
 {
 	struct n11_low_power *lp = &ctx->lp;
 	enum n11_doze target = n11_target(lp);
+	u16 dbv = n11_target_dbv(lp);
 	int ret = 0;
 
 	lockdep_assert_held(&ctx->dsi_lock);
 	if (!ctx->dsi_active || ctx->lhbm_on || lp->blanking)
 		return 0;
-	if (lp->applied == target && !lp->retry) {
+	if (lp->applied == target && lp->applied_dbv == dbv && !lp->retry) {
 		if (!target && !lp->fod_normal && lp->restore)
 			goto restore;
 		return 0;
@@ -1106,10 +1112,25 @@ static int n11_apply_doze_locked(struct vermeer_n11 *ctx)
 
 	ret = vermeer_n11_flush_gamma_update_locked(ctx);
 	if (!ret) {
+		static const struct n11_packet disp_off[] = {
+			{ 0x05, 1, { 0x28 } },
+		};
+		static const struct n11_packet disp_on[] = {
+			{ 0x05, 1, { 0x29 } },
+		};
+
+		/* Match the N11 DTBO sequence, including 0x39 and 0x65 after DBV. */
 		if (target)
-			ret = n11_enter_doze(ctx, target, false);
+			ret = n11_enter_doze(ctx, dbv, false);
 		else
 			ret = n11_exit_doze(ctx, lp->applied, lp->fod_normal);
+		/* Zero AOD DBV alone only dims N11; blank emission while covered. */
+		if (!ret && target == N11_DOZE_COVERED &&
+		    lp->applied != N11_DOZE_COVERED)
+			ret = n11_tx(ctx, disp_off, ARRAY_SIZE(disp_off), true);
+		else if (!ret && lp->applied == N11_DOZE_COVERED &&
+			 target != N11_DOZE_COVERED)
+			ret = n11_tx(ctx, disp_on, ARRAY_SIZE(disp_on), true);
 	}
 	if (ret) {
 		lp->retry = true;
@@ -1121,6 +1142,8 @@ static int n11_apply_doze_locked(struct vermeer_n11 *ctx)
 
 	lp->retry = false;
 	lp->applied = target;
+	lp->applied_dbv = dbv;
+	ctx->aod_peak_dbv = max(ctx->aod_peak_dbv, dbv);
 	vermeer_thermal_screen(!target);
 	ctx->doze_changes++;
 	ctx->bl_initialized = false;
@@ -1155,6 +1178,31 @@ enum n11_request {
 
 static int n11_fod_locked(struct vermeer_n11 *ctx, u32 mode);
 
+/* Odd generations accept samples. Invalidate outstanding writes on wake. */
+static void n11_aod_session_locked(struct vermeer_n11 *ctx, bool active)
+{
+	if ((ctx->aod_session & 1) == active)
+		return;
+
+	ctx->aod_session++;
+	if (active)
+		ctx->aod_peak_dbv = ctx->lp.applied_dbv;
+	ctx->lp.ambient = N11_NORMAL;
+	if (ctx->mi_dsi0_dev)
+		sysfs_notify(&ctx->mi_dsi0_dev->kobj, NULL, "doze_state");
+}
+
+static int n11_ambient_locked(struct vermeer_n11 *ctx, u32 session, u32 level)
+{
+	if (!(session & 1) || session != ctx->aod_session ||
+	    !ctx->lp.requested || ctx->lp.blanking)
+		return -EAGAIN;
+	if ((level > N11_DOZE_COVERED && level < N11_AOD_MIN) || level > N11_AOD_MAX)
+		return -EINVAL;
+	ctx->lp.ambient = level;
+	return n11_apply_doze_locked(ctx);
+}
+
 static int n11_request(struct vermeer_n11 *ctx, enum n11_request request,
 		       u32 value, bool nonblock)
 {
@@ -1170,6 +1218,13 @@ static int n11_request(struct vermeer_n11 *ctx, enum n11_request request,
 	switch (request) {
 	case N11_BRIGHTNESS:
 		lp->requested = value;
+		/* A repeated framework preset must not discard a stable lux
+		 * sample. On-change sensors may not report it again.
+		 */
+		if (lp->ambient < N11_DOZE_COVERED)
+			lp->ambient = N11_NORMAL;
+		if (!value)
+			n11_aod_session_locked(ctx, false);
 		if (value && !ctx->dsi_active)
 			lp->blanking = false;
 		if (!value)
@@ -1183,6 +1238,7 @@ static int n11_request(struct vermeer_n11 *ctx, enum n11_request request,
 	case N11_POWER:
 		ctx->power_events++;
 		n11_power_request(lp, value);
+		n11_aod_session_locked(ctx, value == N11_LP1 || value == N11_LP2);
 		/* DRM disable owns the actual blank and sleep-in. */
 		if (value == N11_OFF) {
 			ctx->pending_lhbm = 0;
@@ -1399,6 +1455,7 @@ static int vermeer_n11_disable(struct drm_panel *panel)
 	ctx->dsi_active = false;
 	vermeer_thermal_screen(false);
 	ctx->pending_lhbm = 0;
+	n11_aod_session_locked(ctx, false);
 	ctx->lp = (struct n11_low_power){};
 	ctx->lhbm_on = false;
 	ctx->bl_initialized = false;
@@ -1706,9 +1763,17 @@ static ssize_t doze_brightness_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t count)
 {
-	u32 value;
+	struct vermeer_n11 *ctx = dev_get_drvdata(dev);
+	u32 session, value;
+	char extra;
 	int ret;
 
+	if (sscanf(buf, "ambient %u %u %c", &session, &value, &extra) == 2) {
+		mutex_lock(&ctx->dsi_lock);
+		ret = n11_ambient_locked(ctx, session, value);
+		mutex_unlock(&ctx->dsi_lock);
+		return ret ? ret : count;
+	}
 	ret = kstrtou32(buf, 0, &value);
 	if (!ret)
 		ret = n11_request(dev_get_drvdata(dev), N11_BRIGHTNESS, value, false);
@@ -1724,10 +1789,13 @@ static ssize_t doze_state_show(struct device *dev,
 
 	mutex_lock(&ctx->dsi_lock);
 	len = sysfs_emit(buf,
-			 "active=%u requested=%u applied=%u fod_normal=%u lhbm=%u power=%u changes=%u errors=%u\n",
+			 "active=%u requested=%u applied=%u fod_normal=%u lhbm=%u "
+			 "power=%u changes=%u errors=%u session=%u ambient=%u "
+			 "aod_dbv=%u aod_peak_dbv=%u\n",
 			 ctx->dsi_active, ctx->lp.requested, ctx->lp.applied,
 			 ctx->lp.fod_normal, ctx->lhbm_on, ctx->power_events,
-			 ctx->doze_changes, ctx->doze_errors);
+			 ctx->doze_changes, ctx->doze_errors, ctx->aod_session,
+			 ctx->lp.ambient, ctx->lp.applied_dbv, ctx->aod_peak_dbv);
 	mutex_unlock(&ctx->dsi_lock);
 	return len;
 }
@@ -2123,8 +2191,14 @@ err_unreg:
 
 static void vermeer_n11_mi_disp_exit(struct vermeer_n11 *ctx)
 {
-	if (ctx->mi_dsi0_dev)
-		device_unregister(ctx->mi_dsi0_dev);
+	struct device *panel;
+
+	mutex_lock(&ctx->dsi_lock);
+	panel = ctx->mi_dsi0_dev;
+	ctx->mi_dsi0_dev = NULL;
+	mutex_unlock(&ctx->dsi_lock);
+	if (panel)
+		device_unregister(panel);
 	if (ctx->mi_feat_dev)
 		device_destroy(ctx->mi_class, ctx->mi_devt);
 	if (ctx->mi_class)

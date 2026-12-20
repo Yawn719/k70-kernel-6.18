@@ -16,6 +16,7 @@ $(warning Android may format /data on mount failure; use only for clean installs
 userdata_args := --allow-userdata-format
 endif
 WIFI_HAL_LIB ?= $(out)/hal/libwifi-hal.so
+aod_client := $(out)/hal/vermeer-aod
 qc2_lib := $(out)/hal/libvermeer_qc2.so
 ldc_libs := $(out)/hal/libalLDC.so $(out)/hal/libalAILDC.so
 opencl_lib := $(out)/hal/libOpenCL.so
@@ -71,6 +72,9 @@ $(out)/hal/audio.primary.kalama.so: $(btaudio_fix_src) $(board)/scripts/build_bt
 $(qc2_lib): $(board)/hal/video/qc2.cpp $(board)/scripts/build_qc2.py $(board)/scripts/build_bt_hal.py | kernel
 	python3 "$(board)/scripts/build_qc2.py" "$<" "$@" "$(out)/usr/include"
 
+$(aod_client): $(board)/hal/display/aod.c $(board)/scripts/build_aod.py $(board)/scripts/build_bt_hal.py | toolchain
+	python3 "$(board)/scripts/build_aod.py" "$<" "$@"
+
 $(ldc_libs): $(board)/hal/camera/ldc.c $(board)/scripts/camera_compat.py $(board)/scripts/build_bt_hal.py | toolchain
 	python3 "$(board)/scripts/camera_compat.py" "$<" "$@"
 
@@ -79,7 +83,7 @@ $(opencl_lib): $(board)/hal/camera/opencl_mfsr.c $(board)/scripts/camera_compat.
 
 overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
-$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(ldc_libs) $(opencl_lib) $(VENDOR_IMAGE) \
+$(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(aod_client) $(ldc_libs) $(opencl_lib) $(VENDOR_IMAGE) \
 		$(if $(VENDOR_IMAGE),$(wildcard $(dir $(VENDOR_IMAGE))odm.img $(dir $(VENDOR_IMAGE))libarcsoft_qnnhtp.so $(dir $(VENDOR_IMAGE))mivivendorstreamconfig.json)) \
 		$(board)/scripts/overlay.py $(board)/scripts/camera_compat.py $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
@@ -87,7 +91,7 @@ $(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WI
 		$(assets) | erofs-tools
 	python3 "$(board)/scripts/overlay.py" $(userdata_args) $(if $(rom_layout),--rom-layout) --composer "$(COMPOSER3_SERVICE)" \
 		--displayfeature "$(DISPLAYFEATURE_SERVICE)" \
-		--qc2 "$(qc2_lib)" --wifi-hal "$(WIFI_HAL_LIB)" --bt-shim "$(BT_SHIM_LIB)" --btaudio-fix "$(BTAUDIO_FIX_LIB)" \
+		--aod "$(aod_client)" --qc2 "$(qc2_lib)" --wifi-hal "$(WIFI_HAL_LIB)" --bt-shim "$(BT_SHIM_LIB)" --btaudio-fix "$(BTAUDIO_FIX_LIB)" \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
 
 ifneq ($(filter ksu,$(init_variants)),)

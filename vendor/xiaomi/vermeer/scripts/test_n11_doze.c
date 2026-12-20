@@ -9,10 +9,12 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 
+#define max(a, b) ((a) > (b) ? (a) : (b))
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define lockdep_assert_held(x) ((void)0)
 #define mutex_lock(x) ((void)0)
 #define mutex_unlock(x) ((void)0)
+#define sysfs_notify(...) ((void)0)
 #define schedule_work(x) (queued++)
 #define cancel_delayed_work(x) ((void)0)
 #define mi_disp_notify_clients(...) ((void)0)
@@ -45,7 +47,9 @@ struct vermeer_n11 {
 	struct mipi_dsi_device *dsi;
 	struct n11_low_power lp;
 	bool dsi_active, lhbm_on, bl_initialized, gamma_update_pending, rate_pending;
-	u32 last_bl, lhbm_mode, doze_changes, doze_errors, pending_lhbm, power_events;
+	void *mi_dsi0_dev;
+	u16 aod_peak_dbv;
+	u32 aod_session, last_bl, lhbm_mode, doze_changes, doze_errors, pending_lhbm, power_events;
 };
 
 static int record(bool lp, u8 dt, const u8 *data, size_t len)
@@ -111,6 +115,43 @@ int main(void)
 	assert(!n11_apply_doze_locked(&ctx));
 	assert(!thermal_screen);
 	dump("doze-lbm");
+	assert(ctx.aod_session == 1);
+	assert(n11_ambient_locked(&ctx, 1, 4) == -EINVAL);
+	assert(n11_ambient_locked(&ctx, 1, 340) == -EINVAL);
+	assert(n11_ambient_locked(&ctx, 1, 4096) == -EINVAL);
+	assert(n11_ambient_locked(&ctx, 1, 0x10000) == -EINVAL);
+	assert(!n11_ambient_locked(&ctx, 1, 341) && !length);
+	/* All visible codes, including changes inside one FOD profile. */
+	for (u32 dbv = 342; dbv <= 4095; ++dbv) {
+		int before = sent;
+
+		assert(!n11_ambient_locked(&ctx, 1, dbv));
+		assert(sent == before + 8 && ctx.lp.applied_dbv == dbv);
+		assert(stream[length - 20] == 7 && stream[length - 19] == 0x51);
+		assert((stream[length - 14] << 8 | stream[length - 13]) == dbv);
+		assert(stream[length - 8] == 0x39 && stream[length - 2] == 0x65);
+		length = 0;
+		assert(!n11_ambient_locked(&ctx, 1, dbv) && !length);
+	}
+	fail = sent + 8;
+	assert(n11_ambient_locked(&ctx, 1, 2218) == -EIO);
+	assert(ctx.lp.retry && ctx.lp.applied_dbv == 4095);
+	fail = 0;
+	assert(!n11_ambient_locked(&ctx, 1, 2218));
+	assert(!ctx.lp.retry && ctx.lp.applied_dbv == 2218);
+	length = 0;
+	assert(!n11_request(&ctx, N11_BRIGHTNESS, N11_DOZE_LBM, false));
+	assert(!length && ctx.lp.applied_dbv == 2218);
+	assert(!n11_ambient_locked(&ctx, 1, 1));
+	assert(ctx.lp.applied == N11_DOZE_HBM);
+	length = 0;
+	assert(!n11_ambient_locked(&ctx, 1, 3));
+	assert(ctx.lp.applied == N11_DOZE_COVERED);
+	assert(stream[length - 14] == 0 && stream[length - 13] == 0);
+	length = 0;
+	assert(!n11_ambient_locked(&ctx, 1, 2));
+	assert(ctx.lp.applied == N11_DOZE_LBM);
+	length = 0;
 	n11_power_request(&ctx.lp, N11_LP2);
 	assert(!n11_apply_doze_locked(&ctx) && !length);
 	assert(!n11_request(&ctx, N11_FOD_NORMAL, 1, false) && !restores);
@@ -167,5 +208,30 @@ int main(void)
 	length = 0;
 	n11_power_request(&ctx.lp, N11_OFF);
 	assert(!n11_apply_doze_locked(&ctx) && !length);
+	assert(!n11_request(&ctx, N11_POWER, N11_OFF, false));
+	assert(n11_ambient_locked(&ctx, 1, 3) == -EAGAIN);
+	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
+	assert(n11_ambient_locked(&ctx, 1, 1) == -EAGAIN);
+	assert(ctx.lp.applied == N11_DOZE_LBM);
+	assert(!n11_ambient_locked(&ctx, ctx.aod_session, 3));
+	assert(!n11_request(&ctx, N11_FOD_NORMAL, 1, false));
+	assert(ctx.lp.applied == N11_NORMAL);
+	assert(!n11_request(&ctx, N11_FOD_NORMAL, 0, false));
+	assert(ctx.lp.applied == N11_DOZE_COVERED && !ctx.lp.applied_dbv);
+	assert(!n11_ambient_locked(&ctx, ctx.aod_session, 1092));
+	assert(ctx.lp.applied_dbv == 1092);
+	assert(!n11_fod_locked(&ctx, MI_LHBM_ON_WHITE_110NIT));
+	length = 0;
+	assert(!n11_ambient_locked(&ctx, ctx.aod_session, 3100) && !length);
+	assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_OFF_FINGER_UP, true));
+	assert(ctx.lp.applied_dbv == 3100);
+	assert(!n11_request(&ctx, N11_POWER, N11_ON, false));
+	assert(!ctx.lp.applied_dbv && ctx.aod_peak_dbv == 3100);
+	assert(!ctx.lp.applied && !ctx.lp.ambient);
+	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
+	assert(ctx.aod_peak_dbv == 341);
+	fail = sent + 8;
+	assert(n11_ambient_locked(&ctx, ctx.aod_session, 4095) == -EIO);
+	assert(ctx.aod_peak_dbv == 341);
 	return 0;
 }

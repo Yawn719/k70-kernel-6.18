@@ -56,6 +56,7 @@ static bool suspending;
 #define pr_err(...) ((void)0)
 #define vermeer_ice_note(...) ((void)0)
 #define gpiod_set_value_cansleep(gpio, val) (reset_at = now)
+#define n11_aod_session_locked(...) ((void)0)
 #define vermeer_n11_power_off(ctx) assert(--votes == 0)
 #define vermeer_n11_power_on(ctx) (++votes == 1 ? 0 : -EINVAL)
 #define vermeer_n11_reset(ctx) assert(votes == 1)
