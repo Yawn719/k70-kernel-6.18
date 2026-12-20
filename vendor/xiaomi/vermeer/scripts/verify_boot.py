@@ -8,7 +8,8 @@ import re
 import struct
 import subprocess
 
-from camera_compat import EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402
+from camera_compat import (EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB,
+                           fix_hdr_cleanup, qnn_input, STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
 from overlay import perf_ready_action
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
@@ -75,13 +76,23 @@ def verify_slotselect(data):
         raise ValueError(f"Missing A/B entries: {sorted(required - seen)}")
 
 
-def verify_camera_compat(overlay, out):
+def verify_camera_compat(overlay, out, vendor_image=None):
     props = subprocess.check_output(["dump.erofs", "--cat", "--path=/build.prop", overlay])
     if OS402.encode() not in props.splitlines():
         return
     camera = subprocess.check_output(["dump.erofs", "--cat", "--path=/camera.xiaomi.so", overlay])
     if hashlib.sha256(camera).hexdigest() != EIS_SHA256:
         raise ValueError("Unexpected OS4 camera HAL for video stabilization")
+    streams = stream_input(vendor_image) if vendor_image else None
+    if streams is not None:
+        config = subprocess.check_output(["dump.erofs", "--cat", "--path=/" + STREAM_CONFIG, overlay])
+        if config != use_sat_yuv_hdr(streams):
+            raise ValueError("Unexpected OS4 Sat HDR stream configuration")
+    qnn = qnn_input(vendor_image) if vendor_image else None
+    if qnn is not None:
+        binary = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + QNN_LIB, overlay])
+        if binary != fix_hdr_cleanup(qnn):
+            raise ValueError("Unexpected OS4 RAW HDR library")
     for name in (*LIBRARIES, OPENCL_LIB, "libvermeer_qc2.so"):
         binary = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + name, overlay])
         if binary != (out / "hal" / name).read_bytes():
@@ -167,6 +178,7 @@ def main():
     parser.add_argument("overlay", type=Path)
     parser.add_argument("--base", type=Path)
     parser.add_argument("--stock-init", type=Path)
+    parser.add_argument("--vendor-image", type=Path)
     parser.add_argument("--boot-size", type=int, required=True)
     parser.add_argument("--ksu-init", type=Path)
     parser.add_argument("--ksu-module", type=Path)
@@ -199,7 +211,7 @@ def main():
     dtb, overlay = boot_dtb(args.dtb, bool(args.stock_init)), args.overlay.read_bytes()
     config = read([args.out / ".config"])
     verify_overlay_capacity(config, len(overlay))
-    verify_camera_compat(args.overlay, args.out)
+    verify_camera_compat(args.overlay, args.out, args.vendor_image)
     if (config.get("CONFIG_LOGO", "n") != "n" or config.get("CONFIG_FONT_8x16") != "y" or
             b"VERMEER   /   KERNEL BOOT LOG\0" not in kernel):
         raise ValueError("Missing Vermeer boot log or unexpected kernel logo")

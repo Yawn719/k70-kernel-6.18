@@ -12,7 +12,8 @@ OS402 = 'ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM'
 OPENCL_LIB = 'libOpenCL.so'
 OPENCL_EXPORTS = (
     'clGetPlatformIDs', 'clGetDeviceIDs', 'clCreateContext', 'clReleaseContext',
-    'clCreateProgramWithBinary', 'clReleaseProgram', 'clCreateKernel', 'clReleaseKernel',
+    'clCreateProgramWithSource', 'clCreateProgramWithBinary', 'clReleaseProgram',
+    'clCreateKernel', 'clReleaseKernel',
     'clCreateBuffer', 'clReleaseMemObject', 'clEnqueueReadBuffer', 'clEnqueueWriteBuffer',
     'clEnqueueReadBufferRect', 'clEnqueueWriteBufferRect', 'clEnqueueMapBuffer',
     'clEnqueueUnmapMemObject', 'clSVMAlloc', 'clSVMFree', 'clSetKernelArg',
@@ -22,6 +23,70 @@ LIBRARIES = {
     'libalLDC.so': ('Buffer_Init', 'Set_Parameters'),
     'libalAILDC.so': ('Buffer_Init_v2', 'Set_Working_Path', 'Set_ScreenOrientation'),
 }
+
+
+STREAM_CONFIG = 'mivivendorstreamconfig.json'
+STREAM_SHA256 = '84df568a10e4926d7c5c9746d49d575a8423cb6c591fec90d6465d46c01609a1'
+YUV_HDR_SHA256 = '36af97efb3e5be93e17dc3cfce08ecd988d0fc634dc082c02e394c86605a4951'
+
+
+def use_sat_yuv_hdr(config):
+    # Only the stock MIUI Sat entry (0x8001) has 0x1f6. Clear RAW HDR
+    # (bit 7), keeping YUV HDR (bit 4), HDR-SR and the stream list intact.
+    raw = b'"FeatureMask" : 502,'
+    if hashlib.sha256(config).hexdigest() != STREAM_SHA256 or config.count(raw) != 1:
+        raise ValueError('Unexpected OS4 camera stream configuration')
+    result = config.replace(raw, b'"FeatureMask" : 374,')
+    if hashlib.sha256(result).hexdigest() != YUV_HDR_SHA256:
+        raise ValueError('Unexpected OS4 Sat YUV HDR configuration')
+    return result
+
+
+def read_stream_config(image):
+    return subprocess.check_output(['dump.erofs', '--cat',
+                                    '--path=/etc/camera/xiaomi/' + STREAM_CONFIG, image])
+
+
+def stream_input(vendor_image):
+    cached = vendor_image.with_name(STREAM_CONFIG)
+    if cached.is_file():
+        return cached.read_bytes()
+    odm = vendor_image.with_name('odm.img')
+    return read_stream_config(odm) if odm.is_file() else None
+
+
+QNN_LIB = 'libarcsoft_qnnhtp.so'
+QNN_SHA256 = '1d6ae35bdd91025d07b488f651ca18ed83896a834e2afba4db8635ab41af01e3'
+QNN_FIXED_SHA256 = 'b1b6075339b50a18785620c281bd7905003f6920e21bc150cd432c7ce603a504'
+
+
+def read_qnn(image):
+    return subprocess.check_output(['dump.erofs', '--cat', '--path=/lib64/' + QNN_LIB, image])
+
+
+def qnn_input(vendor_image):
+    cached = vendor_image.with_name(QNN_LIB)
+    odm = vendor_image.with_name('odm.img')
+    if cached.is_file():
+        return cached.read_bytes()
+    if odm.is_file():
+        return read_qnn(odm)
+    return None
+
+
+def fix_hdr_cleanup(library):
+    # OS4.0.2.0 RAW HDR: the final release already owns the lock at 0x5510.
+    # If the CDSP handle is -1, skip reopening it and taking the same lock
+    # again. Branch to the common release at 0x55b4. Valid handles still
+    # follow the original b.ne at 0x5564 to the remote cleanup at 0x55ac.
+    offset = 0x5568
+    if (hashlib.sha256(library).hexdigest() != QNN_SHA256 or
+            library[offset:offset + 4] != bytes.fromhex('e8030032')):
+        raise ValueError('Unexpected OS4 ArcSoft QNN library')
+    result = library[:offset] + bytes.fromhex('13000014') + library[offset + 4:]
+    if hashlib.sha256(result).hexdigest() != QNN_FIXED_SHA256:
+        raise ValueError('Unexpected OS4 RAW HDR cleanup branch')
+    return result
 
 
 CAMERA_SHA256 = 'fa7c3820ed388c6c93aea9fd75b4d12f00a366509c8efa2222e799879f57ca21'

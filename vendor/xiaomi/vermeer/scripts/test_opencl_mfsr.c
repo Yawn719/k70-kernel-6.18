@@ -32,8 +32,25 @@ static void *test_dlsym(void *handle, const char *sym);
 #undef dlopen
 #undef dlsym
 
-int mfsr_fake_mutex_lock(mfsr_fake_mutex_t *m) { (void)m; return 0; }
-int mfsr_fake_mutex_unlock(mfsr_fake_mutex_t *m) { (void)m; return 0; }
+static pthread_mutex_t host_loader = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t host_tracking = PTHREAD_MUTEX_INITIALIZER;
+
+static pthread_mutex_t *host_mutex(mfsr_fake_mutex_t *m)
+{
+	assert(m == &g_lock || m == &g_loader_lock);
+	return m == &g_lock ? &host_tracking : &host_loader;
+}
+
+int mfsr_fake_mutex_lock(mfsr_fake_mutex_t *m)
+{
+	return pthread_mutex_lock(host_mutex(m));
+}
+
+int mfsr_fake_mutex_unlock(mfsr_fake_mutex_t *m)
+{
+	return pthread_mutex_unlock(host_mutex(m));
+}
+
 int mfsr_fake_pthread_create(mfsr_fake_pthread_t *t, const void *attr,
 			     void *(*fn)(void *), void *arg)
 {
@@ -58,6 +75,97 @@ static int mock_prog_other, mock_prog0, mock_prog1;
 static int mock_k_slots[32];
 static int mock_k_next;
 static int mock_cb_handle;
+static int omit_unlock;
+static pthread_mutex_t driver_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local int held;
+
+static void mock_lock(const char *file, const char *name, int line)
+{
+	assert(file && name && line > 0 && !held);
+	assert(pthread_mutex_lock(&driver_lock) == 0);
+	held = 1;
+}
+
+static void mock_unlock(void)
+{
+	assert(held);
+	held = 0;
+	assert(pthread_mutex_unlock(&driver_lock) == 0);
+}
+
+/* Simulate libCB dropping the caller's lock during slow operations. */
+static void driver_yield(void)
+{
+	mock_unlock();
+	mock_lock(__FILE__, __func__, __LINE__);
+}
+
+static cl_int mock_release_mem(void *mem)
+{
+	assert(mem == &mock_cb_handle);
+	driver_yield();
+	return CL_SUCCESS;
+}
+
+static cl_int mock_set_arg(void *k, cl_uint index, size_t size, const void *value)
+{
+	(void)k; (void)index; (void)size; (void)value;
+	assert(!held);
+	return CL_SUCCESS;
+}
+
+static void *switch_modes(void *unused)
+{
+	(void)unused;
+	for (int i = 0; i < 500; i++) {
+		cl_int err;
+		assert(clCreateContext(NULL, 0, NULL, NULL, NULL, &err) == &mock_ctx_a);
+		assert(err == CL_SUCCESS && !held);
+		assert(clReleaseMemObject(&mock_cb_handle) == CL_SUCCESS && !held);
+	}
+	return NULL;
+}
+
+static int omit_source;
+static cl_int *expected_status;
+
+static void *mock_create_source(void *ctx, cl_uint count, const char **strings,
+				const size_t *lengths, cl_uint extra_count,
+				const void *extra, cl_int *status)
+{
+	assert(held && ctx == &mock_ctx_a);
+	assert(!extra_count && !extra && status == expected_status);
+	assert(count == 2 && !strcmp(strings[0], "abc") && !strcmp(strings[1], "def"));
+	if (lengths)
+		assert(lengths[0] == 3 && lengths[1] == 3);
+	if (status)
+		*status = lengths ? CL_SUCCESS : CL_INVALID_VALUE;
+	return lengths ? &mock_prog_other : NULL;
+}
+
+static void test_create_source(void)
+{
+	const char *strings[] = { "abc", "def" };
+	const size_t lengths[] = { 3, 3 };
+	cl_int status = 42;
+	expected_status = &status;
+	omit_source = 1;
+	assert(!clCreateProgramWithSource(&mock_ctx_a, 2, strings, lengths, &status));
+	assert(status == CL_INVALID_OPERATION && !held);
+	omit_source = 0;
+	g_progs[0] = (struct mfsr_prog){ &mock_prog_other, &mock_ctx_b, 1 };
+	assert(!clCreateProgramWithSource(&mock_ctx_a, 2, strings, NULL, &status));
+	assert(status == CL_INVALID_VALUE && !held);
+	assert(find_prog_id_locked(&mock_prog_other) == 1);
+	assert(clCreateProgramWithSource(&mock_ctx_a, 2, strings, lengths, &status)
+	       == &mock_prog_other);
+	assert(status == CL_SUCCESS && !held);
+	assert(find_prog_id_locked(&mock_prog_other) == -1);
+	expected_status = NULL;
+	assert(clCreateProgramWithSource(&mock_ctx_a, 2, strings, lengths, NULL)
+	       == &mock_prog_other);
+	assert(!held && !is_mfsr_ctx_locked(&mock_ctx_a));
+}
 
 static void *cb_create_program_with_binary(void *ctx, cl_uint n, void *const *d,
 					   const size_t *lens, const uint8_t *const *bins,
@@ -133,10 +241,48 @@ static void *test_dlopen(const char *name, int flags)
 	return NULL;
 }
 
+static int dependency, completion, queue, wait_error, marker_error;
+
+static cl_int mock_wait(cl_uint n, void *const *events)
+{
+	assert(held);
+	assert(n == 1 && (events[0] == &dependency || events[0] == &completion));
+	return wait_error;
+}
+
+static cl_int mock_marker(void *q, void **event)
+{
+	assert(held && q == &queue);
+	if (marker_error)
+		return marker_error;
+	*event = &completion;
+	return CL_SUCCESS;
+}
+
+static void *mock_create_context(const intptr_t *props, cl_uint n, void *const *devices,
+				 context_notify_t notify, void *data, cl_int *err)
+{
+	driver_yield();
+	(void)props; (void)n; (void)devices; (void)notify; (void)data;
+	*err = CL_SUCCESS;
+	return &mock_ctx_a;
+}
+
 static void *test_dlsym(void *handle, const char *sym)
 {
 	if (handle != &mock_cb_handle || !sym)
 		return NULL;
+	assert(!held);
+	if (strcmp(sym, "cb_common_lock_global_mutex") == 0) return (void *)mock_lock;
+	if (strcmp(sym, "cb_common_unlock_global_mutex") == 0)
+		return omit_unlock ? NULL : (void *)mock_unlock;
+	if (strcmp(sym, "cb_release_mem_object") == 0) return (void *)mock_release_mem;
+	if (strcmp(sym, "cb_set_kernel_arg") == 0) return (void *)mock_set_arg;
+	if (strcmp(sym, "cb_create_context") == 0) return (void *)mock_create_context;
+	if (strcmp(sym, "cb_wait_for_events") == 0) return (void *)mock_wait;
+	if (strcmp(sym, "cb_enqueue_marker") == 0) return (void *)mock_marker;
+	if (strcmp(sym, "cb_create_program_with_source") == 0)
+		return omit_source ? NULL : (void *)mock_create_source;
 	if (strcmp(sym, "cb_create_program_with_binary") == 0)
 		return (void *)cb_create_program_with_binary;
 	if (strcmp(sym, "cb_create_kernel") == 0) return (void *)cb_create_kernel;
@@ -186,11 +332,34 @@ int main(void)
 	const size_t other_len = sizeof(other_bin);
 	const uint8_t *other_ptrs[1] = { other_bin };
 	cl_int err = 0;
+	omit_unlock = 1;
+	assert(!clCreateContext(NULL, 0, NULL, NULL, NULL, &err));
+	assert(err == CL_INVALID_OPERATION && !g_cb_handle);
+	omit_unlock = 0;
+	pthread_t thread;
+	assert(pthread_create(&thread, NULL, switch_modes, NULL) == 0);
+	switch_modes(NULL);
+	assert(pthread_join(thread, NULL) == 0);
+	assert(!pthread_mutex_trylock(&driver_lock));
+	assert(!pthread_mutex_unlock(&driver_lock));
+
+	test_create_source();
+
+	/* Reuse addresses after a mode switch with outstanding internal refs. */
+	mark_mfsr_ctx_locked(&mock_ctx_a);
+	g_progs[0] = (struct mfsr_prog){ &mock_prog0, &mock_ctx_a, 0 };
+	assert(clCreateContext(NULL, 0, NULL, NULL, NULL, &err) == &mock_ctx_a);
+	assert(!is_mfsr_ctx_locked(&mock_ctx_a));
+	assert(find_prog_id_locked(&mock_prog0) == -1);
+	g_progs[0] = (struct mfsr_prog){ &mock_prog_other, &mock_ctx_b, 0 };
+	g_kernels[0].handle = &mock_k_slots[0];
 	void *p_other = clCreateProgramWithBinary(&mock_ctx_a, 1, NULL, &other_len,
 						  other_ptrs, NULL, &err);
 	assert(p_other == &mock_prog_other && err == CL_SUCCESS);
 	assert(!is_mfsr_ctx_locked(&mock_ctx_a));
+	assert(find_prog_id_locked(p_other) == -1);
 	void *k_other = clCreateKernel(p_other, "__AUTO_NAME_9__", &err);
+	assert(clSetKernelArg(k_other, 0, 0, NULL) == CL_SUCCESS);
 	void *b_other = clCreateBuffer(&mock_ctx_a, 1, 1024, NULL, &err);
 	assert(b_other == (void *)(uintptr_t)0xdead0001u && cb_buf_calls == 1);
 	size_t gws[2] = { 16, 16 };
@@ -228,7 +397,18 @@ int main(void)
 	set_i32(k_pad, 3, MFSR_KEY0, 80);
 	set_i32(k_pad, 4, MFSR_KEY0, 80);
 	set_i32(k_pad, 5, MFSR_KEY0, 64);
-	assert(clEnqueueNDRangeKernel(NULL, k_pad, 2, NULL, gws, NULL, 0, NULL, NULL) == CL_SUCCESS);
+	void *input = &dependency, *done = NULL;
+	svm_pad[0] = 0;
+	wait_error = -14;
+	assert(clEnqueueNDRangeKernel(&queue, k_pad, 2, NULL, gws, NULL, 1, &input, &done) == -14);
+	assert(!done && !svm_pad[0]);
+	wait_error = 0;
+	assert(clEnqueueNDRangeKernel(&queue, k_pad, 2, NULL, gws, NULL, 1, &input, &done) == CL_SUCCESS);
+	assert(done == &completion && clWaitForEvents(1, &done) == CL_SUCCESS);
+	assert(clEnqueueSVMUnmap(&queue, svm_pad, 1, NULL, NULL) == CL_INVALID_EVENT_WAIT_LIST);
+	marker_error = -5;
+	assert(clEnqueueSVMUnmap(&queue, svm_pad, 1, &done, &input) == -5);
+	marker_error = 0;
 	assert(cb_ndrange_calls == 1); /* Handled on CPU, not stub GPU. */
 	assert(svm_pad[0] == 766 && svm_pad[80 * 64 - 1] == 766);
 
@@ -313,6 +493,6 @@ int main(void)
 	assert(clReleaseProgram(&mock_prog1) == CL_SUCCESS);
 	mock_ctx_refcount = 1;
 	assert(clReleaseContext(&mock_ctx_b) == CL_SUCCESS);
-	assert(!is_mfsr_ctx_locked(&mock_ctx_b));
+	assert(!is_mfsr_ctx_locked(&mock_ctx_b) && !held);
 	return 0;
 }

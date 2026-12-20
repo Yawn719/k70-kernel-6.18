@@ -9,6 +9,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
+from camera_compat import (QNN_LIB, STREAM_CONFIG, fix_hdr_cleanup, read_qnn,
+                           read_stream_config, use_sat_yuv_hdr)
 from ota_payload import extract_payload
 from pack_vendor_boot import unpack
 from prepare_init_boot import read_init_boot
@@ -118,6 +120,34 @@ def hashes(directory, ota):
     return result
 
 
+def cache_hdr_input(rom, dest):
+    metadata = rom.read('META-INF/com/android/metadata').splitlines()
+    if b'post-build-incremental=OS4.0.2.0.XNKCNXM' not in metadata:
+        return
+    target = dest / QNN_LIB
+    streams = dest / STREAM_CONFIG
+    if target.is_file():
+        fix_hdr_cleanup(target.read_bytes())
+    if streams.is_file():
+        use_sat_yuv_hdr(streams.read_bytes())
+    if target.is_file() and streams.is_file():
+        return
+    # Also populate pre-existing OTA caches without changing their manifest.
+    with TemporaryDirectory(dir=dest.parent, prefix='.odm-') as tmp:
+        stage = Path(tmp)
+        with rom.open('payload.bin') as source:
+            extract_payload(source, stage, ('odm.img',))
+        library = read_qnn(stage / 'odm.img')
+        fix_hdr_cleanup(library)
+        config = read_stream_config(stage / 'odm.img')
+        use_sat_yuv_hdr(config)
+        for path, data in ((target, library), (streams, config)):
+            if not path.exists():
+                temp = stage / path.name
+                temp.write_bytes(data)
+                temp.replace(path)
+
+
 def extract(archive, dest):
     with ZipFile(archive) as rom:
         members = {}
@@ -134,6 +164,8 @@ def extract(archive, dest):
             if not manifest.is_file() or json.loads(manifest.read_text()) != {
                     'members': members, 'sha256': hashes(dest, ota)}:
                 raise ValueError(f'Inputs differ in {dest}. Use a separate OUT_DIR')
+            if ota:
+                cache_hdr_input(rom, dest)
             print(f'Verified cached ROM inputs in {dest}')
             return
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -153,6 +185,7 @@ def extract(archive, dest):
                     raise ValueError('Unsupported system init.rc')
                 (stage / 'system-init.rc').write_bytes(init)
                 system.unlink()
+                cache_hdr_input(rom, stage)
                 with (stage / 'vendor.img').open('rb') as image:
                     image.seek(1024)
                     if image.read(4) != b'\xe2\xe1\xf5\xe0':

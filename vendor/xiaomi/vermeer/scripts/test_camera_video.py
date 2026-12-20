@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from camera_compat import preserve_video_stabilization
+from camera_compat import (QNN_LIB, STREAM_CONFIG, fix_hdr_cleanup, preserve_video_stabilization,
+                           qnn_input, stream_input, use_sat_yuv_hdr)
 
 
 class VideoTest(unittest.TestCase):
@@ -20,9 +21,70 @@ class VideoTest(unittest.TestCase):
     def test_opencl_mfsr_adapter(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'opencl_mfsr_test'
-            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror',
+            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror', '-pthread',
                             Path(__file__).with_name('test_opencl_mfsr.c'), '-o', exe], check=True)
-            subprocess.run([exe], check=True)
+            subprocess.run([exe], check=True, timeout=15)
+
+    def test_sat_yuv_hdr(self):
+        sat = b'"Signature": "Sat", "FeatureMask" : 502, "StreamConfig": []'
+        other = b'"Signature": "Front", "FeatureMask" : 146, "StreamConfig": []'
+        source = sat + other
+        expected = sat.replace(b'502', str(502 & ~0x80).encode()) + other
+        with patch('camera_compat.STREAM_SHA256', hashlib.sha256(source).hexdigest()), \
+             patch('camera_compat.YUV_HDR_SHA256', hashlib.sha256(expected).hexdigest()):
+            self.assertEqual(use_sat_yuv_hdr(source), expected)
+            for invalid in (source[:-1], expected, b''):
+                with self.assertRaises(ValueError):
+                    use_sat_yuv_hdr(invalid)
+            with patch('camera_compat.YUV_HDR_SHA256', 'wrong'):
+                with self.assertRaises(ValueError):
+                    use_sat_yuv_hdr(source)
+        for invalid in (sat + sat, other):
+            with patch('camera_compat.STREAM_SHA256', hashlib.sha256(invalid).hexdigest()):
+                with self.assertRaises(ValueError):
+                    use_sat_yuv_hdr(invalid)
+
+    def test_sat_stream_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vendor = Path(tmp) / 'vendor.img'
+            self.assertIsNone(stream_input(vendor))
+            odm = vendor.with_name('odm.img')
+            odm.touch()
+            with patch('camera_compat.read_stream_config', return_value=b'from odm') as read:
+                self.assertEqual(stream_input(vendor), b'from odm')
+                vendor.with_name(STREAM_CONFIG).write_bytes(b'cached OTA')
+                self.assertEqual(stream_input(vendor), b'cached OTA')
+                read.assert_called_once_with(odm)
+
+    def test_hdr_cleanup(self):
+        offset = 0x5568
+        # Keep the original valid-handle branch and the shared unlock.
+        prefix = bytes(offset - 4) + bytes.fromhex('41020054')
+        suffix = bytes(0x55b4 - offset - 4) + bytes.fromhex('bffe9f08')
+        original = prefix + bytes.fromhex('e8030032') + suffix
+        branch = (0x14000000 | ((0x55b4 - offset) // 4)).to_bytes(4, 'little')
+        fixed = prefix + branch + suffix
+        with patch('camera_compat.QNN_SHA256', hashlib.sha256(original).hexdigest()), \
+             patch('camera_compat.QNN_FIXED_SHA256', hashlib.sha256(fixed).hexdigest()):
+            self.assertEqual(fix_hdr_cleanup(original), fixed)
+            for invalid in (original[:-1], fixed, b''):
+                with self.assertRaises(ValueError):
+                    fix_hdr_cleanup(invalid)
+            with patch('camera_compat.QNN_FIXED_SHA256', 'unexpected'):
+                with self.assertRaises(ValueError):
+                    fix_hdr_cleanup(original)
+
+    def test_hdr_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vendor = Path(tmp) / 'vendor.img'
+            self.assertIsNone(qnn_input(vendor))
+            odm = vendor.with_name('odm.img')
+            odm.touch()
+            with patch('camera_compat.read_qnn', return_value=b'from odm') as read:
+                self.assertEqual(qnn_input(vendor), b'from odm')
+                vendor.with_name(QNN_LIB).write_bytes(b'cached OTA')
+                self.assertEqual(qnn_input(vendor), b'cached OTA')
+                read.assert_called_once_with(odm)
 
     def test_preserve_stabilization(self):
         prefix = bytes(0x19deb8)

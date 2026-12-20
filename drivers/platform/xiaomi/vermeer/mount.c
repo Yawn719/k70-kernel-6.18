@@ -139,6 +139,51 @@ static int vermeer_bind_verified(const char *src_path, const char *dst_path)
 	return ret;
 }
 
+/* Keep stock files when another slot supplies different ODM inputs. */
+static void vermeer_bind_hdr_file(const char *src, const char *dst,
+				  const char *label, size_t size, const u8 *expected)
+{
+	struct file *file __free(fput) = NULL;
+	u8 *buf __free(kvfree) = NULL;
+	u8 digest[SHA256_DIGEST_SIZE];
+	loff_t pos = 0;
+
+	if (vermeer_check_exact_label(src, label))
+		return;
+	file = filp_open(dst, O_RDONLY, 0);
+	if (IS_ERR(file) || i_size_read(file_inode(file)) != size)
+		return;
+	buf = kvmalloc(size, GFP_KERNEL);
+	if (!buf || kernel_read(file, buf, size, &pos) != size)
+		return;
+	sha256(buf, size, digest);
+	if (!memcmp(digest, expected, sizeof(digest)))
+		vermeer_bind_verified(src, dst);
+}
+
+static void vermeer_bind_hdr(void)
+{
+	static const u8 qnn[SHA256_DIGEST_SIZE] = {
+		0x1d, 0x6a, 0xe3, 0x5b, 0xdd, 0x91, 0x02, 0x5d,
+		0x07, 0xb4, 0x88, 0xf6, 0x51, 0xca, 0x18, 0xed,
+		0x83, 0x89, 0x6a, 0x83, 0x4e, 0x2a, 0xfb, 0xa4,
+		0xdb, 0x86, 0x35, 0xab, 0x41, 0xaf, 0x01, 0xe3,
+	};
+	static const u8 streams[SHA256_DIGEST_SIZE] = {
+		0x84, 0xdf, 0x56, 0x8a, 0x10, 0xe4, 0x92, 0x6d,
+		0x7c, 0x5c, 0x97, 0x46, 0xd4, 0x9d, 0x57, 0x5a,
+		0x84, 0x23, 0xcb, 0x6c, 0x59, 0x1f, 0xec, 0x90,
+		0xd6, 0x46, 0x5d, 0x46, 0xc0, 0x16, 0x09, 0xa1,
+	};
+
+	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/lib64/libarcsoft_qnnhtp.so",
+			      "/odm/lib64/libarcsoft_qnnhtp.so",
+			      "u:object_r:vendor_file:s0", 42688, qnn);
+	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/mivivendorstreamconfig.json",
+			      "/odm/etc/camera/xiaomi/mivivendorstreamconfig.json",
+			      "u:object_r:vendor_configs_file:s0", 14366, streams);
+}
+
 /* A different ODM policy may describe different devices or HALs. */
 static void vermeer_bind_audio_policy(void)
 {
@@ -616,6 +661,7 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 						"/vendor/lib64/libSNPE.so");
 					pr_emerg("VERMEER FSTAB: bound SNPE exception runtime rc=%d\n", rc);
 				}
+				vermeer_bind_hdr();
 				if (!vermeer_check_exact_label(VERMEER_FSTAB_MOUNT "/lib64/libOpenCL.so", NULL)) {
 					int rc;
 

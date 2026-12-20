@@ -30,6 +30,7 @@ typedef cl_uint cl_bool;
 #define CL_SUCCESS 0
 #define CL_INVALID_VALUE -30
 #define CL_INVALID_MEM_OBJECT -38
+#define CL_INVALID_EVENT_WAIT_LIST -57
 #define CL_INVALID_OPERATION -59
 #define CL_MEM_COPY_HOST_PTR (1ULL << 5)
 #define CL_MEM_USE_HOST_PTR (1ULL << 3)
@@ -176,33 +177,62 @@ static const uint8_t mfsr_bin1_sha256[32] = {
 
 /* Lazy libCB.so loader matching stock libOpenCL.so sphal path. */
 static pthread_mutex_t g_lock;
-static void *g_cb_handle;
+static pthread_mutex_t g_loader_lock;
+static _Atomic(void *) g_cb_handle;
+
+typedef void (*cb_lock_t)(const char *, const char *, int);
+typedef void (*cb_unlock_t)(void);
+static cb_lock_t cb_lock;
+static cb_unlock_t cb_unlock;
 
 static void *load_cb_locked(void)
 {
-	if (g_cb_handle)
-		return g_cb_handle;
+	void *handle = g_cb_handle;
+	if (handle)
+		return handle;
 	void *vndk = dlopen("libvndksupport.so", RTLD_NOW);
 	if (vndk) {
 		void *(*sphal)(const char *, int) =
 			(void *(*)(const char *, int))dlsym(vndk, "android_load_sphal_library");
 		if (sphal)
-			g_cb_handle = sphal("libCB.so", RTLD_NOW);
+			handle = sphal("libCB.so", RTLD_NOW);
 	}
-	if (!g_cb_handle)
-		g_cb_handle = dlopen("/vendor/lib64/libCB.so", RTLD_NOW);
-	if (!g_cb_handle)
-		g_cb_handle = dlopen("libCB.so", RTLD_NOW);
-	return g_cb_handle;
+	if (!handle)
+		handle = dlopen("/vendor/lib64/libCB.so", RTLD_NOW);
+	if (!handle)
+		handle = dlopen("libCB.so", RTLD_NOW);
+	if (!handle)
+		return NULL;
+
+	/* Publish the handle only after both OS4 dispatch hooks are ready. */
+	cb_lock = (cb_lock_t)dlsym(handle, "cb_common_lock_global_mutex");
+	cb_unlock = (cb_unlock_t)dlsym(handle, "cb_common_unlock_global_mutex");
+	if (!cb_lock || !cb_unlock)
+		return NULL;
+	g_cb_handle = handle;
+	return handle;
 }
+
+/*
+ * OS4 qCLDrvAPI holds libCB's recursive mutex around each driver call.
+ * libCB drops and reacquires it internally, including during context
+ * creation and buffer destruction. A private shim mutex cannot replace it.
+ * Resolve symbols first, and keep our tracking and CPU work outside it.
+ */
+#define CB_CALL(fn, ...) ({                                      \
+	cb_lock(__FILE__, __func__, __LINE__);                   \
+	__auto_type cb_result = (fn)(__VA_ARGS__);               \
+	cb_unlock();                                             \
+	cb_result;                                               \
+})
 
 static void *cb_sym(const char *name)
 {
 	void *h = g_cb_handle;
 	if (!h) {
-		pthread_mutex_lock(&g_lock);
+		pthread_mutex_lock(&g_loader_lock);
 		h = load_cb_locked();
-		pthread_mutex_unlock(&g_lock);
+		pthread_mutex_unlock(&g_loader_lock);
 	}
 	return h ? dlsym(h, name) : NULL;
 }
@@ -1181,6 +1211,81 @@ static void execute_mfsr_kernel(const struct mfsr_kernel *k)
 
 /* ==================== Intercepted OpenCL APIs ==================== */
 
+/* A last internal reference can disappear without another clReleaseContext
+ * call through this shim. libCB may reuse that address on a mode switch.
+ */
+static void *new_context(void *ctx)
+{
+	if (ctx) {
+		pthread_mutex_lock(&g_lock);
+		unmark_mfsr_ctx_locked(ctx);
+		for (int i = 0; i < MAX_PROGS; i++)
+			if (g_progs[i].ctx == ctx)
+				g_progs[i] = (struct mfsr_prog){0};
+		pthread_mutex_unlock(&g_lock);
+	}
+	return ctx;
+}
+
+typedef void (*context_notify_t)(const char *, const void *, size_t, void *);
+
+void *clCreateContext(const intptr_t *props, cl_uint n, void *const *devices,
+		      context_notify_t notify, void *data, cl_int *err)
+{
+	typedef void *(*create_t)(const intptr_t *, cl_uint, void *const *,
+				  context_notify_t, void *, cl_int *);
+	create_t create = (create_t)cb_sym("cb_create_context");
+	if (!create) {
+		if (err) *err = CL_INVALID_OPERATION;
+		return NULL;
+	}
+	return new_context(CB_CALL(create, props, n, devices, notify, data, err));
+}
+
+void *clCreateContextFromType(const intptr_t *props, cl_device_type type,
+			      context_notify_t notify, void *data, cl_int *err)
+{
+	typedef void *(*create_t)(const intptr_t *, cl_device_type,
+				  context_notify_t, void *, cl_int *);
+	create_t create = (create_t)cb_sym("cb_create_context_from_type");
+	if (!create) {
+		if (err) *err = CL_INVALID_OPERATION;
+		return NULL;
+	}
+	return new_context(CB_CALL(create, props, type, notify, data, err));
+}
+
+static void forget_program_locked(void *prog)
+{
+	for (int i = 0; i < MAX_PROGS; i++)
+		if (g_progs[i].handle == prog)
+			g_progs[i] = (struct mfsr_prog){0};
+}
+
+void *clCreateProgramWithSource(void *ctx, cl_uint count, const char **strings,
+				const size_t *lengths, cl_int *errcode_ret)
+{
+	/* OS4.0.2.0 qCLDrvAPI inserts a zero and a null pointer before
+	 * errcode_ret. libCB writes status through argument seven (x6).
+	 */
+	typedef void *(*fn_t)(void *, cl_uint, const char **, const size_t *,
+			      cl_uint, const void *, cl_int *);
+	fn_t fn = (fn_t)cb_sym("cb_create_program_with_source");
+	if (!fn) {
+		if (errcode_ret)
+			*errcode_ret = CL_INVALID_OPERATION;
+		return NULL;
+	}
+	void *prog = CB_CALL(fn, ctx, count, strings, lengths, 0, NULL, errcode_ret);
+	if (prog) {
+		/* A source program can reuse a previous binary program's address. */
+		pthread_mutex_lock(&g_lock);
+		forget_program_locked(prog);
+		pthread_mutex_unlock(&g_lock);
+	}
+	return prog;
+}
+
 void *clCreateProgramWithBinary(void *ctx, cl_uint num_devices, void *const *device_list,
 				const size_t *lengths, const uint8_t *const *binaries,
 				cl_int *binary_status, cl_int *errcode_ret)
@@ -1192,7 +1297,7 @@ void *clCreateProgramWithBinary(void *ctx, cl_uint num_devices, void *const *dev
 		if (errcode_ret) *errcode_ret = CL_INVALID_OPERATION;
 		return NULL;
 	}
-	void *prog = fn(ctx, num_devices, device_list, lengths, binaries,
+	void *prog = CB_CALL(fn, ctx, num_devices, device_list, lengths, binaries,
 			binary_status, errcode_ret);
 	if (prog && num_devices >= 1 && lengths && binaries && binaries[0]) {
 		int pid = -1;
@@ -1207,19 +1312,20 @@ void *clCreateProgramWithBinary(void *ctx, cl_uint num_devices, void *const *dev
 			if (memcmp(digest, mfsr_bin1_sha256, 32) == 0)
 				pid = 1;
 		}
+		pthread_mutex_lock(&g_lock);
+		forget_program_locked(prog);
 		if (pid >= 0) {
-			pthread_mutex_lock(&g_lock);
 			mark_mfsr_ctx_locked(ctx);
 			for (int i = 0; i < MAX_PROGS; i++) {
-				if (!g_progs[i].handle || g_progs[i].handle == prog) {
+				if (!g_progs[i].handle) {
 					g_progs[i].handle = prog;
 					g_progs[i].ctx = ctx;
 					g_progs[i].prog_id = pid;
 					break;
 				}
 			}
-			pthread_mutex_unlock(&g_lock);
 		}
+		pthread_mutex_unlock(&g_lock);
 	}
 	return prog;
 }
@@ -1231,16 +1337,14 @@ cl_int clReleaseProgram(void *prog)
 	cl_uint rc = 1;
 	info_t info = (info_t)cb_sym("cb_get_program_info");
 	if (info && prog)
-		info(prog, CL_PROGRAM_REFERENCE_COUNT, sizeof(rc), &rc, NULL);
+		CB_CALL(info, prog, CL_PROGRAM_REFERENCE_COUNT, sizeof(rc), &rc, NULL);
 	if (rc <= 1) {
 		pthread_mutex_lock(&g_lock);
-		for (int i = 0; i < MAX_PROGS; i++)
-			if (g_progs[i].handle == prog)
-				g_progs[i].handle = NULL;
+		forget_program_locked(prog);
 		pthread_mutex_unlock(&g_lock);
 	}
 	fn_t fn = (fn_t)cb_sym("cb_release_program");
-	return fn ? fn(prog) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, prog) : CL_INVALID_OPERATION;
 }
 
 cl_int clReleaseContext(void *ctx)
@@ -1250,14 +1354,14 @@ cl_int clReleaseContext(void *ctx)
 	cl_uint rc = 1;
 	info_t info = (info_t)cb_sym("cb_get_context_info");
 	if (info && ctx)
-		info(ctx, CL_CONTEXT_REFERENCE_COUNT, sizeof(rc), &rc, NULL);
+		CB_CALL(info, ctx, CL_CONTEXT_REFERENCE_COUNT, sizeof(rc), &rc, NULL);
 	if (rc <= 1) {
 		pthread_mutex_lock(&g_lock);
 		unmark_mfsr_ctx_locked(ctx);
 		pthread_mutex_unlock(&g_lock);
 	}
 	fn_t fn = (fn_t)cb_sym("cb_release_context");
-	return fn ? fn(ctx) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, ctx) : CL_INVALID_OPERATION;
 }
 
 void *clCreateKernel(void *prog, const char *kernel_name, cl_int *errcode_ret)
@@ -1268,15 +1372,18 @@ void *clCreateKernel(void *prog, const char *kernel_name, cl_int *errcode_ret)
 		if (errcode_ret) *errcode_ret = CL_INVALID_OPERATION;
 		return NULL;
 	}
-	void *k = fn(prog, kernel_name, errcode_ret);
+	void *k = CB_CALL(fn, prog, kernel_name, errcode_ret);
 	if (k) {
 		pthread_mutex_lock(&g_lock);
+		struct mfsr_kernel *old = find_kernel_locked(k);
+		if (old)
+			old->handle = NULL;
 		int pid = find_prog_id_locked(prog);
 		if (pid >= 0) {
 			int kidx = parse_auto_name(kernel_name);
 			if (kidx >= 0) {
 				for (int i = 0; i < MAX_KERNELS; i++) {
-					if (!g_kernels[i].handle || g_kernels[i].handle == k) {
+					if (!g_kernels[i].handle) {
 						memset(&g_kernels[i], 0, sizeof(g_kernels[i]));
 						g_kernels[i].handle = k;
 						g_kernels[i].prog_id = pid;
@@ -1298,7 +1405,7 @@ cl_int clReleaseKernel(void *k)
 	cl_uint rc = 1;
 	info_t info = (info_t)cb_sym("cb_get_kernel_info");
 	if (info && k)
-		info(k, CL_KERNEL_REFERENCE_COUNT, sizeof(rc), &rc, NULL);
+		CB_CALL(info, k, CL_KERNEL_REFERENCE_COUNT, sizeof(rc), &rc, NULL);
 	if (rc <= 1) {
 		pthread_mutex_lock(&g_lock);
 		for (int i = 0; i < MAX_KERNELS; i++)
@@ -1307,7 +1414,7 @@ cl_int clReleaseKernel(void *k)
 		pthread_mutex_unlock(&g_lock);
 	}
 	fn_t fn = (fn_t)cb_sym("cb_release_kernel");
-	return fn ? fn(k) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, k) : CL_INVALID_OPERATION;
 }
 
 void *clCreateBuffer(void *ctx, cl_mem_flags flags, size_t size,
@@ -1357,7 +1464,7 @@ void *clCreateBuffer(void *ctx, cl_mem_flags flags, size_t size,
 		if (errcode_ret) *errcode_ret = CL_INVALID_OPERATION;
 		return NULL;
 	}
-	return fn(ctx, flags, size, host_ptr, errcode_ret);
+	return CB_CALL(fn, ctx, flags, size, host_ptr, errcode_ret);
 }
 
 cl_int clRetainMemObject(void *mem)
@@ -1372,7 +1479,7 @@ cl_int clRetainMemObject(void *mem)
 	pthread_mutex_unlock(&g_lock);
 	typedef cl_int (*fn_t)(void *);
 	fn_t fn = (fn_t)cb_sym("cb_retain_mem_object");
-	return fn ? fn(mem) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, mem) : CL_INVALID_OPERATION;
 }
 
 cl_int clReleaseMemObject(void *mem)
@@ -1396,7 +1503,7 @@ cl_int clReleaseMemObject(void *mem)
 	pthread_mutex_unlock(&g_lock);
 	typedef cl_int (*fn_t)(void *);
 	fn_t fn = (fn_t)cb_sym("cb_release_mem_object");
-	return fn ? fn(mem) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, mem) : CL_INVALID_OPERATION;
 }
 
 cl_int clGetMemObjectInfo(void *mem, cl_uint param_name, size_t param_value_size,
@@ -1431,8 +1538,42 @@ cl_int clGetMemObjectInfo(void *mem, cl_uint param_name, size_t param_value_size
 	pthread_mutex_unlock(&g_lock);
 	typedef cl_int (*fn_t)(void *, cl_uint, size_t, void *, size_t *);
 	fn_t fn = (fn_t)cb_sym("cb_get_mem_object_info");
-	return fn ? fn(mem, param_name, param_value_size, param_value, param_value_size_ret)
+	return fn ? CB_CALL(fn, mem, param_name, param_value_size, param_value, param_value_size_ret)
 		  : CL_INVALID_OPERATION;
+}
+
+/* CPU commands run synchronously. Never wait under g_lock: callbacks
+ * can re-enter this adapter. Keep completion events owned by libCB so
+ * callbacks, profiling and mixed wait lists all see native handles.
+ */
+static cl_int wait_cpu_inputs(cl_uint nw, void *const *wl)
+{
+	if (!nw && !wl)
+		return CL_SUCCESS;
+	if (!nw || !wl)
+		return CL_INVALID_EVENT_WAIT_LIST;
+	for (cl_uint i = 0; i < nw; i++)
+		if (!wl[i])
+			return CL_INVALID_EVENT_WAIT_LIST;
+	typedef cl_int (*wait_t)(cl_uint, void *const *);
+	wait_t wait = (wait_t)cb_sym("cb_wait_for_events");
+	return wait ? CB_CALL(wait, nw, wl) : CL_INVALID_OPERATION;
+}
+
+static cl_int complete_cpu_command(void *q, void **ev)
+{
+	if (!ev)
+		return CL_SUCCESS;
+	typedef cl_int (*marker_t)(void *, void **);
+	marker_t marker = (marker_t)cb_sym("cb_enqueue_marker");
+	void *done = NULL;
+	cl_int rc = marker ? CB_CALL(marker, q, &done) : CL_INVALID_OPERATION;
+	if (rc != CL_SUCCESS)
+		return rc;
+	if (!done)
+		return CL_INVALID_OPERATION;
+	*ev = done;
+	return CL_SUCCESS;
 }
 
 void *clEnqueueMapBuffer(void *q, void *mem, cl_bool blocking, cl_map_flags flags,
@@ -1449,9 +1590,11 @@ void *clEnqueueMapBuffer(void *q, void *mem, cl_bool blocking, cl_map_flags flag
 			if (errcode_ret) *errcode_ret = CL_INVALID_VALUE;
 			return NULL;
 		}
-		if (ev) *ev = NULL;
-		if (errcode_ret) *errcode_ret = CL_SUCCESS;
-		return base + offset;
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc == CL_SUCCESS)
+			rc = complete_cpu_command(q, ev);
+		if (errcode_ret) *errcode_ret = rc;
+		return rc == CL_SUCCESS ? base + offset : NULL;
 	}
 	pthread_mutex_unlock(&g_lock);
 	typedef void *(*fn_t)(void *, void *, cl_bool, cl_map_flags, size_t, size_t,
@@ -1461,7 +1604,7 @@ void *clEnqueueMapBuffer(void *q, void *mem, cl_bool blocking, cl_map_flags flag
 		if (errcode_ret) *errcode_ret = CL_INVALID_OPERATION;
 		return NULL;
 	}
-	return fn(q, mem, blocking, flags, offset, size, nw, wl, ev, errcode_ret);
+	return CB_CALL(fn, q, mem, blocking, flags, offset, size, nw, wl, ev, errcode_ret);
 }
 
 cl_int clEnqueueUnmapMemObject(void *q, void *mem, void *mapped_ptr,
@@ -1471,12 +1614,14 @@ cl_int clEnqueueUnmapMemObject(void *q, void *mem, void *mapped_ptr,
 	struct mfsr_mem *m = find_mem_locked(mem);
 	pthread_mutex_unlock(&g_lock);
 	if (m) {
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
+		return complete_cpu_command(q, ev);
 	}
 	typedef cl_int (*fn_t)(void *, void *, void *, cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_unmap_mem_object");
-	return fn ? fn(q, mem, mapped_ptr, nw, wl, ev) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, q, mem, mapped_ptr, nw, wl, ev) : CL_INVALID_OPERATION;
 }
 
 cl_int clEnqueueReadBuffer(void *q, void *mem, cl_bool blocking, size_t offset,
@@ -1490,15 +1635,17 @@ cl_int clEnqueueReadBuffer(void *q, void *mem, cl_bool blocking, size_t offset,
 		pthread_mutex_unlock(&g_lock);
 		if (!ptr || offset > msz || size > msz - offset)
 			return CL_INVALID_VALUE;
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
 		memcpy(ptr, base + offset, size);
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		return complete_cpu_command(q, ev);
 	}
 	pthread_mutex_unlock(&g_lock);
 	typedef cl_int (*fn_t)(void *, void *, cl_bool, size_t, size_t, void *,
 			       cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_read_buffer");
-	return fn ? fn(q, mem, blocking, offset, size, ptr, nw, wl, ev) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, q, mem, blocking, offset, size, ptr, nw, wl, ev) : CL_INVALID_OPERATION;
 }
 
 cl_int clEnqueueWriteBuffer(void *q, void *mem, cl_bool blocking, size_t offset,
@@ -1512,15 +1659,17 @@ cl_int clEnqueueWriteBuffer(void *q, void *mem, cl_bool blocking, size_t offset,
 		pthread_mutex_unlock(&g_lock);
 		if (!ptr || offset > msz || size > msz - offset)
 			return CL_INVALID_VALUE;
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
 		memcpy(base + offset, ptr, size);
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		return complete_cpu_command(q, ev);
 	}
 	pthread_mutex_unlock(&g_lock);
 	typedef cl_int (*fn_t)(void *, void *, cl_bool, size_t, size_t, const void *,
 			       cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_write_buffer");
-	return fn ? fn(q, mem, blocking, offset, size, ptr, nw, wl, ev) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, q, mem, blocking, offset, size, ptr, nw, wl, ev) : CL_INVALID_OPERATION;
 }
 
 cl_int clEnqueueCopyBuffer(void *q, void *src_mem, void *dst_mem, size_t src_off,
@@ -1537,15 +1686,17 @@ cl_int clEnqueueCopyBuffer(void *q, void *src_mem, void *dst_mem, size_t src_off
 		pthread_mutex_unlock(&g_lock);
 		if (src_off > ss || size > ss - src_off || dst_off > ds || size > ds - dst_off)
 			return CL_INVALID_VALUE;
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
 		memmove(dd + dst_off, sd + src_off, size);
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		return complete_cpu_command(q, ev);
 	}
 	pthread_mutex_unlock(&g_lock);
 	typedef cl_int (*fn_t)(void *, void *, void *, size_t, size_t, size_t,
 			       cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_copy_buffer");
-	return fn ? fn(q, src_mem, dst_mem, src_off, dst_off, size, nw, wl, ev)
+	return fn ? CB_CALL(fn, q, src_mem, dst_mem, src_off, dst_off, size, nw, wl, ev)
 		  : CL_INVALID_OPERATION;
 }
 
@@ -1592,19 +1743,21 @@ cl_int clEnqueueReadBufferRect(void *q, void *mem, cl_bool blocking,
 		uint8_t *base = m->data;
 		size_t msz = m->size;
 		pthread_mutex_unlock(&g_lock);
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
 		if (!copy_rect_3d((uint8_t *)ptr, 0, host_origin, host_row_pitch, host_slice_pitch,
 				  base, msz, buffer_origin, buffer_row_pitch, buffer_slice_pitch,
 				  region))
 			return CL_INVALID_VALUE;
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		return complete_cpu_command(q, ev);
 	}
 	pthread_mutex_unlock(&g_lock);
 	typedef cl_int (*fn_t)(void *, void *, cl_bool, const size_t *, const size_t *,
 			       const size_t *, size_t, size_t, size_t, size_t, void *,
 			       cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_read_buffer_rect");
-	return fn ? fn(q, mem, blocking, buffer_origin, host_origin, region,
+	return fn ? CB_CALL(fn, q, mem, blocking, buffer_origin, host_origin, region,
 		       buffer_row_pitch, buffer_slice_pitch, host_row_pitch,
 		       host_slice_pitch, ptr, nw, wl, ev)
 		  : CL_INVALID_OPERATION;
@@ -1623,19 +1776,21 @@ cl_int clEnqueueWriteBufferRect(void *q, void *mem, cl_bool blocking,
 		uint8_t *base = m->data;
 		size_t msz = m->size;
 		pthread_mutex_unlock(&g_lock);
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
 		if (!copy_rect_3d(base, msz, buffer_origin, buffer_row_pitch, buffer_slice_pitch,
 				  (const uint8_t *)ptr, 0, host_origin, host_row_pitch,
 				  host_slice_pitch, region))
 			return CL_INVALID_VALUE;
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		return complete_cpu_command(q, ev);
 	}
 	pthread_mutex_unlock(&g_lock);
 	typedef cl_int (*fn_t)(void *, void *, cl_bool, const size_t *, const size_t *,
 			       const size_t *, size_t, size_t, size_t, size_t, const void *,
 			       cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_write_buffer_rect");
-	return fn ? fn(q, mem, blocking, buffer_origin, host_origin, region,
+	return fn ? CB_CALL(fn, q, mem, blocking, buffer_origin, host_origin, region,
 		       buffer_row_pitch, buffer_slice_pitch, host_row_pitch,
 		       host_slice_pitch, ptr, nw, wl, ev)
 		  : CL_INVALID_OPERATION;
@@ -1656,18 +1811,20 @@ cl_int clEnqueueCopyBufferRect(void *q, void *src_mem, void *dst_mem,
 		uint8_t *dd = dm->data;
 		size_t ds = dm->size;
 		pthread_mutex_unlock(&g_lock);
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
 		if (!copy_rect_3d(dd, ds, dst_origin, dst_row_pitch, dst_slice_pitch,
 				  sd, ss, src_origin, src_row_pitch, src_slice_pitch, region))
 			return CL_INVALID_VALUE;
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		return complete_cpu_command(q, ev);
 	}
 	pthread_mutex_unlock(&g_lock);
 	typedef cl_int (*fn_t)(void *, void *, void *, const size_t *, const size_t *,
 			       const size_t *, size_t, size_t, size_t, size_t,
 			       cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_copy_buffer_rect");
-	return fn ? fn(q, src_mem, dst_mem, src_origin, dst_origin, region,
+	return fn ? CB_CALL(fn, q, src_mem, dst_mem, src_origin, dst_origin, region,
 		       src_row_pitch, src_slice_pitch, dst_row_pitch, dst_slice_pitch,
 		       nw, wl, ev)
 		  : CL_INVALID_OPERATION;
@@ -1685,16 +1842,18 @@ cl_int clEnqueueFillBuffer(void *q, void *mem, const void *pattern, size_t patte
 		if (!pattern || pattern_size == 0 || offset > msz || size > msz - offset ||
 		    (size % pattern_size) != 0)
 			return CL_INVALID_VALUE;
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
 		for (size_t off = 0; off < size; off += pattern_size)
 			memcpy(base + offset + off, pattern, pattern_size);
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		return complete_cpu_command(q, ev);
 	}
 	pthread_mutex_unlock(&g_lock);
 	typedef cl_int (*fn_t)(void *, void *, const void *, size_t, size_t, size_t,
 			       cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_fill_buffer");
-	return fn ? fn(q, mem, pattern, pattern_size, offset, size, nw, wl, ev)
+	return fn ? CB_CALL(fn, q, mem, pattern, pattern_size, offset, size, nw, wl, ev)
 		  : CL_INVALID_OPERATION;
 }
 
@@ -1730,7 +1889,7 @@ void *clSVMAlloc(void *ctx, cl_mem_flags flags, size_t size, cl_uint alignment)
 
 	typedef void *(*fn_t)(void *, cl_mem_flags, size_t, cl_uint);
 	fn_t fn = (fn_t)cb_sym("cb_svm_alloc");
-	return fn ? fn(ctx, flags, size, alignment) : NULL;
+	return fn ? CB_CALL(fn, ctx, flags, size, alignment) : NULL;
 }
 
 void clSVMFree(void *ctx, void *svm_pointer)
@@ -1754,8 +1913,11 @@ void clSVMFree(void *ctx, void *svm_pointer)
 	}
 	typedef void (*fn_t)(void *, void *);
 	fn_t fn = (fn_t)cb_sym("cb_svm_free");
-	if (fn)
+	if (fn) {
+		cb_lock(__FILE__, __func__, __LINE__);
 		fn(ctx, svm_pointer);
+		cb_unlock();
+	}
 }
 
 cl_int clEnqueueSVMMap(void *q, cl_bool blocking, cl_map_flags flags, void *svm_ptr,
@@ -1765,13 +1927,15 @@ cl_int clEnqueueSVMMap(void *q, cl_bool blocking, cl_map_flags flags, void *svm_
 	size_t avail = find_svm_size_locked(svm_ptr);
 	pthread_mutex_unlock(&g_lock);
 	if (avail > 0) {
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
+		return complete_cpu_command(q, ev);
 	}
 	typedef cl_int (*fn_t)(void *, cl_bool, cl_map_flags, void *, size_t,
 			       cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_svm_map");
-	return fn ? fn(q, blocking, flags, svm_ptr, size, nw, wl, ev) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, q, blocking, flags, svm_ptr, size, nw, wl, ev) : CL_INVALID_OPERATION;
 }
 
 cl_int clEnqueueSVMUnmap(void *q, void *svm_ptr, cl_uint nw, void *const *wl, void **ev)
@@ -1780,12 +1944,14 @@ cl_int clEnqueueSVMUnmap(void *q, void *svm_ptr, cl_uint nw, void *const *wl, vo
 	size_t avail = find_svm_size_locked(svm_ptr);
 	pthread_mutex_unlock(&g_lock);
 	if (avail > 0) {
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
+		return complete_cpu_command(q, ev);
 	}
 	typedef cl_int (*fn_t)(void *, void *, cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_svm_unmap");
-	return fn ? fn(q, svm_ptr, nw, wl, ev) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, q, svm_ptr, nw, wl, ev) : CL_INVALID_OPERATION;
 }
 
 cl_int clEnqueueSVMMemcpy(void *q, cl_bool blocking, void *dst_ptr, const void *src_ptr,
@@ -1797,14 +1963,16 @@ cl_int clEnqueueSVMMemcpy(void *q, cl_bool blocking, void *dst_ptr, const void *
 	if (ours) {
 		if (!dst_ptr || !src_ptr)
 			return CL_INVALID_VALUE;
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
 		memmove(dst_ptr, src_ptr, size);
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		return complete_cpu_command(q, ev);
 	}
 	typedef cl_int (*fn_t)(void *, cl_bool, void *, const void *, size_t,
 			       cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_svm_memcpy");
-	return fn ? fn(q, blocking, dst_ptr, src_ptr, size, nw, wl, ev) : CL_INVALID_OPERATION;
+	return fn ? CB_CALL(fn, q, blocking, dst_ptr, src_ptr, size, nw, wl, ev) : CL_INVALID_OPERATION;
 }
 
 cl_int clEnqueueSVMMemFill(void *q, void *svm_ptr, const void *pattern, size_t pattern_size,
@@ -1816,18 +1984,21 @@ cl_int clEnqueueSVMMemFill(void *q, void *svm_ptr, const void *pattern, size_t p
 	if (avail > 0) {
 		if (!pattern || pattern_size == 0 || size > avail || (size % pattern_size) != 0)
 			return CL_INVALID_VALUE;
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
 		for (size_t off = 0; off < size; off += pattern_size)
 			memcpy((uint8_t *)svm_ptr + off, pattern, pattern_size);
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		return complete_cpu_command(q, ev);
 	}
 	typedef cl_int (*fn_t)(void *, void *, const void *, size_t, size_t,
 			       cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_svm_mem_fill");
-	return fn ? fn(q, svm_ptr, pattern, pattern_size, size, nw, wl, ev)
+	return fn ? CB_CALL(fn, q, svm_ptr, pattern, pattern_size, size, nw, wl, ev)
 		  : CL_INVALID_OPERATION;
 }
 
+/* OS4 dispatches the three kernel argument setters without the global lock. */
 cl_int clSetKernelArg(void *kernel, cl_uint arg_index, size_t arg_size, const void *arg_value)
 {
 	pthread_mutex_lock(&g_lock);
@@ -1900,46 +2071,45 @@ cl_int clEnqueueNDRangeKernel(void *q, void *kernel, cl_uint work_dim,
 	}
 	pthread_mutex_unlock(&g_lock);
 	if (matched) {
+		cl_int rc = wait_cpu_inputs(nw, wl);
+		if (rc != CL_SUCCESS)
+			return rc;
 		execute_mfsr_kernel(&snap);
-		if (ev) *ev = NULL;
-		return CL_SUCCESS;
+		return complete_cpu_command(q, ev);
 	}
 	typedef cl_int (*fn_t)(void *, void *, cl_uint, const size_t *, const size_t *,
 			       const size_t *, cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_nd_range_kernel");
-	return fn ? fn(q, kernel, work_dim, global_work_offset, global_work_size,
+	return fn ? CB_CALL(fn, q, kernel, work_dim, global_work_offset, global_work_size,
 		       local_work_size, nw, wl, ev)
 		  : CL_INVALID_OPERATION;
 }
 
 cl_int clWaitForEvents(cl_uint num_events, void *const *event_list)
 {
-	if (num_events == 0 || !event_list)
-		return CL_SUCCESS;
-	int all_null = 1;
-	for (cl_uint i = 0; i < num_events; i++)
-		if (event_list[i])
-			all_null = 0;
-	if (all_null)
-		return CL_SUCCESS;
 	typedef cl_int (*fn_t)(cl_uint, void *const *);
 	fn_t fn = (fn_t)cb_sym("cb_wait_for_events");
-	return fn ? fn(num_events, event_list) : CL_SUCCESS;
+	return fn ? CB_CALL(fn, num_events, event_list) : CL_INVALID_OPERATION;
 }
 
 cl_int clReleaseEvent(void *ev)
 {
-	if (!ev)
-		return CL_SUCCESS;
 	typedef cl_int (*fn_t)(void *);
 	fn_t fn = (fn_t)cb_sym("cb_release_event");
-	return fn ? fn(ev) : CL_SUCCESS;
+	return fn ? CB_CALL(fn, ev) : CL_INVALID_OPERATION;
 }
 
 /* ==================== Standard OpenCL -> libCB.so Forwarders ==================== */
 
 typedef long (*cb_any_t)(long, long, long, long, long, long, long, long,
 			 long, long, long, long, long, long, long, long);
+
+cl_int clSetKernelExecInfo(void *kernel, cl_uint name, size_t size, const void *value)
+{
+	typedef cl_int (*fn_t)(void *, cl_uint, size_t, const void *);
+	fn_t fn = (fn_t)cb_sym("cb_set_kernel_exec_info");
+	return fn ? fn(kernel, name, size, value) : CL_INVALID_OPERATION;
+}
 
 #define FWD_CL(cl_name, cb_name)                                                        \
 	long cl_name(long a0, long a1, long a2, long a3, long a4, long a5,              \
@@ -1949,7 +2119,7 @@ typedef long (*cb_any_t)(long, long, long, long, long, long, long, long,
 		cb_any_t fn = (cb_any_t)cb_sym(#cb_name);                               \
 		if (!fn)                                                                \
 			return CL_INVALID_OPERATION;                                    \
-		return fn(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11,             \
+		return CB_CALL(fn, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11,    \
 			  a12, a13, a14, a15);                                          \
 	}
 
@@ -1961,8 +2131,6 @@ FWD_CL(clGetDeviceInfo, cb_get_device_info)
 FWD_CL(clCreateSubDevices, cb_create_sub_devices)
 FWD_CL(clRetainDevice, cb_retain_device)
 FWD_CL(clReleaseDevice, cb_release_device)
-FWD_CL(clCreateContext, cb_create_context)
-FWD_CL(clCreateContextFromType, cb_create_context_from_type)
 FWD_CL(clRetainContext, cb_retain_context)
 FWD_CL(clGetContextInfo, cb_get_context_info)
 FWD_CL(clCreateCommandQueue, cb_create_command_queue)
@@ -1986,7 +2154,6 @@ FWD_CL(clCreateSamplerWithProperties, cb_create_sampler_with_properties)
 FWD_CL(clRetainSampler, cb_retain_sampler)
 FWD_CL(clReleaseSampler, cb_release_sampler)
 FWD_CL(clGetSamplerInfo, cb_get_sampler_info)
-FWD_CL(clCreateProgramWithSource, cb_create_program_with_source)
 FWD_CL(clCreateProgramWithBuiltInKernels, cb_create_program_with_builtinkernels)
 FWD_CL(clCreateProgramWithIL, cb_create_program_with_il)
 FWD_CL(clRetainProgram, cb_retain_program)
@@ -1999,7 +2166,7 @@ FWD_CL(clGetProgramBuildInfo, cb_get_program_build_info)
 FWD_CL(clCreateKernelsInProgram, cb_create_kernels_in_program)
 FWD_CL(clCloneKernel, cb_clone_kernel)
 FWD_CL(clRetainKernel, cb_retain_kernel)
-FWD_CL(clSetKernelExecInfo, cb_set_kernel_exec_info)
+
 FWD_CL(clGetKernelInfo, cb_get_kernel_info)
 FWD_CL(clGetKernelArgInfo, cb_get_kernel_arg_info)
 FWD_CL(clGetKernelWorkGroupInfo, cb_get_kernel_work_group_info)

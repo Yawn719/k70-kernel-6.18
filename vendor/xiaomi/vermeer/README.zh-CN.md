@@ -122,7 +122,13 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 `verify-boot` 将两个库与本轮编译结果逐字节比较。同一版本的 `camera.xiaomi.so` 在构建时检查输入与输出 SHA-256，仅移除覆盖层对录像防抖参数的清零，保留 0x8004 兼容路径的模式选择。校验还会检查 HAL 哈希与本轮 QC2 库。实机检查 0.6× 横竖屏预览、成片四边直线及颜色，切换 1× 和防畸变开关后复测，并检查首次与再次启动的预览帧间隔。
 
-OS4.0.2.0 保留原厂 `CameraMode::canDoSr()` 变焦判断与 ArcSoft 多帧超分插件（`libarcsoft_mf_superresolution.so`）。在无 `/dev/kgsl-3d0` 的 Route-B 内核上，原厂 `libOpenCL.so` 经 `libCB.so`/`libgsl.so` 退化为 stub-GPU 模式，所有 OpenCL kernel 静默空操作并输出全零 Y 平面，而 CPU 侧 UV 正常，导致 1.4× 及以上超分成片极暗且发紫；同时 ArcSoft 先通过 `libvndksupport.so` 加载 `libOpenCL.so`，并在无 GPU 设备时直接返回初始化失败。覆盖层编译并绑定同名 `/vendor/lib64/libOpenCL.so` 适配层（沿用 `libSNPE.so` 的 `same_process_hal_file` 标签）：非超分调用原样转发到 `libCB.so`，仅对两个校验大小和 SHA-256 精确匹配的 OS4.0.2.0 ArcSoft MFSR 二进制在 CPU 侧执行 Y 平面金字塔去噪、细节融合与上采样。`verify-boot` 会与本轮编译产物逐字节比对。实机需对比 1.3×、1.4×、2×、5×、10× 的成片亮度、色彩、细节、Y/UV 对齐与处理时间，并复测 HDR、夜景及连拍。
+OS4.0.2.0 保留原厂 `CameraMode::canDoSr()` 变焦判断与 ArcSoft 多帧超分插件（`libarcsoft_mf_superresolution.so`）。在无 `/dev/kgsl-3d0` 的 Route-B 内核上，原厂 `libOpenCL.so` 经 `libCB.so`/`libgsl.so` 退化为 stub-GPU 模式，所有 OpenCL kernel 静默空操作并输出全零 Y 平面，而 CPU 侧 UV 正常，导致 1.4× 及以上超分成片极暗且发紫；同时 ArcSoft 先通过 `libvndksupport.so` 加载 `libOpenCL.so`，并在无 GPU 设备时直接返回初始化失败。覆盖层编译并绑定同名 `/vendor/lib64/libOpenCL.so` 适配层（沿用 `libSNPE.so` 的 `same_process_hal_file` 标签）：转发到 `libCB.so` 时沿用该版原厂分派层的全局锁约定，三个内核参数设置接口直接转发，仅对两个校验大小和 SHA-256 精确匹配的 OS4.0.2.0 ArcSoft MFSR 二进制在 CPU 侧执行 Y 平面金字塔去噪、细节融合与上采样。`verify-boot` 会与本轮编译产物逐字节比对。实机需对比 1.3×、1.4×、2×、5×、10× 的成片亮度、色彩、细节、Y/UV 对齐与处理时间，并复测 HDR、夜景及连拍。
+
+OS4.0.2.0 的 `clCreateProgramWithSource` 通过专用入口适配 libCB 的七参数接口。CPU 超分命令同步等待显式前置事件，调用方请求完成事件时使用原厂队列的 marker。该事件的时间戳只反映 marker，不代表 CPU 算法耗时。回归时在原厂相机重复「录像 → 停止 → 拍照」至少五轮，分别记录切换到预览首帧、按快门到相册可打开原图的耗时。先在 5×、10× 连拍，再切回 1× 和 2×，覆盖拍完立即切回录像、连续拍照和重新打开相机。若出现长时间处理中，保留对应时段的相机服务和插件错误，注明时间、倍率、HDR 状态及是否仍能继续取景。有只读 ADB 授权时对照 `adb logcat -b crash -d` 和 `adb shell dumpsys media.camera` 的时间，检查是否出现 `CS_HAL_FRAME_ERROR` 和 `CS_HAL_PROVIDER_DEAD`。相机 ID 不能直接换算成拍摄倍率。
+
+OS4.0.2.0.XNKCNXM 原厂相机后置普通拍照（Sat，`0x8001`）通过同版 ODM 的 `/etc/camera/xiaomi/mivivendorstreamconfig.json` 选择 YUV 多帧 HDR。仅将该模式的 `FeatureMask` 从 `0x1f6` 调为 `0x176`，清除 RAW HDR 位，保留 YUV HDR、超分、HDR-SR 和夜景位。未改曝光补偿和包围曝光值。YUV 合成的高光、暗部和运动表现需与实拍对照。其他使用 `/lib64/libarcsoft_qnnhtp.so` 的路径保留无效 CDSP 句柄释放修复。
+
+构建时分别核对两个 ODM 输入和输出的 SHA-256，`verify-boot` 将覆盖层文件与本次输入生成的结果逐字节比较。启动时核对已挂载 ODM 文件的长度和哈希以及两侧 SELinux 标签后绑定。其他 ROM 版本不安装。回归时用后置 1× 和 1.2× 对准明暗反差大的场景，分别测试 HDR 自动、开启（若可选）和关闭，锁定相同取景和测光位置，连续拍摄并逐张检查窗外亮部纹理、室内阴影及移动主体。检查本轮拍摄时间段的 `MiCam_Debug_MiviErrorInfoDump.txt`，确认普通拍照没有再报 `rawhdr init result: 44`，相机服务没有重启，再复测高倍率及录像切换。
 
 录像回归需在原厂相机以 1× 1080p30 轻晃录制并回放，检查颜色、流畅度和防抖，再覆盖 0.6×、前摄、60 fps 和 4K。已授权的 root 调试机可在录制前从仓库根运行 `adb shell sh -s < vendor/xiaomi/vermeer/scripts/camera_buffers.sh`。脚本按 DMA-BUF inode 对照相机服务与硬件编码器，仅读取元数据。`codec-only` 表示该次采样时只有编码器持有该缓冲区，不能据此判断图像内容。
 

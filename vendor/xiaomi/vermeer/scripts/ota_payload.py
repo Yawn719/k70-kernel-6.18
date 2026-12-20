@@ -69,7 +69,8 @@ def _extract_payload(source, stage, names):
         path = pending.pop(name)
         info = fields(part[7][0])
         size, = info[1]
-        if not 0 < size <= (2 << 30 if name in (b"vendor", b"system") else 128 << 20):
+        limit = {b"vendor": 2 << 30, b"system": 2 << 30, b"odm": 3 << 30}
+        if not 0 < size <= limit.get(name, 128 << 20):
             raise ValueError(f"Invalid {name!r} partition size")
         with path.open("w+b") as image:
             for record in part[8]:

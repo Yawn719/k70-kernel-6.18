@@ -74,6 +74,8 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 
 两种输入都使用 `ROM_ZIP`。缓存目录 `OUT_DIR/rom-inputs/` 保存 `init_boot.img`、`vendor_boot.img`、`vendor.img` 和 `manifest.json`。重复构建核对 ZIP 成员大小、CRC 和缓存文件 SHA-256。输入不一致时改用新输出目录。校验只能发现损坏或混用，ROM 来源需另行确认。
 
+OS4.0.2.0.XNKCNXM 全量 OTA 首次构建或复用旧缓存时会临时解出 `odm.img`（额外约 2.1 GiB），缓存原厂 `libarcsoft_qnnhtp.so` 和 `mivivendorstreamconfig.json` 用于[后置 HDR 兼容处理](vendor/xiaomi/vermeer/README.zh-CN.md)。手动构建时将同版 `odm.img` 或从该镜像提取的这两个原始文件放到 `vendor.img` 同目录。缺少输入时构建会提示并跳过对应的修复。
+
 **已提取的镜像** 可用 `ROM_DIR=/path/to/images`，默认是仓库下的 `rom-images/`。使用同一 ROM 的原始 `vendor_boot.img`、`init_boot.img`，建议同时提供 `vendor.img`。配套提供两份启动镜像就会启用原厂首阶段挂载布局和 A/B 校验。复用全量 OTA 缓存时保留与 `vendor.img` 同目录的 `system-init.rc`，用于沿用该版本的系统 init 和 APEX 激活顺序。缺少此文件时使用随仓库提供的系统启动脚本。`ROM_ZIP` 与 `ROM_DIR`、`VENDOR_IMAGE`、`VENDOR_BOOT_BASE`、`INIT_BOOT_BASE` 互斥。
 
 ```bash

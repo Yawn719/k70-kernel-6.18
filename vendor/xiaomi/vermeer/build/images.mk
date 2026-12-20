@@ -80,6 +80,7 @@ $(opencl_lib): $(board)/hal/camera/opencl_mfsr.c $(board)/scripts/camera_compat.
 overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
 $(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(ldc_libs) $(opencl_lib) $(VENDOR_IMAGE) \
+		$(if $(VENDOR_IMAGE),$(wildcard $(dir $(VENDOR_IMAGE))odm.img $(dir $(VENDOR_IMAGE))libarcsoft_qnnhtp.so $(dir $(VENDOR_IMAGE))mivivendorstreamconfig.json)) \
 		$(board)/scripts/overlay.py $(board)/scripts/camera_compat.py $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
@@ -122,6 +123,7 @@ endif
 
 define verify_init
 	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" \
+		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") \
 		$(if $(rom_layout),--stock-init "$(INIT_BOOT_BASE)") $(args_$(1)) \
 		$(if $(args_$(1)),--symvers "$(symvers)") \
 		--boot-size $(BOOT_IMAGE_SIZE) "$(assets)/vermeer.dtb" "$(boot_overlay)" $(if $(VENDOR_BOOT_BASE),--base "$(VENDOR_BOOT_BASE)")

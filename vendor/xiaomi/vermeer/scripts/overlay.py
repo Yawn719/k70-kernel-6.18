@@ -3,6 +3,7 @@
 import argparse
 import filecmp
 import hashlib
+import os
 from functools import partial
 from pathlib import Path
 import shutil
@@ -11,7 +12,9 @@ import sys
 from tempfile import TemporaryDirectory
 import uuid
 
-from camera_compat import LIBRARIES, OPENCL_LIB, OS402, preserve_video_stabilization
+from camera_compat import (LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, fix_hdr_cleanup,
+                           preserve_video_stabilization, qnn_input, STREAM_CONFIG,
+                           stream_input, use_sat_yuv_hdr)
 
 BOARD = Path(__file__).resolve().parents[1]
 ASSETS = BOARD.parents[2] / "vermeer-assets"
@@ -476,6 +479,24 @@ def main(out, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, mod
         if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
             camera = root / 'camera.xiaomi.so'
             camera.write_bytes(preserve_video_stabilization(camera.read_bytes()))
+            config = stream_input(vendor_image)
+            if config is not None:
+                target = root / STREAM_CONFIG
+                subprocess.run(['cp', '-a', root / 'audio_effects.xml', target], check=True)
+                target.write_bytes(use_sat_yuv_hdr(config))
+                os.chown(target, 0, 0)
+                target.chmod(0o644)
+            else:
+                print('OS4 Sat YUV HDR selection omitted: no ODM stream config', file=sys.stderr)
+            qnn = qnn_input(vendor_image)
+            if qnn is not None:
+                target = root / 'lib64' / QNN_LIB
+                subprocess.run(['cp', '-a', root / 'com.qti.node.gpu.so', target], check=True)
+                target.write_bytes(fix_hdr_cleanup(qnn))
+                os.chown(target, 0, 0)
+                target.chmod(0o644)
+            else:
+                print('OS4 RAW HDR cleanup fix omitted: no ODM input', file=sys.stderr)
             for name in LIBRARIES:
                 target = root / 'lib64' / name
                 # Inherit the camera node's vendor_file label and mode.
