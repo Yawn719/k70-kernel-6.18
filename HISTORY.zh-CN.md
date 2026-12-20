@@ -23,6 +23,11 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### guest6b 实机复测
+
+- 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 170。运行 `d4cd52b2117b` 对应的 guest6b Debug，Build ID 匹配，设备上的五个来宾固件与同版 OTA 逐项核对 SHA-256 一致。完成内存交接和 RM 配置后，认证请求 0x5600000a 返回错误 8。交接前 `readback=match`，未进入初始化，复位请求返回未实现。qcrosvm 因 -22 退出，管理器的属性仍显示 running。
+- `auth_log=absent` 表示启动设备树未提供该诊断所需的日志描述。运行树和内核也无 RM 日志入口，本次无法取得 RM 拒绝认证的内部原因。同版原厂内核的 qcrosvm 运行结果仍缺实机对照。
+
 ### guest5b 实机复测与 guest6b RM 日志诊断
 
 - 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 169，guest5b Debug 的 Build ID 匹配，KernelSU 已加载。交接前 `readback=match`，认证请求仍返回 RM 错误 8，尚未进入初始化。复位请求返回未实现，qcrosvm 因 -22 退出。
