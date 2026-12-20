@@ -726,8 +726,17 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode, bool 
 		if (hlpm && mode == MI_LHBM_ON_WHITE_1000NIT)
 			ret = vermeer_n11_send_em_cycle_no51_locked(ctx,
 						cur_bl <= VERMEER_N11_3840PWM_DBV_THRESH);
-		if (!ret && hlpm)
-			ret = n11_hlpm_prefix(ctx, ctx->lp.applied);
+		if (!ret && hlpm) {
+			if (ctx->lp.applied == N11_DOZE_COVERED) {
+				static const struct n11_packet disp_on[] = {
+					{ 0x05, 1, { 0x29 } },
+				};
+
+				ret = n11_tx(ctx, disp_on, ARRAY_SIZE(disp_on), false);
+			}
+			if (!ret)
+				ret = n11_hlpm_prefix(ctx, ctx->lp.applied);
+		}
 		if (ret)
 			goto out;
 		for (i = hlpm ? 2 : 0; i < ARRAY_SIZE(seq); i++) {
@@ -1119,18 +1128,27 @@ static int n11_apply_doze_locked(struct vermeer_n11 *ctx)
 			{ 0x05, 1, { 0x29 } },
 		};
 
+		/* Restore emission before changing AOD/normal registers when uncovering. */
+		if (lp->applied == N11_DOZE_COVERED &&
+		    target != N11_DOZE_COVERED)
+			ret = n11_tx(ctx, disp_on, ARRAY_SIZE(disp_on), false);
 		/* Match the N11 DTBO sequence, including 0x39 and 0x65 after DBV. */
-		if (target)
-			ret = n11_enter_doze(ctx, dbv, false);
-		else
-			ret = n11_exit_doze(ctx, lp->applied, lp->fod_normal);
-		/* Zero AOD DBV alone only dims N11; blank emission while covered. */
+		if (!ret) {
+			if (target)
+				ret = n11_enter_doze(ctx, dbv, false);
+			else
+				ret = n11_exit_doze(ctx, lp->applied, lp->fod_normal);
+		}
+		/* Zero AOD DBV alone only dims N11; send HS 0x28 + 20ms while covered. */
 		if (!ret && target == N11_DOZE_COVERED &&
-		    lp->applied != N11_DOZE_COVERED)
-			ret = n11_tx(ctx, disp_off, ARRAY_SIZE(disp_off), true);
-		else if (!ret && lp->applied == N11_DOZE_COVERED &&
-			 target != N11_DOZE_COVERED)
-			ret = n11_tx(ctx, disp_on, ARRAY_SIZE(disp_on), true);
+		    lp->applied != N11_DOZE_COVERED) {
+			ret = n11_tx(ctx, disp_off, ARRAY_SIZE(disp_off), false);
+			if (!ret)
+				msleep(20);
+		}
+		if (target == N11_DOZE_COVERED || lp->applied == N11_DOZE_COVERED)
+			pr_info("K70DISP: cover %u->%u dbv=%u rc=%d\n",
+				lp->applied, target, dbv, ret);
 	}
 	if (ret) {
 		lp->retry = true;
