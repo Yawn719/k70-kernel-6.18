@@ -18,6 +18,7 @@
 #include <clocksource/arm_arch_timer.h>
 
 #include "../../../virt/gunyah/rsc_mgr.h"
+#include "guest_log.h"
 
 #define CPUSYS_BASE	0x80a00000
 #define CPUSYS_VMID	0x32
@@ -50,6 +51,7 @@ static struct task_struct *guest_worker;
 static const char *cleanup_phase;
 static size_t metadata_offset, metadata_size;
 static const char *readback = "none";
+static const char *auth_log = "none";
 
 struct guest_reply {
 	u32 id, error;
@@ -97,7 +99,7 @@ static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *att
 	return sysfs_emit(buf, "stage=%s done=%d rc=%d vm_status=%d writer_timeout=%d "
 			  "event_stage=%s os_status=%d app_status=%d shutdown_rc=%d dealloc_rc=%d "
 			  "mdt_offset=%zx mdt_size=%zu rpc=%08x rm_error=%08x reply_size=%zu "
-			  "cleanup=%s cleanup_rpc=%08x cleanup_error=%08x cleanup_size=%zu readback=%s\n",
+			  "cleanup=%s cleanup_rpc=%08x cleanup_error=%08x cleanup_size=%zu readback=%s auth_log=%s\n",
 			  READ_ONCE(phase), ended, ended ? result : -EINPROGRESS,
 			  READ_ONCE(vm_status), READ_ONCE(writer_timeout),
 			  READ_ONCE(event_phase), READ_ONCE(os_status), READ_ONCE(app_status),
@@ -106,7 +108,8 @@ static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *att
 			  READ_ONCE(boot_reply.id), READ_ONCE(boot_reply.error),
 			  READ_ONCE(boot_reply.size), cleanup ?: "none",
 			  READ_ONCE(cleanup_reply.id), READ_ONCE(cleanup_reply.error),
-			  READ_ONCE(cleanup_reply.size), READ_ONCE(readback));
+			  READ_ONCE(cleanup_reply.size), READ_ONCE(readback),
+			  READ_ONCE(auth_log));
 }
 static struct kobj_attribute boot_status = __ATTR(boot_status, 0400, boot_status_show, NULL);
 #else
@@ -415,7 +418,13 @@ static int load_rm_guest(struct device *dev, struct guest_image *image)
 	if (atomic_read(&requested) != PREPARING)
 		return -ECANCELED;
 	guest_phase("auth");
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	vermeer_guest_log_begin();
+#endif
 	ret = gunyah_rm_vm_authenticate(rm, CPUSYS_VMID, 1, &auth);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(auth_log, vermeer_guest_log_end());
+#endif
 	if (ret)
 		return ret;
 	if (atomic_read(&requested) != PREPARING)

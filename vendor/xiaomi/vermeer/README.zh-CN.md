@@ -163,7 +163,11 @@ OS4.0.2.0.XNKCNXM 原厂相机后置普通拍照（Sat，`0x8001`）通过同版
 
 1. `mdt_offset` 是签名元数据在预留区中的十六进制偏移，`mdt_size` 是十进制字节数。
 2. `rpc` 记录启动线程最后收到完整回复的请求号。只有 `rpc=5600000a` 时，`rm_error` 和 `reply_size` 才属于认证。请求号为零表示没有完整回复。错误码为十六进制，`00000006` 表示参数无效，`00000008` 表示校验失败。错误码为零时认证回复应为空，非空也会返回 `-22`。
-3. `cleanup` 指示最后执行的清理步骤。`cleanup_rpc`、`cleanup_error` 和 `cleanup_size` 单独记录清理期间最后一份完整回复。清理时的 `ffffffff` 表示该请求未实现。清理错误不会覆盖启动结果。
+3. `auth_log` 仅在旧版 RM 的认证调用前后读取启动设备树提供的日志区。调试版要求原厂 `qcom,tz-log` 的 `rmlog-address` 和 `rmlog-size` 指向两份树共同保留的 Gunyah 区域。状态最多检查认证期间新增的最后 4 KiB，可能包含并发消息，结合 `rm_error` 判断。
+   - `pil`、`request`、`parcel`、`elf`、`dtb`、`map` 分别提示 PIL 认证、请求截断、内存借出、镜像段、来宾设备树、镜像映射相关消息。
+   - `none` 表示未执行，`absent` 表示缺少日志描述，`invalid` 表示描述无效，`outside` 表示预留区范围校验失败，`unmapped` 表示映射失败，`header` 表示日志头的长度超出映射边界。
+   - `quiet` 表示可读长度没有增长，`busy` 表示复制过程中可读长度变化，`nomem` 表示分配失败，`other` 表示新增内容未命中已知类别。
+4. `cleanup` 指示最后执行的清理步骤。`cleanup_rpc`、`cleanup_error` 和 `cleanup_size` 单独记录清理期间最后一份完整回复。清理时的 `ffffffff` 表示该请求未实现。清理错误不会覆盖启动结果。
 
 
 调试版的 `boot_status` 只保存本次开机的状态，权限为 0400。`done=1` 时 `rc` 才是工作线程的最终结果。`writer_timeout=1` 表示调用方等待超时，后台操作可能仍在进行。`stage` 显示当前或最后执行的步骤，包括请求固件（`firmware`）、加载分段（`mdt`）、PAS 认证（`auth`）、等待来宾就绪（`ready`）、查询资源（`resources`）和请求启动（`start`）。`vm_status` 是收到的最后一条来宾状态，-1 表示尚未收到，2 为就绪，3 为运行，8 为初始化失败，9 为退出。

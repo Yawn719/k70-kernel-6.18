@@ -8,6 +8,8 @@
 #include <asm/memory.h>
 #include <asm/setup.h>
 
+#include "guest_log.h"
+
 #ifdef CONFIG_XIAOMI_VERMEER_VENDOR_BOOT
 /* The selected FDT must outlive init memory. */
 static u8 vermeer_ufs_fdt[SZ_256K] __aligned(8);
@@ -256,6 +258,7 @@ bool __init arm64_override_fdt(void **virt, phys_addr_t *phys)
 		return false;
 	}
 
+	vermeer_guest_log_init(*virt, vermeer_ufs_fdt);
 	*virt = vermeer_ufs_fdt;
 	*phys = __pa_symbol(vermeer_ufs_fdt);
 	pr_info("Vermeer: using Vermeer board DTB\n");

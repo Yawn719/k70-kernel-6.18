@@ -51,6 +51,7 @@ obj-y += mi_memory.o
 endif
 ifeq ($(CONFIG_GUNYAH)$(CONFIG_QCOM_SCM)$(CONFIG_QCOM_MDT_LOADER),yyy)
 obj-y += cpusys_vm.o
+obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += guest_log.o
 endif
 ifeq ($(CONFIG_GUNYAH),y)
 obj-y += gh_legacy.o gh_call.o

@@ -732,6 +732,92 @@ int main(void)
 }
 ''')
 
+    def test_guest_auth_log(self):
+        code = r'''
+#include <assert.h>
+#include <libfdt.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint32_t u32;
+#define __init
+#define __ro_after_init
+#define __iomem
+#define SZ_4K 4096
+#define SZ_256K (256 * 1024)
+#define IS_ALIGNED(a,b) (!((a) % (b)))
+#define min_t(t,a,b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define kmalloc(n,f) malloc(n)
+#define kfree_sensitive free
+static u32 data[1024];
+static int mapped;
+#define ioremap(a,n) (assert((a) == 0x809ff000 && (n) == sizeof(data)), mapped++, data)
+#define iounmap(p) (assert((p) == data && mapped == 1), mapped--)
+#define readl(p) (*(u32 *)(p))
+static void memcpy_fromio(void *dst, const void *p, size_t n)
+{
+    assert(mapped && p >= (void *)(data + 2) && p + n <= (void *)(data + 1024));
+    memcpy(dst, p, n);
+}
+''' + (BOARD / 'guest_log.c').read_text().split('#include "guest_log.h"')[1]
+        run_c(code + r'''
+static int hyp(void *tree, const char *name)
+{
+    assert(!fdt_create_empty_tree(tree, 4096));
+    int parent = fdt_add_subnode(tree, 0, "reserved-memory");
+    int n = fdt_add_subnode(tree, parent, name);
+    fdt32_t reg[] = {0, cpu_to_fdt32(0x80000000), 0, cpu_to_fdt32(0xa00000)};
+    assert(!fdt_setprop(tree, n, "reg", reg, sizeof(reg)));
+    return n;
+}
+int main(void)
+{
+    char outer[4096] __attribute__((aligned(8))), inner[4096] __attribute__((aligned(8)));
+    int a = hyp(outer, "gunyah_hyp_region@80000000");
+    int b = hyp(inner, "hyp-region@80000000");
+    assert(!fdt_setprop_empty(outer, a, "no-map"));
+    int n = fdt_add_subnode(outer, 0, "tz-log");
+    assert(!fdt_setprop_string(outer, n, "compatible", "qcom,tz-log"));
+#define PROBE(s) do { vermeer_guest_log_init(outer, inner); vermeer_guest_log_begin(); \
+    assert(!strcmp(vermeer_guest_log_end(), s) && !mapped); } while (0)
+    PROBE("absent");
+    assert(!fdt_setprop_u32(outer, n, "rmlog-address", 0xfffff000));
+    PROBE("invalid");
+    assert(!fdt_setprop_u32(outer, n, "rmlog-size", sizeof(data)));
+    PROBE("outside");
+    assert(!fdt_setprop_u32(outer, n, "rmlog-address", 0x809ff000));
+    PROBE("outside");
+    assert(!fdt_setprop_empty(inner, b, "no-map"));
+    assert(!fdt_setprop_string(outer, n, "status", "disabled"));
+    PROBE("invalid");
+    assert(!fdt_delprop(outer, n, "status"));
+    assert(!fdt_setprop_u32(outer, n, "rmlog-size", 8192));
+    PROBE("outside");
+    assert(!fdt_setprop_u32(outer, n, "rmlog-size", sizeof(data)));
+    data[1] = sizeof(data);
+    PROBE("header");
+    data[0] = 0xdeadbeef;
+    data[1] = 4;
+    PROBE("quiet");
+    vermeer_guest_log_begin();
+    char *payload = (char *)(data + 2);
+    memcpy(payload + 4, "pil_auth failed", 15);
+    data[1] = 19;
+    assert(!strcmp(vermeer_guest_log_end(), "pil") && !mapped);
+    vermeer_guest_log_begin();
+    data[1] = 22;
+    assert(!strcmp(vermeer_guest_log_end(), "other") && !mapped);
+    vermeer_guest_log_begin();
+    data[1] = 0;
+    assert(!strcmp(vermeer_guest_log_end(), "quiet") && !mapped);
+    vermeer_guest_log_begin();
+    data[1] = sizeof(data);
+    assert(!strcmp(vermeer_guest_log_end(), "header") && !mapped);
+    char msg[] = "abc\0Error: invalid dtb header at index 1";
+    assert(!strcmp(classify_log(msg, sizeof(msg)-1), "dtb"));
+}
+''', fdt=True)
+
     def test_guest_debug_status(self):
         code = r'''
 #include <assert.h>
