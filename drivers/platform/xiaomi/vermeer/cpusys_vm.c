@@ -29,12 +29,15 @@ static DECLARE_COMPLETION(done);
 enum boot_state { IDLE, PREPARING, STARTING, ABANDONED };
 static atomic_t requested = ATOMIC_INIT(IDLE);
 static int result;
-static bool ready_ok;
+enum guest_state { DISARMED, WAIT_READY, GUEST_READY, GUEST_FAILED };
+static atomic_t guest_state = ATOMIC_INIT(DISARMED);
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 /* Keep the first failing operation across cleanup and early log rollover. */
 static const char *phase = "idle";
-static int vm_status = -1;
+static int vm_status = -1, os_status = -1, app_status = -1;
+static const char *event_phase = "none";
+static int shutdown_rc = -ENODATA, dealloc_rc = -ENODATA;
 static bool finished, writer_timeout;
 
 static void guest_phase(const char *name)
@@ -46,9 +49,12 @@ static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *att
 {
 	bool ended = smp_load_acquire(&finished);
 
-	return sysfs_emit(buf, "stage=%s done=%d rc=%d vm_status=%d writer_timeout=%d\n",
+	return sysfs_emit(buf, "stage=%s done=%d rc=%d vm_status=%d writer_timeout=%d "
+			  "event_stage=%s os_status=%d app_status=%d shutdown_rc=%d dealloc_rc=%d\n",
 			  READ_ONCE(phase), ended, ended ? result : -EINPROGRESS,
-			  READ_ONCE(vm_status), READ_ONCE(writer_timeout));
+			  READ_ONCE(vm_status), READ_ONCE(writer_timeout),
+			  READ_ONCE(event_phase), READ_ONCE(os_status), READ_ONCE(app_status),
+			  READ_ONCE(shutdown_rc), READ_ONCE(dealloc_rc));
 }
 static struct kobj_attribute boot_status = __ATTR(boot_status, 0400, boot_status_show, NULL);
 #else
@@ -63,14 +69,28 @@ static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 	    le16_to_cpu(msg->vmid) != CPUSYS_VMID)
 		return NOTIFY_DONE;
 
+	/* RM dispatches notifications serially. Ignore stale events before
+	 * AUTH_AND_RESET and latch a failure even if READY arrives later.
+	 */
+	if (atomic_read(&guest_state) == DISARMED || atomic_read(&guest_state) == GUEST_FAILED)
+		return NOTIFY_DONE;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(event_phase, READ_ONCE(phase));
 	WRITE_ONCE(vm_status, msg->vm_status);
+	WRITE_ONCE(os_status, msg->os_status);
+	WRITE_ONCE(app_status, le16_to_cpu(msg->app_status));
 #endif
 	switch (msg->vm_status) {
 	case GUNYAH_RM_VM_STATUS_READY:
+		if (atomic_cmpxchg(&guest_state, WAIT_READY, GUEST_READY) == WAIT_READY)
+			complete(&ready);
+		break;
 	case GUNYAH_RM_VM_STATUS_INIT_FAILED:
 	case GUNYAH_RM_VM_STATUS_EXITED:
-		WRITE_ONCE(ready_ok, msg->vm_status == GUNYAH_RM_VM_STATUS_READY);
+	case GUNYAH_RM_VM_STATUS_RESETTING:
+	case GUNYAH_RM_VM_STATUS_RESET:
+	case GUNYAH_RM_VM_STATUS_RESET_FAILED:
+		atomic_set(&guest_state, GUEST_FAILED);
 		complete(&ready);
 		break;
 	}
@@ -89,8 +109,9 @@ static bool guest_region(struct resource *res)
 	       resource_size(res) == SZ_4M;
 }
 
-static int load_guest(struct device *dev)
+static int load_guest(struct device *dev, bool *pas_initialized)
 {
+	struct qcom_scm_pas_metadata metadata = {};
 	const struct firmware *fw;
 	struct resource res;
 	void *base;
@@ -111,9 +132,16 @@ static int load_guest(struct device *dev)
 		ret = -ENOMEM;
 		goto release;
 	}
+	/* Keep the DMA metadata alive through authentication, as in qcom_q6v5_pas.
+	 * Track PAS ownership separately from loading the split segments.
+	 */
+	guest_phase("pas_init");
+	ret = qcom_mdt_pas_init(dev, fw, CPUSYS_MDT, CPUSYS_PAS, res.start, &metadata);
+	if (ret)
+		goto unmap;
+	*pas_initialized = true;
 	guest_phase("mdt");
-	ret = qcom_mdt_load(dev, fw, CPUSYS_MDT, CPUSYS_PAS, base,
-			    res.start, SZ_4M, NULL);
+	ret = qcom_mdt_load_no_init(dev, fw, CPUSYS_MDT, base, res.start, SZ_4M, NULL);
 	if (ret) {
 		dev_err(dev, "cpusys_vm: MDT load failed (%d)\n", ret);
 		goto unmap;
@@ -124,11 +152,13 @@ static int load_guest(struct device *dev)
 	 * Keep the mapping until secure firmware finishes authentication.
 	 */
 	guest_phase("auth");
+	atomic_set(&guest_state, WAIT_READY);
 	wmb();
 	ret = qcom_scm_pas_auth_and_reset(CPUSYS_PAS);
 	if (ret)
 		dev_err(dev, "cpusys_vm: PAS authentication failed (%d)\n", ret);
 unmap:
+	qcom_scm_pas_metadata_release(&metadata);
 	memunmap(base);
 release:
 	release_firmware(fw);
@@ -157,7 +187,8 @@ static int start_guest(void *unused)
 {
 	struct gunyah_rm_hyp_resources *resources = NULL;
 	struct device *dev = gunyah_rm_get(rm);
-	int ret;
+	bool pas_initialized = false;
+	int ret, cleanup;
 
 	guest_phase("notifier");
 	ret = gunyah_rm_notifier_register(rm, &vm_nb);
@@ -171,15 +202,15 @@ static int start_guest(void *unused)
 		ret = -ETIMEDOUT;
 		goto dealloc;
 	}
-	ret = load_guest(dev);
+	ret = load_guest(dev, &pas_initialized);
 	if (ret)
-		goto dealloc;
+		goto shutdown;
 	guest_phase("ready");
 	if (!wait_for_completion_timeout(&ready, msecs_to_jiffies(3000))) {
 		ret = -ETIMEDOUT;
 		goto shutdown;
 	}
-	if (!READ_ONCE(ready_ok)) {
+	if (atomic_read(&guest_state) != GUEST_READY) {
 		ret = -EIO;
 		goto shutdown;
 	}
@@ -192,7 +223,8 @@ static int start_guest(void *unused)
 	set_time_base();
 	/* Never initiate a late start after the caller abandoned preparation. */
 	guest_phase("commit");
-	if (atomic_cmpxchg(&requested, PREPARING, STARTING) != PREPARING || !READ_ONCE(ready_ok)) {
+	if (atomic_cmpxchg(&requested, PREPARING, STARTING) != PREPARING ||
+	    atomic_read(&guest_state) != GUEST_READY) {
 		ret = -ECANCELED;
 		goto shutdown;
 	}
@@ -201,12 +233,23 @@ static int start_guest(void *unused)
 	if (!ret)
 		goto unregister;
 shutdown:
-	if (qcom_scm_pas_shutdown(CPUSYS_PAS)) {
-		pr_err("cpusys_vm: PAS shutdown failed, retaining VMID\n");
+	if (!pas_initialized)
+		goto dealloc;
+	cleanup = qcom_scm_pas_shutdown(CPUSYS_PAS);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(shutdown_rc, cleanup);
+#endif
+	if (cleanup) {
+		pr_err("cpusys_vm: PAS shutdown failed (%d), retaining VMID\n", cleanup);
 		goto unregister;
 	}
 dealloc:
-	gunyah_rm_dealloc_vmid(rm, CPUSYS_VMID);
+	cleanup = gunyah_rm_dealloc_vmid(rm, CPUSYS_VMID);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(dealloc_rc, cleanup);
+#endif
+	if (cleanup)
+		pr_err("cpusys_vm: VMID deallocation failed (%d)\n", cleanup);
 unregister:
 	gunyah_rm_notifier_unregister(rm, &vm_nb);
 out:

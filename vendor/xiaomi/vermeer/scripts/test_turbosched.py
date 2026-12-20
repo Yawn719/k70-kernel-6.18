@@ -158,8 +158,9 @@ int main(void)
 struct device {};
 struct gunyah_rm_hyp_resources {};
 enum { PREPARING = 1, STARTING, ABANDONED };
-enum { OK, ALLOC, AUTH, TIMEOUT, FAILED, RESOURCES, CANCEL, START, SHUTDOWN };
-static int requested, result, ready_ok, scenario, starts, stops, frees, registered, finished;
+enum { OK, ALLOC, PAS_INIT, AUTH, TIMEOUT, FAILED, RESOURCES, CANCEL, RESET, START, SHUTDOWN };
+enum { GUEST_READY, GUEST_FAILED };
+static int requested, result, guest_state, scenario, starts, stops, frees, registered, finished;
 static struct device mock_device;
 #define rm NULL
 #define gunyah_rm_get(r) (&mock_device)
@@ -167,16 +168,17 @@ static struct device mock_device;
 #define gunyah_rm_notifier_register(r,b) (++registered,0)
 #define gunyah_rm_notifier_unregister(r,b) (--registered)
 #define gunyah_rm_alloc_vmid(r,v) (scenario == ALLOC ? -EBUSY : 0)
-#define gunyah_rm_dealloc_vmid(r,v) (++frees)
+#define gunyah_rm_dealloc_vmid(r,v) (++frees, 0)
 #define guest_phase(s) ((void)0)
-#define load_guest(d) (assert((d) == &mock_device), scenario == AUTH ? -EACCES : 0)
+#define load_guest(d,p) (assert((d) == &mock_device), *(p) = scenario != PAS_INIT, \
+                         scenario == AUTH || scenario == PAS_INIT ? -EACCES : 0)
 #define wait_for_completion_timeout(c,t) (scenario != TIMEOUT)
 #define READ_ONCE(v) (v)
 #define atomic_read(p) (*(p))
 #define atomic_cmpxchg(p,a,b) __sync_val_compare_and_swap(p,a,b)
 #define gunyah_rm_get_hyp_resources(r,v,p) (scenario == RESOURCES ? -EBADMSG : 0)
 #define kfree free
-#define set_time_base() do { if (scenario == CANCEL) requested = ABANDONED; } while (0)
+#define set_time_base() do { if (scenario == CANCEL) requested = ABANDONED; if (scenario == RESET) guest_state = GUEST_FAILED; } while (0)
 #define gunyah_rm_vm_start(r,v) (++starts, scenario == START ? -EIO : 0)
 #define qcom_scm_pas_shutdown(p) (++stops, scenario == SHUTDOWN)
 #define pr_err(...) ((void)0)
@@ -187,15 +189,15 @@ static struct device mock_device;
 int main(void)
 {
     for (scenario = OK; scenario <= SHUTDOWN; scenario++) {
-        ready_ok = scenario != FAILED && scenario != SHUTDOWN;
+        guest_state = scenario == FAILED || scenario == SHUTDOWN ? GUEST_FAILED : GUEST_READY;
         requested = PREPARING;
         starts = stops = frees = finished = 0;
         start_guest(NULL);
         assert(!registered && finished == 1);
         assert((scenario == OK) == (result == 0));
         assert(starts == (scenario == OK || scenario == START));
-        assert(stops == (scenario >= TIMEOUT));
-        assert(frees == (scenario >= AUTH && scenario != SHUTDOWN));
+        assert(stops == (scenario >= AUTH));
+        assert(frees == (scenario >= PAS_INIT && scenario != SHUTDOWN));
     }
 }
 ''')
@@ -404,41 +406,52 @@ static int mapped, published;
 #define guest_phase(s) (stage = (s))
 #define wmb() (published = 1)
 #define memunmap(p) (mapped = 0)
-#define qcom_mdt_load(d,f,n,id,b,a,s,c) (assert((id) == 0x23 && (f) == &image), mdt)
-#define qcom_scm_pas_auth_and_reset(id) (assert((id) == 0x23 && mapped && published), calls++, auth)
+struct qcom_scm_pas_metadata { int live; };
+static int init_error, drops, guest_state;
+enum { WAIT_READY = 1 };
+#define atomic_set(p,v) (*(p) = (v))
+#define qcom_mdt_pas_init(d,f,n,id,a,c) (assert((id) == 0x23 && (f) == &image), (c)->live = 1, init_error)
+#define qcom_scm_pas_metadata_release(c) (assert((c)->live && mapped), (c)->live = 0, drops++)
+#define qcom_mdt_load_no_init(d,f,n,b,a,s,c) (assert(metadata.live && *pas_initialized), mdt)
+#define qcom_scm_pas_auth_and_reset(id) (assert((id) == 0x23 && mapped && published && metadata.live && guest_state == WAIT_READY), calls++, auth)
 #define dev_err(...)
 ''' + extract('cpusys_vm.c', 'static bool guest_region(', 'static void set_time_base(')
         run_c(code + r'''
 int main(void)
 {
+    bool initialized = false;
     available = 0;
-    assert(load_guest(NULL) == -ENODEV);
+    assert(load_guest(NULL, &initialized) == -ENODEV);
     available = 1;
     nomap = 0;
-    assert(load_guest(NULL) == -ENODEV);
+    assert(load_guest(NULL, &initialized) == -ENODEV);
     nomap = 1;
     bad_address = 1;
-    assert(load_guest(NULL) == -ENODEV);
+    assert(load_guest(NULL, &initialized) == -ENODEV);
     bad_address = 0;
     region.start++;
-    assert(load_guest(NULL) == -ENODEV);
+    assert(load_guest(NULL, &initialized) == -ENODEV);
     region.start--;
     region.size--;
-    assert(load_guest(NULL) == -ENODEV);
+    assert(load_guest(NULL, &initialized) == -ENODEV);
     region.size++;
     missing = -ENOENT;
-    assert(load_guest(NULL) == -ENOENT && !calls && !releases);
+    assert(load_guest(NULL, &initialized) == -ENOENT && !calls && !releases);
     assert(!strcmp(stage, "firmware"));
     missing = 0;
+    init_error = -EIO;
+    assert(load_guest(NULL, &initialized) == -EIO && !initialized && !calls && drops == 1);
+    assert(!strcmp(stage, "pas_init") && !mapped);
+    init_error = 0;
     mdt = -EINVAL;
-    assert(load_guest(NULL) == -EINVAL && !calls && releases == 1);
+    assert(load_guest(NULL, &initialized) == -EINVAL && !calls && releases == 2 && initialized && drops == 2);
     assert(!strcmp(stage, "mdt") && !mapped && !published);
     mdt = 0;
     auth = -EACCES;
-    assert(load_guest(NULL) == -EACCES && calls == 1 && releases == 2);
+    assert(load_guest(NULL, &initialized) == -EACCES && calls == 1 && releases == 3 && drops == 3);
     assert(!strcmp(stage, "auth") && !mapped);
     auth = 0;
-    assert(!load_guest(NULL) && calls == 2 && releases == 3);
+    assert(!load_guest(NULL, &initialized) && calls == 2 && releases == 4 && drops == 4);
 }
 ''')
 
@@ -497,31 +510,67 @@ int main(void)
 #define READ_ONCE(v) (v)
 #define WRITE_ONCE(v,x) ((v) = (x))
 #define smp_load_acquire(p) (*(p))
-#define sysfs_emit(buf,...) snprintf(buf, 128, __VA_ARGS__)
+#define sysfs_emit(buf,...) snprintf(buf, 256, __VA_ARGS__)
 struct kobject {};
 struct kobj_attribute { int mode; void *store; };
 #define __ATTR(n,m,r,w) {m,w}
-static int result;
-''' + extract('cpusys_vm.c', '#ifdef CONFIG_XIAOMI_VERMEER_DEBUG', 'static int vm_event(')
+static int result, completions;
+typedef int atomic_t;
+#define ATOMIC_INIT(v) (v)
+#define atomic_read(p) (*(p))
+#define atomic_set(p,v) (*(p) = (v))
+#define atomic_cmpxchg(p,a,b) __sync_val_compare_and_swap(p,a,b)
+#define complete(p) (++completions)
+#define le16_to_cpu(v) (v)
+#define CPUSYS_VMID 50
+#define NOTIFY_DONE 0
+#define GUNYAH_RM_NOTIFICATION_VM_STATUS 1
+enum { GUNYAH_RM_VM_STATUS_READY = 2, GUNYAH_RM_VM_STATUS_INIT_FAILED = 8,
+       GUNYAH_RM_VM_STATUS_EXITED, GUNYAH_RM_VM_STATUS_RESETTING,
+       GUNYAH_RM_VM_STATUS_RESET, GUNYAH_RM_VM_STATUS_RESET_FAILED };
+struct notifier_block {};
+struct gunyah_rm_vm_status_payload { int vmid, vm_status, os_status, app_status; };
+''' + extract('cpusys_vm.c', 'enum guest_state', 'static struct notifier_block vm_nb')
         run_c(code + r'''
 int main(void)
 {
-    char buf[128];
+    char buf[256];
+    struct gunyah_rm_vm_status_payload msg = {50, 2, 3, 65535};
     assert(boot_status.mode == 0400 && !boot_status.store);
     boot_status_show(NULL, NULL, buf);
     assert(strstr(buf, "stage=idle done=0") && strstr(buf, "vm_status=-1"));
     guest_phase("auth");
+    vm_event(NULL, 1, &msg);
+    assert(!completions && vm_status == -1);
+    guest_state = WAIT_READY;
+    msg.vmid++;
+    vm_event(NULL, 1, &msg);
+    msg.vmid--;
+    vm_event(NULL, 0, &msg);
+    assert(!completions);
+    vm_event(NULL, 1, &msg);
+    vm_event(NULL, 1, &msg);
+    assert(completions == 1 && guest_state == GUEST_READY);
+    msg.vm_status = 8;
+    vm_event(NULL, 1, &msg);
+    guest_phase("ready");
+    msg.vm_status = 2;
+    vm_event(NULL, 1, &msg);
+    assert(completions == 2 && guest_state == GUEST_FAILED);
     result = -EIO;
     writer_timeout = true;
     boot_status_show(NULL, NULL, buf);
-    assert(strstr(buf, "stage=auth done=0") && !strstr(buf, "rc=-5 "));
+    assert(strstr(buf, "stage=ready done=0") && !strstr(buf, "rc=-5 "));
     finished = true;
+    shutdown_rc = dealloc_rc = 0;
     boot_status_show(NULL, NULL, buf);
-    assert(!strcmp(buf, "stage=auth done=1 rc=-5 vm_status=-1 writer_timeout=1\n"));
-    guest_phase("start");
-    result = 0;
-    vm_status = 2;
-    boot_status_show(NULL, NULL, buf);
-    assert(strstr(buf, "stage=start done=1 rc=0 vm_status=2"));
+    assert(strstr(buf, "stage=ready done=1 rc=-5 vm_status=8 writer_timeout=1"));
+    assert(strstr(buf, "event_stage=auth os_status=3 app_status=65535 shutdown_rc=0 dealloc_rc=0"));
+    for (int i = 8; i <= 12; i++) {
+        guest_state = WAIT_READY;
+        msg.vm_status = i;
+        vm_event(NULL, 1, &msg);
+        assert(guest_state == GUEST_FAILED && vm_status == i);
+    }
 }
 ''')
