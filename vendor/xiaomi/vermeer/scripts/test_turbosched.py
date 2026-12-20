@@ -168,6 +168,7 @@ static struct device mock_device;
 #define gunyah_rm_notifier_unregister(r,b) (--registered)
 #define gunyah_rm_alloc_vmid(r,v) (scenario == ALLOC ? -EBUSY : 0)
 #define gunyah_rm_dealloc_vmid(r,v) (++frees)
+#define guest_phase(s) ((void)0)
 #define load_guest(d) (assert((d) == &mock_device), scenario == AUTH ? -EACCES : 0)
 #define wait_for_completion_timeout(c,t) (scenario != TIMEOUT)
 #define READ_ONCE(v) (v)
@@ -397,10 +398,14 @@ static int available = 1, nomap = 1, bad_address, missing, mdt, auth, calls, rel
 #define resource_size(r) ((r)->size)
 #define request_firmware(f,n,d) (*(f) = &image, missing)
 #define release_firmware(f) (assert((f) == &image), releases++)
-#define memremap(a,s,t) (&image)
-#define memunmap(p) ((void)0)
+#define memremap(a,s,t) (mapped = 1, &image)
+static const char *stage;
+static int mapped, published;
+#define guest_phase(s) (stage = (s))
+#define wmb() (published = 1)
+#define memunmap(p) (mapped = 0)
 #define qcom_mdt_load(d,f,n,id,b,a,s,c) (assert((id) == 0x23 && (f) == &image), mdt)
-#define qcom_scm_pas_auth_and_reset(id) (assert((id) == 0x23), calls++, auth)
+#define qcom_scm_pas_auth_and_reset(id) (assert((id) == 0x23 && mapped && published), calls++, auth)
 #define dev_err(...)
 ''' + extract('cpusys_vm.c', 'static bool guest_region(', 'static void set_time_base(')
         run_c(code + r'''
@@ -423,12 +428,15 @@ int main(void)
     region.size++;
     missing = -ENOENT;
     assert(load_guest(NULL) == -ENOENT && !calls && !releases);
+    assert(!strcmp(stage, "firmware"));
     missing = 0;
     mdt = -EINVAL;
     assert(load_guest(NULL) == -EINVAL && !calls && releases == 1);
+    assert(!strcmp(stage, "mdt") && !mapped && !published);
     mdt = 0;
     auth = -EACCES;
     assert(load_guest(NULL) == -EACCES && calls == 1 && releases == 2);
+    assert(!strcmp(stage, "auth") && !mapped);
     auth = 0;
     assert(!load_guest(NULL) && calls == 2 && releases == 3);
 }
@@ -475,5 +483,45 @@ int main(void)
     assert(cpusys_probe(&dev, NULL) == -ENOMEM && puts_count == 1);
     create_error = 0;
     assert(!cpusys_probe(&dev, NULL) && rm == &dev && files == 2 && puts_count == 1);
+}
+''')
+
+    def test_guest_debug_status(self):
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#define CONFIG_XIAOMI_VERMEER_DEBUG 1
+#define READ_ONCE(v) (v)
+#define WRITE_ONCE(v,x) ((v) = (x))
+#define smp_load_acquire(p) (*(p))
+#define sysfs_emit(buf,...) snprintf(buf, 128, __VA_ARGS__)
+struct kobject {};
+struct kobj_attribute { int mode; void *store; };
+#define __ATTR(n,m,r,w) {m,w}
+static int result;
+''' + extract('cpusys_vm.c', '#ifdef CONFIG_XIAOMI_VERMEER_DEBUG', 'static int vm_event(')
+        run_c(code + r'''
+int main(void)
+{
+    char buf[128];
+    assert(boot_status.mode == 0400 && !boot_status.store);
+    boot_status_show(NULL, NULL, buf);
+    assert(strstr(buf, "stage=idle done=0") && strstr(buf, "vm_status=-1"));
+    guest_phase("auth");
+    result = -EIO;
+    writer_timeout = true;
+    boot_status_show(NULL, NULL, buf);
+    assert(strstr(buf, "stage=auth done=0") && !strstr(buf, "rc=-5 "));
+    finished = true;
+    boot_status_show(NULL, NULL, buf);
+    assert(!strcmp(buf, "stage=auth done=1 rc=-5 vm_status=-1 writer_timeout=1\n"));
+    guest_phase("start");
+    result = 0;
+    vm_status = 2;
+    boot_status_show(NULL, NULL, buf);
+    assert(strstr(buf, "stage=start done=1 rc=0 vm_status=2"));
 }
 ''')

@@ -31,6 +31,30 @@ static atomic_t requested = ATOMIC_INIT(IDLE);
 static int result;
 static bool ready_ok;
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* Keep the first failing operation across cleanup and early log rollover. */
+static const char *phase = "idle";
+static int vm_status = -1;
+static bool finished, writer_timeout;
+
+static void guest_phase(const char *name)
+{
+	WRITE_ONCE(phase, name);
+}
+
+static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	bool ended = smp_load_acquire(&finished);
+
+	return sysfs_emit(buf, "stage=%s done=%d rc=%d vm_status=%d writer_timeout=%d\n",
+			  READ_ONCE(phase), ended, ended ? result : -EINPROGRESS,
+			  READ_ONCE(vm_status), READ_ONCE(writer_timeout));
+}
+static struct kobj_attribute boot_status = __ATTR(boot_status, 0400, boot_status_show, NULL);
+#else
+static inline void guest_phase(const char *name) { }
+#endif
+
 static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 {
 	const struct gunyah_rm_vm_status_payload *msg = data;
@@ -39,6 +63,9 @@ static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 	    le16_to_cpu(msg->vmid) != CPUSYS_VMID)
 		return NOTIFY_DONE;
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(vm_status, msg->vm_status);
+#endif
 	switch (msg->vm_status) {
 	case GUNYAH_RM_VM_STATUS_READY:
 	case GUNYAH_RM_VM_STATUS_INIT_FAILED:
@@ -69,29 +96,42 @@ static int load_guest(struct device *dev)
 	void *base;
 	int ret;
 
+	guest_phase("region");
 	if (!guest_region(&res))
 		return -ENODEV;
+	guest_phase("firmware");
 	ret = request_firmware(&fw, CPUSYS_MDT, dev);
 	if (ret) {
 		dev_err(dev, "cpusys_vm: firmware request failed (%d)\n", ret);
 		return ret;
 	}
+	guest_phase("map");
 	base = memremap(res.start, SZ_4M, MEMREMAP_WC);
 	if (!base) {
 		ret = -ENOMEM;
-	} else {
-		ret = qcom_mdt_load(dev, fw, CPUSYS_MDT, CPUSYS_PAS, base,
-				    res.start, SZ_4M, NULL);
-		memunmap(base);
+		goto release;
 	}
-	release_firmware(fw);
+	guest_phase("mdt");
+	ret = qcom_mdt_load(dev, fw, CPUSYS_MDT, CPUSYS_PAS, base,
+			    res.start, SZ_4M, NULL);
 	if (ret) {
 		dev_err(dev, "cpusys_vm: MDT load failed (%d)\n", ret);
-		return ret;
+		goto unmap;
 	}
+
+	/*
+	 * Publish the WC segment writes before handing the image to PAS.
+	 * Keep the mapping until secure firmware finishes authentication.
+	 */
+	guest_phase("auth");
+	wmb();
 	ret = qcom_scm_pas_auth_and_reset(CPUSYS_PAS);
 	if (ret)
 		dev_err(dev, "cpusys_vm: PAS authentication failed (%d)\n", ret);
+unmap:
+	memunmap(base);
+release:
+	release_firmware(fw);
 	return ret;
 }
 
@@ -119,9 +159,11 @@ static int start_guest(void *unused)
 	struct device *dev = gunyah_rm_get(rm);
 	int ret;
 
+	guest_phase("notifier");
 	ret = gunyah_rm_notifier_register(rm, &vm_nb);
 	if (ret)
 		goto out;
+	guest_phase("vmid");
 	ret = gunyah_rm_alloc_vmid(rm, CPUSYS_VMID);
 	if (ret)
 		goto unregister;
@@ -132,6 +174,7 @@ static int start_guest(void *unused)
 	ret = load_guest(dev);
 	if (ret)
 		goto dealloc;
+	guest_phase("ready");
 	if (!wait_for_completion_timeout(&ready, msecs_to_jiffies(3000))) {
 		ret = -ETIMEDOUT;
 		goto shutdown;
@@ -140,16 +183,20 @@ static int start_guest(void *unused)
 		ret = -EIO;
 		goto shutdown;
 	}
+	guest_phase("resources");
 	ret = gunyah_rm_get_hyp_resources(rm, CPUSYS_VMID, &resources);
 	if (ret)
 		goto shutdown;
 	kfree(resources);
+	guest_phase("time_base");
 	set_time_base();
 	/* Never initiate a late start after the caller abandoned preparation. */
+	guest_phase("commit");
 	if (atomic_cmpxchg(&requested, PREPARING, STARTING) != PREPARING || !READ_ONCE(ready_ok)) {
 		ret = -ECANCELED;
 		goto shutdown;
 	}
+	guest_phase("start");
 	ret = gunyah_rm_vm_start(rm, CPUSYS_VMID);
 	if (!ret)
 		goto unregister;
@@ -169,6 +216,9 @@ out:
 	else
 		pr_info("cpusys_vm: RM accepted secure start\n");
 	result = ret;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	smp_store_release(&finished, true);
+#endif
 	complete(&done);
 	return 0;
 }
@@ -191,6 +241,9 @@ static ssize_t boot_guestvm_store(struct kobject *kobj, struct kobj_attribute *a
 		return PTR_ERR(task);
 	}
 	if (!wait_for_completion_timeout(&done, msecs_to_jiffies(5000))) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		WRITE_ONCE(writer_timeout, true);
+#endif
 		atomic_cmpxchg(&requested, PREPARING, ABANDONED);
 		return -ETIMEDOUT;
 	}
@@ -228,6 +281,10 @@ static int cpusys_probe(struct auxiliary_device *adev, const struct auxiliary_de
 		kobject_put(dir);
 		return dev_err_probe(&adev->dev, ret, "cpusys_vm sysfs registration failed\n");
 	}
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (sysfs_create_file(dir, &boot_status.attr))
+		dev_warn(&adev->dev, "cpusys_vm: boot status unavailable\n");
+#endif
 	dev_info(&adev->dev, "cpusys_vm: secure loader registered\n");
 	return 0;
 }
