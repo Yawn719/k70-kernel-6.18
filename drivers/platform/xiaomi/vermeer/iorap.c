@@ -142,6 +142,12 @@ static struct profile *cache[MAX_PROFILES];
 static unsigned int next_slot;
 static unsigned long expires;
 
+/* Counters only. Do not expose paths, package names, UIDs or mappings. */
+static struct {
+	u64 versions, starts, saves, empty, expired, cancelled;
+	u64 sizes, misses, fetched, fetched_v3, invalid;
+} stats;
+
 static void record_pages(struct file *file, pgoff_t first, unsigned long count)
 {
 	unsigned int i;
@@ -343,6 +349,10 @@ static int stop_sampling(bool save)
 	if (save) {
 		sample_hot_pages();
 		ret = save_profile();
+		if (!ret)
+			stats.saves++;
+		else if (ret == -ENODATA)
+			stats.empty++;
 	}
 	release_samples();
 	return ret;
@@ -351,8 +361,10 @@ static int stop_sampling(bool save)
 static void expire_launch(struct work_struct *work)
 {
 	guard(mutex)(&control);
-	if (samples && time_after_eq(jiffies, expires))
+	if (samples && time_after_eq(jiffies, expires)) {
+		stats.expired++;
 		stop_sampling(false);
+	}
 }
 static DECLARE_DELAYED_WORK(timeout_work, expire_launch);
 
@@ -375,6 +387,7 @@ static int start_sampling(const struct launch *app)
 	if (!ret) {
 		ret = register_trace_android_vh_filemap_fault_start(on_fault, NULL);
 		if (!ret) {
+			stats.starts++;
 			expires = jiffies + 10 * HZ;
 			mod_delayed_work(system_wq, &timeout_work, 10 * HZ);
 			return 0;
@@ -398,6 +411,8 @@ static long launch_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (!uid_eq(current_euid(), GLOBAL_ROOT_UID) && __kuid_val(current_euid()) != 1000)
 		return -EPERM;
 	if (cmd == _IOR('L', 20, u32)) {
+		guard(mutex)(&control);
+		stats.versions++;
 		if (put_user(0x30000, (u32 __user *)arg))
 			return -EFAULT;
 		return 0;
@@ -417,9 +432,11 @@ static long launch_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 	if (copy_from_user(&app, timed ? &v3->app : &user->app, sizeof(app)))
 		return -EFAULT;
-	if (!app.package[0] || !memchr(app.package, 0, sizeof(app.package)) || app.uid < 10000)
-		return -EINVAL;
 	guard(mutex)(&control);
+	if (!app.package[0] || !memchr(app.package, 0, sizeof(app.package)) || app.uid < 10000) {
+		stats.invalid++;
+		return -EINVAL;
+	}
 	slot = slot_for(&app);
 	size = slot < 0 ? 0 : timed ? timed_cache[slot]->size : cache[slot]->size;
 	switch (cmd) {
@@ -439,8 +456,13 @@ static long launch_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case LB_CMD(6):
 		if (!samples || target.uid != app.uid || strcmp(target.package, app.package))
 			return -ENOENT;
+		if (cmd == LB_CMD(6))
+			stats.cancelled++;
 		return stop_sampling(cmd == LB_CMD(5));
 	case LB_CMD(7):
+		stats.sizes++;
+		if (slot < 0)
+			stats.misses++;
 		return put_user(size, &user->size);
 	case LB_CMD(8):
 		if (slot < 0)
@@ -449,9 +471,13 @@ static long launch_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			return -EFAULT;
 		if (capacity < size)
 			return -ENOSPC;
+		if (timed ? copy_to_user(v3, timed_cache[slot], size) :
+			    copy_to_user(user, cache[slot], size))
+			return -EFAULT;
+		stats.fetched++;
 		if (timed)
-			return copy_to_user(v3, timed_cache[slot], size) ? -EFAULT : 0;
-		return copy_to_user(user, cache[slot], size) ? -EFAULT : 0;
+			stats.fetched_v3++;
+		return 0;
 	default:
 		return -ENOTTY;
 	}
@@ -478,6 +504,16 @@ static int collect_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+static int stats_show(struct seq_file *m, void *unused)
+{
+	guard(mutex)(&control);
+	seq_printf(m, "versions=%llu starts=%llu saves=%llu empty=%llu expired=%llu cancelled=%llu\n",
+		   stats.versions, stats.starts, stats.saves, stats.empty, stats.expired, stats.cancelled);
+	seq_printf(m, "sizes=%llu misses=%llu fetched=%llu fetched_v3=%llu invalid=%llu\n",
+		   stats.sizes, stats.misses, stats.fetched, stats.fetched_v3, stats.invalid);
+	return 0;
+}
+
 static int __init launch_init(void)
 {
 	struct proc_dir_entry *dir;
@@ -496,7 +532,8 @@ static int __init launch_init(void)
 	if (!dir)
 		return -ENOMEM;
 	ret = -ENOMEM;
-	if (proc_create_single("collect", 0444, dir, collect_show))
+	if (proc_create_single("collect", 0444, dir, collect_show) &&
+	    proc_create_single("stats", 0400, dir, stats_show))
 		ret = misc_register(&launch_dev);
 	if (ret)
 		proc_remove(dir);
