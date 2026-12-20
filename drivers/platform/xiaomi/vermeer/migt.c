@@ -14,7 +14,11 @@
 
 static DEFINE_MUTEX(game_lock);
 static struct freq_qos_request floors[NR_CPUS];
-static unsigned int freq[NR_CPUS];
+static unsigned int freq[NR_CPUS], ceiling[NR_CPUS];
+static struct freq_qos_request caps[NR_CPUS];
+static unsigned int slack_ms = 1000;
+static bool capped;
+static unsigned long cap_expires;
 static unsigned int duration = 50, threshold = 18, policy;
 static struct pid *renderer;
 static unsigned long deadline, expires;
@@ -197,6 +201,11 @@ static unsigned int frame_floor(unsigned int cpu)
 	return khz;
 }
 
+static int frame_cap(unsigned int cpu, bool active)
+{
+	return active && ceiling[cpu] ? ceiling[cpu] : FREQ_QOS_MAX_DEFAULT_VALUE;
+}
+
 static bool top_app(struct task_struct *task)
 {
 	char name[sizeof("top-app")];
@@ -216,6 +225,16 @@ static void vote(bool on)
 	boosted = on;
 }
 
+static void limit_frame(bool on)
+{
+	int cpu;
+
+	for_each_present_cpu(cpu)
+		if (freq_qos_request_active(&caps[cpu]))
+			freq_qos_update_request(&caps[cpu], frame_cap(cpu, on));
+	capped = on;
+}
+
 static void frame_timeout(struct work_struct *work);
 static DECLARE_DELAYED_WORK(frame_work, frame_timeout);
 
@@ -226,7 +245,9 @@ static void arm_timer(void)
 
 	if (boosted && time_before(expires, next))
 		next = expires;
-	if (waiting || boosted)
+	if (capped && ((!waiting && !boosted) || time_before(cap_expires, next)))
+		next = cap_expires;
+	if (waiting || boosted || capped)
 		mod_delayed_work(system_wq, &frame_work, time_after(next, now) ? next - now : 0);
 }
 
@@ -235,6 +256,8 @@ static void frame_timeout(struct work_struct *work)
 	struct task_struct *task;
 
 	guard(mutex)(&game_lock);
+	if (capped && time_after_eq(jiffies, cap_expires))
+		limit_frame(false);
 	if (boosted && time_after_eq(jiffies, expires))
 		vote(false);
 	if (waiting && time_after_eq(jiffies, deadline)) {
@@ -263,12 +286,14 @@ static void reset_game(void)
 	renderer = NULL;
 	if (boosted)
 		vote(false);
+	if (capped)
+		limit_frame(false);
 }
 
 static long frame_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	/* OS4 dispatches the frame event by the low byte, with no payload. */
-	if (_IOC_NR(cmd) != 1 && _IOC_NR(cmd) != 3)
+	if (_IOC_NR(cmd) != 1 && _IOC_NR(cmd) != 3 && _IOC_NR(cmd) != 4)
 		return -ENOTTY;
 	if (!top_app(current))
 		return -EPERM;
@@ -278,6 +303,13 @@ static long frame_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (game_uid != __kuid_val(current_uid())) {
 		reset_game();
 		game_uid = __kuid_val(current_uid());
+	}
+	if (_IOC_NR(cmd) == 4) {
+		/* Only privileged sysfs writers can select a nonzero limit. */
+		limit_frame(true);
+		cap_expires = jiffies + msecs_to_jiffies(slack_ms);
+		arm_timer();
+		return 0;
 	}
 	if (_IOC_NR(cmd) == 3) {
 		update_render(false);
@@ -317,13 +349,16 @@ static bool game_admin(void)
 	return uid == 0 || uid == 1000;
 }
 
+static struct kobj_attribute migt_ceiling_freq;
+
 static ssize_t migt_freq_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
+	unsigned int *table = attr == &migt_ceiling_freq ? ceiling : freq;
 	int n = 0, cpu;
 
 	guard(mutex)(&game_lock);
 	for_each_present_cpu(cpu)
-		n += sysfs_emit_at(buf, n, "%d:%u ", cpu, freq[cpu]);
+		n += sysfs_emit_at(buf, n, "%d:%u ", cpu, table[cpu]);
 	return n + sysfs_emit_at(buf, n, "\n");
 }
 
@@ -357,6 +392,7 @@ static int parse_freq(char *buf, unsigned int *values)
 static ssize_t migt_freq_store(struct kobject *kobj, struct kobj_attribute *attr,
 			       const char *buf, size_t count)
 {
+	unsigned int *table = attr == &migt_ceiling_freq ? ceiling : freq;
 	unsigned int values[NR_CPUS];
 	char *copy __free(kfree) = NULL;
 
@@ -368,11 +404,13 @@ static ssize_t migt_freq_store(struct kobject *kobj, struct kobj_attribute *attr
 	if (!copy)
 		return -ENOMEM;
 	guard(mutex)(&game_lock);
-	memcpy(values, freq, sizeof(values));
+	memcpy(values, table, sizeof(values));
 	if (parse_freq(copy, values))
 		return -EINVAL;
-	memcpy(freq, values, sizeof(freq));
-	if (boosted)
+	memcpy(table, values, sizeof(values));
+	if (table == ceiling && capped)
+		limit_frame(true);
+	if (table == freq && boosted)
 		vote(true);
 	return count;
 }
@@ -429,6 +467,7 @@ static ssize_t param_store(struct kobject *kobj, struct kobj_attribute *attr,
 	static struct game_param name = { __ATTR(name, 0644, param_show, param_store), \
 					  &var, low, high }
 GAME_PARAM(wake_chain_enable, wake_chain, 0, 1);
+GAME_PARAM(ceiling_slack_ms, slack_ms, 1, 5000);
 GAME_PARAM(migt_ms, duration, 1, 500);
 GAME_PARAM(migt_thresh, threshold, 1, 1000);
 GAME_PARAM(boost_policy, policy, 0, 1);
@@ -484,14 +523,17 @@ static ssize_t cluster_store(struct kobject *kobj, struct kobj_attribute *attr,
 static ssize_t frame_stats_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	guard(mutex)(&game_lock);
-	return sysfs_emit(buf, "frames=%llu timeouts=%llu load=%u boosted=%u\n",
-			  frames, late_frames, frame_load, boosted);
+	return sysfs_emit(buf, "frames=%llu timeouts=%llu load=%u boosted=%u capped=%u\n",
+			  frames, late_frames, frame_load, boosted, capped);
 }
 static struct kobj_attribute frame_stats = __ATTR_RO(frame_stats);
 static struct kobj_attribute glk_minfreq = __ATTR(glk_minfreq, 0644, cluster_show, cluster_store);
 static struct kobj_attribute glk_maxfreq = __ATTR(glk_maxfreq, 0644, cluster_show, cluster_store);
 static struct kobj_attribute migt_freq = __ATTR_RW(migt_freq);
+static struct kobj_attribute migt_ceiling_freq =
+	__ATTR(migt_ceiling_freq, 0644, migt_freq_show, migt_freq_store);
 static struct attribute *game_attrs[] = {
+	&migt_ceiling_freq.attr, &ceiling_slack_ms.attr.attr,
 	&wake_chain_enable.attr.attr, &migt_ms.attr.attr, &migt_thresh.attr.attr, &boost_policy.attr.attr, &migt_freq.attr,
 	&flw_enable.attr.attr, &flw_freq_enable.attr.attr, &glk_disable.attr.attr,
 	&glk_minfreq.attr, &glk_maxfreq.attr, &set_render_as_stask.attr.attr,
@@ -510,8 +552,15 @@ static int game_policy(struct notifier_block *nb, unsigned long event, void *dat
 			ret = freq_qos_add_request(&p->constraints, &floors[cpu], FREQ_QOS_MIN, 0);
 			if (ret < 0)
 				pr_warn("MIGT: CPU%d QoS unavailable: %d\n", cpu, ret);
-		} else if (event == CPUFREQ_REMOVE_POLICY && freq_qos_request_active(&floors[cpu])) {
-			freq_qos_remove_request(&floors[cpu]);
+			ret = freq_qos_add_request(&p->constraints, &caps[cpu], FREQ_QOS_MAX,
+						   frame_cap(cpu, capped));
+			if (ret < 0)
+				pr_warn("MIGT: CPU%d ceiling unavailable: %d\n", cpu, ret);
+		} else if (event == CPUFREQ_REMOVE_POLICY) {
+			if (freq_qos_request_active(&floors[cpu]))
+				freq_qos_remove_request(&floors[cpu]);
+			if (freq_qos_request_active(&caps[cpu]))
+				freq_qos_remove_request(&caps[cpu]);
 		}
 	}
 	return NOTIFY_OK;
