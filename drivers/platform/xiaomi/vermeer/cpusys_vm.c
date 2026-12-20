@@ -52,22 +52,30 @@ static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 
 static struct notifier_block vm_nb = { .notifier_call = vm_event };
 
-static int load_guest(struct device *dev)
+static bool guest_region(struct resource *res)
 {
 	struct device_node *np __free(device_node) =
 		of_find_node_by_path("/reserved-memory/cpusys-vm-region@80a00000");
+
+	return np && of_device_is_available(np) && of_property_read_bool(np, "no-map") &&
+	       !of_address_to_resource(np, 0, res) && res->start == 0x80a00000 &&
+	       resource_size(res) == SZ_4M;
+}
+
+static int load_guest(struct device *dev)
+{
 	const struct firmware *fw;
 	struct resource res;
 	void *base;
 	int ret;
 
-	if (!np || !of_device_is_available(np) || !of_property_read_bool(np, "no-map") ||
-	    of_address_to_resource(np, 0, &res) || res.start != 0x80a00000 ||
-	    resource_size(&res) != SZ_4M)
+	if (!guest_region(&res))
 		return -ENODEV;
 	ret = request_firmware(&fw, CPUSYS_MDT, dev);
-	if (ret)
+	if (ret) {
+		dev_err(dev, "cpusys_vm: firmware request failed (%d)\n", ret);
 		return ret;
+	}
 	base = memremap(res.start, SZ_4M, MEMREMAP_WC);
 	if (!base) {
 		ret = -ENOMEM;
@@ -77,9 +85,14 @@ static int load_guest(struct device *dev)
 		memunmap(base);
 	}
 	release_firmware(fw);
-	if (ret)
+	if (ret) {
+		dev_err(dev, "cpusys_vm: MDT load failed (%d)\n", ret);
 		return ret;
-	return qcom_scm_pas_auth_and_reset(CPUSYS_PAS);
+	}
+	ret = qcom_scm_pas_auth_and_reset(CPUSYS_PAS);
+	if (ret)
+		dev_err(dev, "cpusys_vm: PAS authentication failed (%d)\n", ret);
+	return ret;
 }
 
 static void set_time_base(void)
@@ -190,24 +203,33 @@ static struct kobj_attribute boot_guestvm =
 static int cpusys_probe(struct auxiliary_device *adev, const struct auxiliary_device_id *id)
 {
 	struct kobject *dir;
+	struct resource res;
 	int ret;
 
 	if (!of_machine_is_compatible("xiaomi,vermeer"))
 		return -ENODEV;
 	if (!qcom_scm_is_available())
 		return -EPROBE_DEFER;
-	if (!qcom_scm_pas_supported(CPUSYS_PAS))
-		return dev_err_probe(&adev->dev, -ENODEV, "cpusys_vm PAS unavailable\n");
+	/*
+	 * PIL PAS_IS_SUPPORTED is an optional query. Like the SM8550 guest
+	 * loader, require the reserved region here and authenticate the MDT
+	 * through SCM on every launch. A failed authentication stops boot.
+	 */
+	if (!guest_region(&res))
+		return dev_err_probe(&adev->dev, -EINVAL, "invalid cpusys_vm region\n");
 	rm = dev_get_platdata(&adev->dev);
 	if (!rm)
-		return -ENODEV;
+		return dev_err_probe(&adev->dev, -EINVAL, "missing resource manager\n");
 	dir = kobject_create_and_add("load_guestvm_cpusys_vm", kernel_kobj);
 	if (!dir)
 		return -ENOMEM;
 	ret = sysfs_create_file(dir, &boot_guestvm.attr);
-	if (ret)
+	if (ret) {
 		kobject_put(dir);
-	return ret;
+		return dev_err_probe(&adev->dev, ret, "cpusys_vm sysfs registration failed\n");
+	}
+	dev_info(&adev->dev, "cpusys_vm: secure loader registered\n");
+	return 0;
 }
 
 static const struct auxiliary_device_id cpusys_ids[] = {

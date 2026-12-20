@@ -370,3 +370,110 @@ int main(void)
     assert(!vermeer_gh_rx(1, buf, 240, &len, &ready) && len == 240 && ready);
 }
 ''')
+
+    def test_guest_region_and_authentication(self):
+        code = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+#define __free(x)
+#define SZ_4M 0x400000
+#define CPUSYS_PAS 0x23
+#define CPUSYS_MDT "cpusys_vm.mdt"
+struct device {};
+struct device_node {};
+struct resource { unsigned long start, size; };
+struct firmware {};
+static struct device_node node;
+static struct firmware image;
+static struct resource region = {0x80a00000, SZ_4M};
+static int available = 1, nomap = 1, bad_address, missing, mdt, auth, calls, releases;
+#define of_find_node_by_path(p) (&node)
+#define of_device_is_available(n) available
+#define of_property_read_bool(n,k) (nomap && !strcmp(k, "no-map"))
+#define of_address_to_resource(n,i,r) (*(r) = region, bad_address)
+#define resource_size(r) ((r)->size)
+#define request_firmware(f,n,d) (*(f) = &image, missing)
+#define release_firmware(f) (assert((f) == &image), releases++)
+#define memremap(a,s,t) (&image)
+#define memunmap(p) ((void)0)
+#define qcom_mdt_load(d,f,n,id,b,a,s,c) (assert((id) == 0x23 && (f) == &image), mdt)
+#define qcom_scm_pas_auth_and_reset(id) (assert((id) == 0x23), calls++, auth)
+#define dev_err(...)
+''' + extract('cpusys_vm.c', 'static bool guest_region(', 'static void set_time_base(')
+        run_c(code + r'''
+int main(void)
+{
+    available = 0;
+    assert(load_guest(NULL) == -ENODEV);
+    available = 1;
+    nomap = 0;
+    assert(load_guest(NULL) == -ENODEV);
+    nomap = 1;
+    bad_address = 1;
+    assert(load_guest(NULL) == -ENODEV);
+    bad_address = 0;
+    region.start++;
+    assert(load_guest(NULL) == -ENODEV);
+    region.start--;
+    region.size--;
+    assert(load_guest(NULL) == -ENODEV);
+    region.size++;
+    missing = -ENOENT;
+    assert(load_guest(NULL) == -ENOENT && !calls && !releases);
+    missing = 0;
+    mdt = -EINVAL;
+    assert(load_guest(NULL) == -EINVAL && !calls && releases == 1);
+    mdt = 0;
+    auth = -EACCES;
+    assert(load_guest(NULL) == -EACCES && calls == 1 && releases == 2);
+    auth = 0;
+    assert(!load_guest(NULL) && calls == 2 && releases == 3);
+}
+''')
+
+    def test_guest_loader_registration(self):
+        code = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+#define EPROBE_DEFER 517
+struct auxiliary_device { int dev; };
+struct auxiliary_device_id {};
+struct kobject {};
+struct resource {};
+static struct kobject dir_obj;
+static int board, scm, valid, create_error, puts_count, files;
+static void *rm, *platform_data;
+#define of_machine_is_compatible(s) (board && !strcmp(s, "xiaomi,vermeer"))
+#define qcom_scm_is_available() scm
+#define guest_region(r) ((void)(r), valid)
+#define dev_err_probe(dev,e,...) (e)
+#define dev_get_platdata(d) platform_data
+#define kobject_create_and_add(n,p) (!strcmp(n,"load_guestvm_cpusys_vm") ? &dir_obj : NULL)
+#define sysfs_create_file(d,a) (assert((d) == &dir_obj), files++, create_error)
+#define kobject_put(d) (puts_count++)
+#define dev_info(...)
+''' + extract('cpusys_vm.c', 'static int cpusys_probe(', 'static const struct auxiliary_device_id')
+        run_c(code + r'''
+int main(void)
+{
+    struct auxiliary_device dev = {};
+    assert(cpusys_probe(&dev, NULL) == -ENODEV);
+    board = 1;
+    assert(cpusys_probe(&dev, NULL) == -EPROBE_DEFER);
+    scm = 1;
+    assert(cpusys_probe(&dev, NULL) == -EINVAL);
+    valid = 1;
+    assert(cpusys_probe(&dev, NULL) == -EINVAL && !files);
+    platform_data = &dev;
+    create_error = -ENOMEM;
+    assert(cpusys_probe(&dev, NULL) == -ENOMEM && puts_count == 1);
+    create_error = 0;
+    assert(!cpusys_probe(&dev, NULL) && rm == &dev && files == 2 && puts_count == 1);
+}
+''')
