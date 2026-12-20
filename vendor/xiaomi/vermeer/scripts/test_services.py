@@ -414,7 +414,7 @@ struct goodix_berlin_core { bool palm_enabled; int xt_mode_cur[1]; bool high_rat
 #define goodix_cmd(cd, cmd, a, b, len) ((cmd) == 0x70 ? palm++ : (assert((cmd) == 0xc1), rate++), 0)
 #define goodix_game(cd) (game++, 0)
 '''
-        for start, end in [('static bool vermeer_touch_modes(', 'static void palm_report('),
+        for start, end in [('static bool vermeer_gt9916(', 'static void palm_report('),
                            ('static void goodix_restore_modes(struct goodix_berlin_core *cd)\n{',
                             'static int goodix_berlin_request_handle_reset(')]:
             first = source.index(start)
