@@ -5,6 +5,27 @@
 #include <linux/compiler.h>
 #include <linux/types.h>
 
+struct device;
+
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_BT)
+bool vermeer_hci_full_acl(const struct device *parent);
+#else
+static inline bool vermeer_hci_full_acl(const struct device *parent)
+{
+	return false;
+}
+#endif
+
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_BT) && \
+	defined(CONFIG_NETFILTER_XT_TARGET_TCPMSS)
+u16 vermeer_pan_mss(const char *ifname, u16 mss);
+#else
+static inline u16 vermeer_pan_mss(const char *ifname, u16 mss)
+{
+	return mss;
+}
+#endif
+
 #if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_COMMON_CLK) && !defined(MODULE)
 void vermeer_xo_summary(char *buf, size_t size);
 #else

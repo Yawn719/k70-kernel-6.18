@@ -27,6 +27,7 @@
 #include <linux/export.h>
 #include <linux/utsname.h>
 #include <linux/sched.h>
+#include <linux/soc/qcom/vermeer.h>
 #include <linux/unaligned.h>
 
 #include <net/bluetooth/bluetooth.h>
@@ -1225,6 +1226,11 @@ static int hci_sock_bind(struct socket *sock, struct sockaddr *addr,
 	 */
 	hdev = hci_pi(sk)->hdev;
 	if (hdev && hci_dev_test_flag(hdev, HCI_UNREGISTER)) {
+		/* A user channel's extra type byte belongs to this controller. */
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+		    hci_pi(sk)->channel == HCI_CHANNEL_USER &&
+		    hci_pi(sk)->mtu == HCI_MAX_FRAME_SIZE + 1)
+			hci_pi(sk)->mtu = 0;
 		write_lock(&hci_sk_list.lock);
 		hci_pi(sk)->hdev = NULL;
 		sk->sk_state = BT_OPEN;
@@ -1369,6 +1375,10 @@ static int hci_sock_bind(struct socket *sock, struct sockaddr *addr,
 		hci_sock_set_flag(sk, HCI_SOCK_TRUSTED);
 
 		hci_pi(sk)->hdev = hdev;
+
+		/* User writes include the packet type before the HCI frame. */
+		if (!hci_pi(sk)->mtu && vermeer_hci_full_acl(hdev->dev.parent))
+			hci_pi(sk)->mtu = HCI_MAX_FRAME_SIZE + 1;
 
 		/* Send event to monitor */
 		skb = create_monitor_ctrl_open(sk);
@@ -1837,6 +1847,13 @@ static int hci_sock_sendmsg(struct socket *sock, struct msghdr *msg,
 
 	lock_sock(sk);
 
+	/* Recheck a full user frame against the current binding after copying. */
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && len == HCI_MAX_FRAME_SIZE + 1 &&
+	    len > hci_pi(sk)->mtu) {
+		err = -EINVAL;
+		goto drop;
+	}
+
 	switch (hci_pi(sk)->channel) {
 	case HCI_CHANNEL_RAW:
 	case HCI_CHANNEL_USER:
@@ -1874,6 +1891,14 @@ static int hci_sock_sendmsg(struct socket *sock, struct msghdr *msg,
 	skb_pull(skb, 1);
 
 	if (hci_pi(sk)->channel == HCI_CHANNEL_USER) {
+		/* Only a full ACL frame can use the extra byte. */
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && len == HCI_MAX_FRAME_SIZE + 1 &&
+		    (hci_skb_pkt_type(skb) != HCI_ACLDATA_PKT ||
+		     le16_to_cpu(hci_acl_hdr(skb)->dlen) != HCI_MAX_ACL_SIZE)) {
+			err = -EINVAL;
+			goto drop;
+		}
+
 		/* No permission check is needed for user channel
 		 * since that gets enforced when binding the socket.
 		 *

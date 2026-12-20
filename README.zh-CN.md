@@ -210,6 +210,14 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | 媒体与供电 | 首次及再次打开相机、视频录制与播放、扬声器、充电状态、温度和 NFC |
 | USB 与存储 | OTG 挂载和安全移除、重插 ADB、`/proc/swaps` 与 `/sys/block/zram0/comp_algorithm`。不要重置正在使用的交换盘 |
 
+### 蓝牙网络共享
+
+提供网络的一端打开蓝牙网络共享，另一端连接已配对的设备并启用互联网访问。只配对时没有持续的网络服务，不能以设置页的连接标志判断共享是否可用。测试时让客户端暂时只使用蓝牙上网，连续加载网页并下载文件，再恢复原网络设置。
+
+在已授权的调试机上用 `adb shell dumpsys tethering` 检查 `bt-pan` 是否处于 `TetheredState`，用 `adb shell ip -s link show bt-pan` 比较传输前后的收发计数。若发送停止而接收仍增长，检查 `adb logcat -d -s vermeer-btlinux` 是否有满长 ACL 包写入错误，同时记录是否还能重连、耳机能否正常播放。不要公开包含设备地址的原始日志。
+
+Vermeer 仅在现有 TCPMSS 路径 MTU 钳制规则处理从 `bt-pan` 进入的 IPv4 转发握手时，将客户端通告的 MSS 上限设为 960 字节，已有更小值保持不变。此项只影响新连接的 TCP 回程分段，IPv6、UDP 和 QUIC 不受影响。验证时先确认共享转发链中有 `--clamp-mss-to-pmtu`，再新建 IPv4 TCP 连接，对比持续下载速度和满载往返延迟。
+
 ### 文件选择器等待冻结应用
 
 在已授权的调试机上检查 `getprop init.svc.millet_monitor` 和 `cat /proc/millet/millet_stat`。服务运行且 `binder_registered 1` 时，记录打开文件选择器前后的 `reports`、`sent`、`dropped` 增量。握手不计入这三项。发送成功只说明内核已交给 Netlink，还需核对目标应用的 cgroup 是否解冻、对应 Binder 等待是否结束。解锁后桌面卡住时也需单独核对等待链。
