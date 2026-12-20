@@ -18,6 +18,13 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### wake1 复测与 wake2 调试镜像
+
+- 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 154，运行 `wake1`，KernelSU 已加载。用户复测单击未亮指纹图标，Wi-Fi 正常。前 304 秒内未见此前的握手原因 15 或扫描启动超时。约 135 秒进入 Doze，140 秒隐藏图标，约 229 秒才首次尝试系统休眠。采样结束时休眠成功 0 次、失败 5 次，无法从这次复测判断深度待机后的重连和功耗，也无法确定用户单击的准确时刻。
+- `a72dad5a547b` 补充面板息屏而系统仍处理坐标时的单击识别。按面板通知、设备唤醒权限和 ROM 手势掩码过滤，保留指纹按压与普通输入。休眠期间每轮仅首次手势中断提供 250 毫秒保护，有效单击继续保护 1 秒。不改变系统定时器取消休眠的行为。
+- `wake1` 已保留资源管理器的两组队列和中断，但没有注册 RM 中断或固定来宾启动节点，qcrosvm 仍报告节点缺失。对照同版 gh_ctrl 和 gh_msgq，`86fd5a9ee534` 增加经设备树、运行级别、原厂 UID、API 版本检查的旧版识别和队列收发。保留 PAS 认证和固定来宾限制，不为旧版队列开启额外的中断唤醒。尚未实测资源管理器注册和来宾启动。
+- `wake2` 调试内核 Build ID 为 `3a623bee9b4c47e3841120de5c5ad5c35215690d`。110 项主机测试和脚本检查通过。普通配置编译 7 个相关对象，关闭板级配置后抽编 39 个公共对象。两种配置均通过板级配置校验。启动镜像、15 个模块、1935 项符号 CRC 和两份 ZIP 清单及内核一致性检查通过。SukiSU 模块仍有 66 项导入不在 vmlinux 导出表中，且无符号 CRC 记录，需单独验证加载。未刷写本版。
+
 ### 待机唤醒与重连
 
 - 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 153，运行 `gmu1`。开机约 44 秒已出现原因 15 的四次握手超时，早于保留日志中约 364 秒的首次 s2idle。后续既有握手成功，也有连续收到第 1 帧并尝试发送第 2 帧后超时的记录。ath12k 另有四次硬件扫描启动超时。未见足以归因于 MHI 恢复失败的证据，日志也不能证明第 2 帧已送达路由器。
