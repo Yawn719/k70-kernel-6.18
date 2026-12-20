@@ -18,6 +18,11 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### guest1 来宾认证与失败清理
+
+- `7605d6376569` 对照 OS4.0.2.0.XNKCNXM 的 `mdt_loader.ko` 分段加载失败路径和 ACK 的 `qcom_q6v5_pas` 元数据管理。此前 `cpusys_vm` 使用一次性 MDT 接口，PAS 初始化后立即释放元数据，分段加载或认证失败会直接释放 VMID。现保留元数据至认证返回，PAS 初始化成功后遇错先关闭 PAS，关闭失败则保留 VMID。忽略认证前的旧通知，锁存首次初始化失败、退出或复位通知。调试版保留通知阶段、OS 和应用状态及清理结果。
+- 同版 ROM 输入下，114 项主机测试及专项检查通过。Debug 与 Release 分别完成 `config`、构建、`verify-boot` 和 `verify-modules`，每版校验 15 个模块和 1935 项符号 CRC。四包的 ZIP、两份摘要清单及三项 XZ 载荷回读一致。SukiSU 预编译模块有 66 项导入不在内核导出表，且无 CRC 记录。未刷机，尚未确认 wake4 状态 8 的根因或 guest1 实机启动结果。
+
 ### wake4 复测和 v1.0 预发布包
 
 - OS4.0.2.0.XNKCNXM，A 槽启动计数 157，运行 `wake4`，调试内核 Build ID 一致。KernelSU 已加载，Wi-Fi 已连接。来宾请求已完成 MDT 加载和 PAS 认证，等待 READY 时收到初始化失败状态 8，返回 -5，调用方未超时。未确认来宾内部失败原因。
