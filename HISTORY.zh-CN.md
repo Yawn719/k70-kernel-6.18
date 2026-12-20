@@ -12,6 +12,32 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## OS4 预读和服务接口复查
+
+- `c56464f70941` 增加采样与取回计数，`c875f7e0f788` 修复版本探测。此前国行 OS4.0.2.0.XNKCNXM A 槽启动计数 149 的调试版上，iorapd 识别 3.0.0。计算器 HOT 启动去掉预热后每组 6 次，预读关闭和开启的 TotalTime 中位数分别为 97.5 和 101.5 毫秒，两组均未发起采样。开关恢复 false，服务停止。另行手动采样一次返回空记录，未证实预读命中或加速。
+- 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
+- 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
+
+### 待机唤醒与重连
+
+- 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 153，运行 `gmu1`。开机约 44 秒已出现原因 15 的四次握手超时，早于保留日志中约 364 秒的首次 s2idle。后续既有握手成功，也有连续收到第 1 帧并尝试发送第 2 帧后超时的记录。ath12k 另有四次硬件扫描启动超时。未见足以归因于 MHI 恢复失败的证据，日志也不能证明第 2 帧已送达路由器。
+- `29c6e69220bb` 对普通 STA 采用原生 802.11 发送，避免 EAPOL 单独切换为固件转发。仅在允许设备唤醒且关联成功时保护 4.5 秒，保留 `2444ce24e4f0` 的 WoWLAN 策略。订阅扫描启动失败，扫描开始前出队时唤醒等待方并按失败清理。尚需对照两频段握手、待机重连、吞吐和耗电。
+- `8d0a33ec6cfc` 对照 GT9916 原厂模块和同版系统设置的模式 10、16，修正 `32765fcade1e` 中的图标开关和手势类型偏移。按非交互状态过滤手势，唤醒 IRQ 不提前读 SPI，恢复时在复位前核验并分发锁存事件。有效单击上报 KEY_GOTO 并保护 1 秒。未启用实验性掌压和游戏固件命令。运行中的 `gmu1` 早于上述手势实现，尚未实测新版本。
+- `wake1` 调试内核 Build ID 为 `3cf21cae972ca88ce12c9afeeab46a46478cd5ea`。108 项主机测试及脚本检查通过。普通配置单独编译相关对象，关闭板级配置后抽编 39 个公共对象。启动镜像、15 个模块、1935 项符号 CRC 和两个 ZIP 内核一致性检查通过。SukiSU 配套模块的导入和 CRC 限制同下。
+
+### 调度、来宾系统、图形与预读
+
+- `4d58a4d48f6a` 对应的 `turbo1` 在 `gmu1` 的未提交修复和 `32765fcade1e` 工作树上编译。对照国行 OS4.0.2.0.XNKCNXM 的 init、原厂模块和 TurboSched 调用，接入 MIGT 10 个缺失路径、Metis 28 个路径和字符设备、MIST 2 个开关。使用有界的调度提示、频率 QoS、互连带宽和延迟请求，未还原厂商私有调度算法。
+- `9092175c8d33`。同版 A 槽运行 `gmu1` 时，只读检查见 qcrosvm 因专用启动路径缺失退出。固件和 4 MiB 预留区存在，运行树无 RM 节点。板级切换 FDT 时现检查并转换引导程序提供的队列与中断，在 Vermeer 上对该路径使用 HVC 检查 Gunyah UUID，跳过可选的同步 RM 日志查询。仅经真实 RM 和 PAS 启动固定来宾。参考 OnePlusOSS/android_kernel_oneplus_sm8550 的 `0d8983c498c432ea4e81c400e3dd8ee338890487` 中 `drivers/soc/qcom/guestvm_loader.c`。主机模拟覆盖错误设备树、认证失败、超时和清理。尚未确认 ABL 实际下发的外层资源或来宾启动结果。
+- `turbo1` 调试内核 Build ID 为 `a62d329d075981a082d75123f4fdc934f5a7985e`，镜像布局、15 个 EROFS 模块及 1935 项符号 CRC 校验通过。普通配置单独编译受影响对象。两份调试 ZIP 的内核内容一致，SukiSU 组件另有 66 个导入不在 vmlinux 导出表内，缺少模块 CRC，未做本版实机验证。
+
+- 国行 OS4.0.2.0.XNKCNXM A 槽启动计数 151，用户刷入带 SukiSU 的发行版后画面冻结。备份的 boot 内核与本轮发行版 Image 逐字节一致，Build ID `a3e11a081bac50f54583f2e5cf716fb02d56b3f1`。约 39.8 秒出现 GMU GPU_SET 握手超时，随后出现 GPU 地址转换故障、恢复和抢占超时，显示提交线程等待 DMA fence。10 秒内仍有 843 个触控同步帧。iorapd 已停止，采样计数为零。触发原因尚未确定。
+- 备份并核验故障版三分区后，恢复启动计数 149 使用的 boot 和 vendor_boot，完整回读一致，init_boot 哈希相同未改写。重启一次后计数 152，运行调试版 Build ID `af9b04a061d8f714958c47c874f5c2a731f384e6`，A 槽成功，SELinux Enforcing。用户确认画面和触控恢复，启动后 57 秒未见相同 GPU 错误。此结果只验证回退，不能证明故障已修复。
+- `0de8c7f960b1` 对应的 `gmu1` 调试版（Build ID `8e6c0ea0ee38e2ddb5f07a32141c863598760195`）。ACK 6.18.68 的 `msm_gpu_submit` 未检查运行时唤醒和硬件初始化结果，恢复后也会直接重放。Vermeer 现在仅在初始化超时且 GPU 确实挂起后重新唤醒一次。失败时由 DRM 调度器向调用方返回错误，不分配硬件序号。若复位后的初始化失败，则终止剩余任务并通知等待方。主机模拟覆盖电源管理失败、重试边界及双队列取消。尚未在设备上复现或验证首次 GMU 超时的诱因。
+
+- `9a56a1c7bffb` 修复的 `08f33c116239` 热页扫描可能先耗尽 32 MiB 额度，再在保存阶段丢弃不支持的文件。现将路径和文件大小检查提前，保存时复查，并为进程、地址空间、锁和页表遍历增加计数。主机模拟验证两个不合格映射排在 APK 前面时仍能扫描 APK。此前实机空记录的原因仍待复测。
+- `236a91663389` 更新测试。`f6dc468f8e00` 在遮挡时追加 Display Off，原测试仍按亮度包结尾读取 DBV。改为以末条命令起点定位亮度，并按 `32765fcade1e` 核验遮挡时的 HS 0x28、20 毫秒延时和恢复时先发 HS 0x29。仅更新测试。
+
 ## OS4 触控恢复与后续服务验证
 
 - `3b4da639aece` 默认关闭 GT9916 掌压和游戏固件命令，保留直接坐标、FOD、手指状态和倍率。旧版开机即失去触控时，掌压状态为 1 的一次采样内中断增加 423 次却无触点事件，临时关闭后恢复上报。系统会重新开启掌压。固件 ACK 无法验证真实触控，观察结果尚不能区分掌压误判与命令竞争。
