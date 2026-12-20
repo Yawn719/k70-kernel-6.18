@@ -4,11 +4,14 @@
  * (OnePlusOSS/android_kernel_oneplus_sm8550, 0d8983c498c4).
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
  */
+#include <crypto/sha2.h>
 #include <linux/auxiliary_bus.h>
 #include <linux/completion.h>
+#include <linux/elf.h>
 #include <linux/firmware.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/kthread.h>
+#include <linux/unaligned.h>
 #include <linux/vermeer_gunyah.h>
 #include <linux/of_address.h>
 #include <linux/soc/qcom/mdt_loader.h>
@@ -20,6 +23,7 @@
 #define CPUSYS_VMID	0x32
 #define CPUSYS_PAS	0x23
 #define CPUSYS_MDT	"cpusys_vm.mdt"
+#define VM_ALLOC_VMID	0x56000001
 #define VM_SET_TIME_BASE 0x56000030
 
 /* One immutable RM and one reserved guest per boot. RM calls can outlive
@@ -45,6 +49,7 @@ static bool finished, writer_timeout;
 static struct task_struct *guest_worker;
 static const char *cleanup_phase;
 static size_t metadata_offset, metadata_size;
+static const char *readback = "none";
 
 struct guest_reply {
 	u32 id, error;
@@ -92,7 +97,7 @@ static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *att
 	return sysfs_emit(buf, "stage=%s done=%d rc=%d vm_status=%d writer_timeout=%d "
 			  "event_stage=%s os_status=%d app_status=%d shutdown_rc=%d dealloc_rc=%d "
 			  "mdt_offset=%zx mdt_size=%zu rpc=%08x rm_error=%08x reply_size=%zu "
-			  "cleanup=%s cleanup_rpc=%08x cleanup_error=%08x cleanup_size=%zu\n",
+			  "cleanup=%s cleanup_rpc=%08x cleanup_error=%08x cleanup_size=%zu readback=%s\n",
 			  READ_ONCE(phase), ended, ended ? result : -EINPROGRESS,
 			  READ_ONCE(vm_status), READ_ONCE(writer_timeout),
 			  READ_ONCE(event_phase), READ_ONCE(os_status), READ_ONCE(app_status),
@@ -101,7 +106,7 @@ static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *att
 			  READ_ONCE(boot_reply.id), READ_ONCE(boot_reply.error),
 			  READ_ONCE(boot_reply.size), cleanup ?: "none",
 			  READ_ONCE(cleanup_reply.id), READ_ONCE(cleanup_reply.error),
-			  READ_ONCE(cleanup_reply.size));
+			  READ_ONCE(cleanup_reply.size), READ_ONCE(readback));
 }
 static struct kobj_attribute boot_status = __ATTR(boot_status, 0400, boot_status_show, NULL);
 #else
@@ -253,6 +258,44 @@ struct guest_image {
 	bool assigned, lent, configured;
 };
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* OS4 split MDT has four ELF32 program headers and a v7 hash segment.
+ * Use fixed ranges only while HLOS owns the mapping. These checks compare
+ * copies, never establish trust or substitute for RM authentication.
+ */
+static const char *check_staged_image(const u8 *base, const u8 *metadata, size_t length)
+{
+	const struct elf32_hdr *ehdr = (const void *)metadata;
+	const struct elf32_phdr *phdr = (const void *)(ehdr + 1);
+	const size_t header = sizeof(*ehdr) + 4 * sizeof(*phdr);
+	const u8 *hashes;
+	u8 digest[SHA384_DIGEST_SIZE];
+
+	if (memcmp(base + SZ_4M - ALIGN(length, SZ_4K), metadata, length))
+		return "metadata";
+	if (length != header + 16320 || ehdr->e_phoff != sizeof(*ehdr) ||
+	    ehdr->e_phnum != 4 || ehdr->e_phentsize != sizeof(*phdr) ||
+	    phdr[0].p_filesz != header || phdr[3].p_filesz != 16320 ||
+	    phdr[1].p_paddr != CPUSYS_BASE || phdr[1].p_filesz != 0x7e000 ||
+	    phdr[2].p_paddr != CPUSYS_BASE + SZ_2M || phdr[2].p_filesz != 0x120d ||
+	    get_unaligned_le32(metadata + header + 4) != 7)
+		return "unknown";
+
+	/* v7 header and metadata occupy 512 bytes before the digest table. */
+	hashes = metadata + header + 512;
+	sha384(metadata, header, digest);
+	if (memcmp(digest, hashes, sizeof(digest)))
+		return "header";
+	sha384(base, 0x7e000, digest);
+	if (memcmp(digest, hashes + sizeof(digest), sizeof(digest)))
+		return "b01";
+	sha384(base + SZ_2M, 0x120d, digest);
+	if (memcmp(digest, hashes + 2 * sizeof(digest), sizeof(digest)))
+		return "b02";
+	return "match";
+}
+#endif
+
 static int stage_image(struct device *dev, const struct resource *res,
 		       size_t *offset, size_t *length)
 {
@@ -289,6 +332,11 @@ static int stage_image(struct device *dev, const struct resource *res,
 	ret = qcom_mdt_load_no_init(dev, fw, CPUSYS_MDT, base, res->start, *offset, NULL);
 	if (!ret) {
 		memcpy(base + *offset, metadata, *length);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		guest_phase("readback");
+		mb();
+		WRITE_ONCE(readback, check_staged_image(base, metadata, *length));
+#endif
 		/* Publish WC writes before transferring ownership to the guest. */
 		wmb();
 	}
@@ -404,6 +452,27 @@ static int release_rm_guest(struct guest_image *image)
 	return assign_image(false);
 }
 
+/* OS4 can acknowledge a reservation with no payload or return a VMID.
+ * Never lend to, or deallocate, an unconfirmed or substituted guest.
+ */
+static int alloc_legacy_vmid(void)
+{
+	__le32 req = cpu_to_le32(CPUSYS_VMID);
+	void *reply = NULL;
+	size_t size;
+	int ret;
+
+	ret = gunyah_rm_call(rm, VM_ALLOC_VMID, &req, sizeof(req), &reply, &size);
+	if (ret)
+		return ret;
+	if (size && (size != sizeof(req) || get_unaligned_le32(reply) != CPUSYS_VMID)) {
+		guest_phase("vmid_reply");
+		ret = -EPROTO;
+	}
+	kfree(reply);
+	return ret;
+}
+
 static int start_guest(void *unused)
 {
 	struct gunyah_rm_hyp_resources *resources = NULL;
@@ -421,7 +490,7 @@ static int start_guest(void *unused)
 	if (ret)
 		goto out;
 	guest_phase("vmid");
-	ret = gunyah_rm_alloc_vmid(rm, CPUSYS_VMID);
+	ret = use_rm ? alloc_legacy_vmid() : gunyah_rm_alloc_vmid(rm, CPUSYS_VMID);
 	if (ret)
 		goto unregister;
 	if (atomic_read(&requested) != PREPARING) {

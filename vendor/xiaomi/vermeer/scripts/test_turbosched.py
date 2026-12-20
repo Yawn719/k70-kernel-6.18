@@ -173,6 +173,7 @@ static struct device mock_device;
 #define gunyah_rm_put(r) ((void)0)
 #define gunyah_rm_notifier_register(r,b) (++registered,0)
 #define gunyah_rm_notifier_unregister(r,b) (--registered)
+#define alloc_legacy_vmid() (assert(legacy), scenario == ALLOC ? -EBUSY : 0)
 #define gunyah_rm_alloc_vmid(r,v) (scenario == ALLOC ? -EBUSY : 0)
 #define gunyah_rm_dealloc_vmid(r,v) (++frees, 0)
 #define guest_phase(s) ((void)0)
@@ -464,6 +465,109 @@ int main(void)
 }
 ''')
 
+    def test_guest_reserved_vmid(self):
+        code = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+typedef unsigned int __le32;
+#define CPUSYS_VMID 50
+#define VM_ALLOC_VMID 0x56000001
+#define cpu_to_le32(x) (x)
+#define get_unaligned_le32(p) (*(__le32 *)(p))
+#define guest_phase(s) assert(!strcmp(s, "vmid_reply"))
+static int frees, error;
+static size_t length;
+static __le32 vmid;
+#define kfree(p) do { frees += !!(p); free(p); } while (0)
+#define gunyah_rm_call(r,id,q,n,p,s) alloc_reply(id,q,n,p,s)
+static int alloc_reply(int id, __le32 *req, size_t n, void **p, size_t *size)
+{
+    assert(id == 0x56000001 && *req == 50 && n == 4);
+    if (error) return error;
+    *size = length;
+    if (length) *p = memcpy(malloc(length), &vmid, length);
+    return 0;
+}
+''' + extract('cpusys_vm.c', 'static int alloc_legacy_vmid(', 'static int start_guest(')
+        run_c(code + r'''
+int main(void)
+{
+    error = -EBUSY;
+    assert(alloc_legacy_vmid() == error);
+    error = 0;
+    assert(!alloc_legacy_vmid() && !frees);
+    length = 4;
+    vmid = 50;
+    assert(!alloc_legacy_vmid() && frees == 1);
+    vmid = 49;
+    assert(alloc_legacy_vmid() == -EPROTO && frees == 2);
+    length = 1;
+    assert(alloc_legacy_vmid() == -EPROTO && frees == 3);
+}
+''')
+
+    def test_guest_staged_readback(self):
+        code = r'''
+#include <assert.h>
+#include <elf.h>
+#include <string.h>
+typedef unsigned char u8;
+#define CPUSYS_BASE 0x80a00000
+#define SZ_4M 4194304
+#define SZ_2M 2097152
+#define SZ_4K 4096
+#define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
+#define SHA384_DIGEST_SIZE 48
+#define get_unaligned_le32(p) ((p)[0] | (p)[1]<<8 | (p)[2]<<16 | (p)[3]<<24)
+static u8 region[SZ_4M], metadata[16500] __attribute__((aligned(4)));
+static void sha384(const u8 *data, size_t size, u8 *digest)
+{
+    assert((data == metadata && size == 180) ||
+           (data == region && size == 0x7e000) ||
+           (data == region + SZ_2M && size == 0x120d));
+    memset(digest, data[size-1], 48);
+}
+'''
+        check = extract('cpusys_vm.c', 'static const char *check_staged_image', '#endif')
+        check = check.replace('struct elf32_hdr', 'Elf32_Ehdr').replace('struct elf32_phdr', 'Elf32_Phdr')
+        run_c(code + check + r'''
+int main(void)
+{
+    Elf32_Ehdr *eh = (void *)metadata;
+    Elf32_Phdr *ph = (void *)(eh + 1);
+    u8 *copy = region + 0x3fb000;
+    assert(!strcmp(check_staged_image(region, metadata, 1), "unknown"));
+    eh->e_phoff = sizeof(*eh);
+    eh->e_phnum = 4;
+    eh->e_phentsize = sizeof(*ph);
+    ph[0].p_filesz = 180;
+    ph[1].p_paddr = CPUSYS_BASE;
+    ph[1].p_filesz = 0x7e000;
+    ph[2].p_paddr = CPUSYS_BASE + SZ_2M;
+    ph[2].p_filesz = 0x120d;
+    ph[3].p_filesz = 16320;
+    metadata[184] = 7;
+    memset(metadata + 180 + 512 + 48, 1, 48);
+    memset(metadata + 180 + 512 + 96, 2, 48);
+    memcpy(copy, metadata, sizeof(metadata));
+#define CHECK(s) assert(!strcmp(check_staged_image(region, metadata, sizeof(metadata)), s))
+    CHECK("b01");
+    region[0x7dfff] = 1;
+    CHECK("b02");
+    region[SZ_2M + 0x120c] = 2;
+    CHECK("match");
+    copy[179] = 1;
+    CHECK("metadata");
+    metadata[179] = 1;
+    CHECK("header");
+    ph[2].p_paddr = 0xffffffff;
+    memcpy(copy, metadata, sizeof(metadata));
+    CHECK("unknown");
+}
+''')
+
     def test_rm_signed_guest(self):
         code = r'''
 #include <assert.h>
@@ -560,7 +664,7 @@ static int lend(struct gunyah_rm_mem_parcel *p)
 #define wait_for_completion_timeout(c,t) (guest_state=step==FAILED ? WAIT_RESET : RESET_OK, step!=TIMEOUT)
 #define gunyah_rm_mem_reclaim(r,p) (assert(lent && (!configured || guest_state == RESET_OK)), \
     step==RECLAIM ? -EIO : (lent=0,0))
-''' + extract('cpusys_vm.c', 'struct guest_image {', 'static int start_guest(')
+''' + extract('cpusys_vm.c', 'struct guest_image {', 'static int alloc_legacy_vmid(')
         run_c(code + r'''
 int main(void)
 {
@@ -673,6 +777,7 @@ int main(void)
     vermeer_guest_reply(1, 5, 0);
     assert(boot_reply.id == 0);
     guest_worker = current;
+    readback = "match";
     guest_metadata(0x3fb000, 16500);
     guest_phase("auth");
     vermeer_guest_reply(0x56000009, 0, 0);
@@ -687,7 +792,7 @@ int main(void)
     vermeer_guest_reply(0x56000006, 0xffffffff, 0);
     boot_status_show(NULL, NULL, buf);
     assert(strstr(buf, "mdt_offset=3fb000 mdt_size=16500 rpc=5600000a rm_error=00000008 reply_size=0"));
-    assert(strstr(buf, "cleanup=reset cleanup_rpc=56000006 cleanup_error=ffffffff cleanup_size=0"));
+    assert(strstr(buf, "cleanup=reset cleanup_rpc=56000006 cleanup_error=ffffffff cleanup_size=0 readback=match"));
     vm_event(NULL, 1, &msg);
     assert(!completions && vm_status == -1);
     guest_state = WAIT_READY;

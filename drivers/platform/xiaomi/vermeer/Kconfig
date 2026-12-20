@@ -20,6 +20,7 @@ source "drivers/platform/xiaomi/vermeer/smcinvoke/Kconfig"
 config XIAOMI_VERMEER_DEBUG
 	bool "Vermeer boot diagnostics in sysfs"
 	depends on SYSFS
+	select CRYPTO_LIB_SHA512
 	help
 	  Expose selected init mount results and firmware readiness under
 	  /sys/kernel/vermeer_debug. No credentials or raw messages are
