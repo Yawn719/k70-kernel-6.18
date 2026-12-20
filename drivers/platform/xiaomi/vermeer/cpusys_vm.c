@@ -326,12 +326,11 @@ static int stage_image(struct device *dev, const struct resource *res,
 		goto free_metadata;
 	}
 
-	/* No host data in gaps. Limit the segment loader to the prefix. */
-	memset(base, 0, SZ_4M);
+	/* Match the original Gunyah loader's metadata and segment ordering. */
+	memcpy(base + *offset, metadata, *length);
 	guest_phase("mdt");
 	ret = qcom_mdt_load_no_init(dev, fw, CPUSYS_MDT, base, res->start, *offset, NULL);
 	if (!ret) {
-		memcpy(base + *offset, metadata, *length);
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 		guest_phase("readback");
 		mb();
