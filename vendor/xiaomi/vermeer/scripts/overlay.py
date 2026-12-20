@@ -284,14 +284,22 @@ def configure_init(text, *, bundled=False):
     return result
 
 
-def configure_camera_start(path, props):
+def configure_camera_preview(path, props):
     # Keep the base overlay's single-request start on OS4.0.2.0.
     key = "numPCRsBeforeStreamOn="
-    settings = [line for line in path.read_text().splitlines() if line.startswith(key)]
+    lines = path.read_text().splitlines()
+    settings = [line for line in lines if line.startswith(key)]
     if settings != [key + "1"]:
         raise ValueError(f"{path}: unexpected CamX stream start settings {settings}")
     if OS402 not in props.splitlines():
         replace_line(path, key + "1", key + "3")
+        return
+
+    # Let the SAT transition node skip preview fusion during lens handoff.
+    fusion = [line for line in lines if line.startswith("enablePreviewFusion=")]
+    if fusion != ["enablePreviewFusion=TRUE"]:
+        raise ValueError(f"{path}: unexpected preview fusion settings {fusion}")
+    replace_line(path, "enablePreviewFusion=TRUE", "enablePreviewFusion=FALSE")
 
 
 def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
@@ -371,7 +379,7 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
             if line.startswith(old_bus) and "voldmanaged=usbotg:" in line)
     replace_line(fstab, otg, otg.replace(old_bus, "/devices/platform/soc/a600000.dwc3/"))
 
-    configure_camera_start(root / "camxoverridesettings.txt", build_prop.read_text())
+    configure_camera_preview(root / "camxoverridesettings.txt", build_prop.read_text())
 
     persist = "/dev/block/bootdevice/by-name/persist\t/mnt/vendor/persist\text4\t"
     flags = "noatime,nosuid,nodev,barrier=1"

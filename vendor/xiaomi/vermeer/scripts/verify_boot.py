@@ -84,6 +84,9 @@ def verify_camera_compat(overlay, out, vendor_image=None):
     starts = [line for line in camx.splitlines() if line.startswith(b"numPCRsBeforeStreamOn=")]
     if starts != [b"numPCRsBeforeStreamOn=1"]:
         raise ValueError("Unexpected OS4 CamX stream start settings")
+    fusion = [line for line in camx.splitlines() if line.startswith(b"enablePreviewFusion=")]
+    if fusion != [b"enablePreviewFusion=FALSE"]:
+        raise ValueError("Unexpected OS4 CamX preview fusion settings")
     camera = subprocess.check_output(["dump.erofs", "--cat", "--path=/camera.xiaomi.so", overlay])
     if hashlib.sha256(camera).hexdigest() != EIS_SHA256:
         raise ValueError("Unexpected OS4 camera HAL for video stabilization")
