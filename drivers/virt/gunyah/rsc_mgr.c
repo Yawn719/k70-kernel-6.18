@@ -147,6 +147,7 @@ struct gunyah_rm_message {
  * @send_lock: synchronization to allow only one request to be sent at a time
  * @send_ready: completed when we know Tx message queue can take more messages
  * @nh: notifier chain for clients interested in RM notification messages
+ * @legacy_dev: parent for the fixed OS4 guest, without VM manager ioctls
  * @miscdev: /dev/gunyah
  * @parent_fwnode: Parent IRQ fwnode to translate Gunyah hwirqs to Linux irqs
  */
@@ -166,6 +167,7 @@ struct gunyah_rm {
 
 	struct auxiliary_device adev;
 	struct miscdevice miscdev;
+	struct device *legacy_dev;
 	struct fwnode_handle *parent_fwnode;
 
 	struct notifier_block pm_nb;
@@ -343,8 +345,12 @@ static inline void gunyah_rm_try_complete_message(struct gunyah_rm *rm)
 		gunyah_rm_complete_reply(rm, message);
 		break;
 	case RM_RPC_TYPE_NOTIF:
-		blocking_notifier_call_chain(&rm->nh, message->msg_id,
-					     message->payload);
+		if (rm->legacy_dev && message->msg_id == GUNYAH_RM_NOTIFICATION_VM_STATUS &&
+		    message->size < sizeof(struct gunyah_rm_vm_status_payload))
+			pr_warn_ratelimited("Short legacy VM status notification\n");
+		else
+			blocking_notifier_call_chain(&rm->nh, message->msg_id,
+						     message->payload);
 
 		kfree(message->payload);
 		kfree(message);
@@ -475,10 +481,13 @@ static irqreturn_t gunyah_rm_rx(int irq, void *data)
 	bool ready;
 
 	do {
-		gunyah_error = gunyah_hypercall_msgq_recv(rm->rx_ghrsc.capid,
-							  msg,
-							  sizeof(rm->recv_msg),
-							  &len, &ready);
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && rm->legacy_dev)
+			gunyah_error = vermeer_gh_rx(rm->rx_ghrsc.capid, msg,
+						     sizeof(rm->recv_msg), &len, &ready);
+		else
+			gunyah_error = gunyah_hypercall_msgq_recv(rm->rx_ghrsc.capid, msg,
+								  sizeof(rm->recv_msg),
+								  &len, &ready);
 		if (gunyah_error != GUNYAH_ERROR_OK) {
 			if (gunyah_error != GUNYAH_ERROR_MSGQUEUE_EMPTY)
 				pr_warn("Failed to receive data: %d\n",
@@ -536,6 +545,18 @@ static int gunyah_rm_msgq_send(struct gunyah_rm *rm, size_t size, bool push)
 	bool ready;
 
 	lockdep_assert_held(&rm->send_lock);
+
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && rm->legacy_dev) {
+		if (!wait_for_completion_timeout(&rm->send_ready, msecs_to_jiffies(1000)))
+			return -ETIMEDOUT;
+		gunyah_error = vermeer_gh_tx(rm->tx_ghrsc.capid, size, data, tx_flags, &ready);
+		/* A full queue will signal space via the TX interrupt. */
+		if (gunyah_error == GUNYAH_ERROR_MSGQUEUE_FULL)
+			return -EAGAIN;
+		if (gunyah_error || ready)
+			complete(&rm->send_ready);
+		return gunyah_error_remap(gunyah_error);
+	}
 
 again:
 	wait_for_completion(&rm->send_ready);
@@ -724,13 +745,13 @@ EXPORT_SYMBOL_GPL(gunyah_rm_notifier_unregister);
 
 struct device *gunyah_rm_get(struct gunyah_rm *rm)
 {
-	return get_device(rm->miscdev.this_device);
+	return get_device(rm->legacy_dev ?: rm->miscdev.this_device);
 }
 EXPORT_SYMBOL_GPL(gunyah_rm_get);
 
 void gunyah_rm_put(struct gunyah_rm *rm)
 {
-	put_device(rm->miscdev.this_device);
+	put_device(rm->legacy_dev ?: rm->miscdev.this_device);
 }
 EXPORT_SYMBOL_GPL(gunyah_rm_put);
 
@@ -865,13 +886,14 @@ static int gunyah_rm_probe_info_area(struct gunyah_rm *rm)
 	return 0;
 }
 
-static int gunyah_rm_get_of_info(struct gunyah_rm *rm)
+static int __init gunyah_rm_get_of_info(struct gunyah_rm *rm)
 {
 	struct device_node *gunyah_np __free(device_node) = NULL;
 	struct device_node *rm_np __free(device_node) = NULL;
+	bool legacy = !arch_is_gunyah_guest();
 	int ret;
 
-	if (!arch_is_gunyah_guest())
+	if (legacy && !vermeer_gh_probe())
 		return -ENODEV;
 
 	gunyah_np = of_find_node_by_path("/hypervisor");
@@ -902,6 +924,15 @@ static int gunyah_rm_get_of_info(struct gunyah_rm *rm)
 		return -EINVAL;
 	rm->rx_ghrsc.irq = ret;
 
+	/*
+	 * Only the RM transport is implemented on the pre-SMCCC ABI.
+	 * Do not advertise the modern VM manager or its userspace ioctls.
+	 */
+	if (legacy) {
+		rm->legacy_dev = root_device_register("vermeer_gunyah");
+		if (IS_ERR(rm->legacy_dev))
+			return PTR_ERR(rm->legacy_dev);
+	}
 	return 0;
 }
 
@@ -917,7 +948,7 @@ static int gunyah_adev_init(struct gunyah_rm *rm, const char *name)
 
 	adev->name = name;
 	adev->dev.platform_data = rm;
-	adev->dev.parent = rm->miscdev.this_device;
+	adev->dev.parent = rm->legacy_dev ?: rm->miscdev.this_device;
 	adev->dev.release = gunyah_adev_release;
 	ret = auxiliary_device_init(adev);
 	if (ret)
@@ -1032,21 +1063,31 @@ static int __init gunyah_rm_init(void)
 	if (ret)
 		return ret;
 
-	enable_irq_wake(rm->tx_ghrsc.irq);
+	if (!rm->legacy_dev)
+		enable_irq_wake(rm->tx_ghrsc.irq);
 	ret = request_threaded_irq(rm->tx_ghrsc.irq, NULL,
 					 gunyah_rm_tx, IRQF_ONESHOT,
 					 "gunyah_rm_tx", rm);
 	if (ret)
-		return ret;
+		goto free_parent;
 	/* assume RM is ready to receive messages from us */
 	complete(&rm->send_ready);
 
-	enable_irq_wake(rm->rx_ghrsc.irq);
+	if (!rm->legacy_dev)
+		enable_irq_wake(rm->rx_ghrsc.irq);
 	ret = request_threaded_irq(rm->rx_ghrsc.irq, NULL,
 					 gunyah_rm_rx, IRQF_ONESHOT,
 					 "gunyah_rm_rx", rm);
 	if (ret)
 		goto free_tx_irq;
+
+	if (rm->legacy_dev) {
+		ret = gunyah_adev_init(rm, "gh_rm_core");
+		if (ret)
+			goto free_rx_irq;
+		__rm = no_free_ptr(rm);
+		return 0;
+	}
 
 	rm->miscdev.name = "gunyah";
 	rm->miscdev.minor = MISC_DYNAMIC_MINOR;
@@ -1083,6 +1124,11 @@ free_rx_irq:
 	free_irq(rm->rx_ghrsc.irq, rm);
 free_tx_irq:
 	free_irq(rm->tx_ghrsc.irq, rm);
+free_parent:
+	if (rm->legacy_dev) {
+		pr_err("Vermeer: legacy RM registration failed (%d)\n", ret);
+		root_device_unregister(rm->legacy_dev);
+	}
 	return ret;
 }
 module_init(gunyah_rm_init);
@@ -1096,10 +1142,15 @@ static void __exit gunyah_rm_exit(void)
 	if (!rm)
 		return;
 
-	gunyah_rm_sysfs_unregister();
-	gunyah_cma_mem_exit();
+	if (!rm->legacy_dev) {
+		gunyah_rm_sysfs_unregister();
+		gunyah_cma_mem_exit();
+	}
 	auxiliary_device_delete(&rm->adev);
-	misc_deregister(&rm->miscdev);
+	if (rm->legacy_dev)
+		root_device_unregister(rm->legacy_dev);
+	else
+		misc_deregister(&rm->miscdev);
 	free_irq(rm->rx_ghrsc.irq, rm);
 	free_irq(rm->tx_ghrsc.irq, rm);
 }

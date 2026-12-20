@@ -14,4 +14,20 @@ static inline bool vermeer_legacy_rm(void)
 	}
 	return false;
 }
+
+#if defined(CONFIG_XIAOMI_VERMEER) && IS_BUILTIN(CONFIG_GUNYAH)
+bool __init vermeer_gh_probe(void);
+int vermeer_gh_tx(u64 cap, size_t size, const void *buf, u64 flags, bool *ready);
+int vermeer_gh_rx(u64 cap, void *buf, size_t size, size_t *len, bool *ready);
+#else
+static inline bool vermeer_gh_probe(void) { return false; }
+static inline int vermeer_gh_tx(u64 cap, size_t size, const void *buf, u64 flags, bool *ready)
+{
+	return -EOPNOTSUPP;
+}
+static inline int vermeer_gh_rx(u64 cap, void *buf, size_t size, size_t *len, bool *ready)
+{
+	return -EOPNOTSUPP;
+}
+#endif
 #endif

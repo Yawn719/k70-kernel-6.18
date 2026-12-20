@@ -197,7 +197,7 @@ static int cpusys_probe(struct auxiliary_device *adev, const struct auxiliary_de
 	if (!qcom_scm_is_available())
 		return -EPROBE_DEFER;
 	if (!qcom_scm_pas_supported(CPUSYS_PAS))
-		return -ENODEV;
+		return dev_err_probe(&adev->dev, -ENODEV, "cpusys_vm PAS unavailable\n");
 	rm = dev_get_platdata(&adev->dev);
 	if (!rm)
 		return -ENODEV;

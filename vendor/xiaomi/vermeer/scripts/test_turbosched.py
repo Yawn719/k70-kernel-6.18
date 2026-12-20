@@ -317,3 +317,56 @@ int main(void)
     assert(!boost(40) && !latency && !freq[0] && !bw);
 }
 ''')
+
+    def test_legacy_rm_transport(self):
+        source = (BOARD / 'gh_legacy.c').read_text()
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef uint64_t u64;
+struct arm_smccc_res { u64 a0, a1, a2, a3; };
+static struct arm_smccc_res uid, reply;
+static int dt, hyp, calls, probes;
+#define __init
+#define vermeer_legacy_rm() dt
+#define is_kernel_in_hyp_mode() hyp
+#define arm_smccc_1_1_smc(fn,r) do { probes++; *(r) = uid; } while (0)
+#define vermeer_gh_identify(a,b,c,d,r) do { calls++; *(r) = reply; } while (0)
+#define vermeer_gh_send(cap,size,buf,flags,r) (*(r) = reply)
+#define vermeer_gh_recv(cap,buf,size,flags,r) (*(r) = reply)
+#define FIELD_GET(m,v) ((m) & (v))
+#define GUNYAH_API_INFO_API_VERSION_MASK 0x3fff
+#define GUNYAH_API_V1 1
+#define GUNYAH_ERROR_ARG_SIZE 3
+#define GUNYAH_ERROR_OK 0
+#define pr_warn(...)
+#define pr_info(...)
+''' + source[source.index('static bool legacy_uid('):] + r'''
+int main(void)
+{
+    bool ready = false;
+    size_t len = 0;
+    char buf[240] = {};
+    assert(!vermeer_gh_probe() && !probes);
+    dt = hyp = 1;
+    assert(!vermeer_gh_probe() && !probes);
+    hyp = 0;
+    assert(!vermeer_gh_probe() && probes == 1 && !calls);
+    uid = (struct arm_smccc_res){0x19bd54bd,0x0b37571b,0x946f609b,0x54539de6};
+    reply.a0 = 2;
+    assert(!vermeer_gh_probe() && calls == 1);
+    reply.a0 = 0x4001;
+    assert(vermeer_gh_probe() && calls == 2);
+    reply = (struct arm_smccc_res){0,1,0};
+    assert(!vermeer_gh_tx(1, 32, buf, 1, &ready) && ready);
+    reply.a0 = 61;
+    assert(vermeer_gh_tx(1, 32, buf, 1, &ready) == 61 && !ready);
+    assert(vermeer_gh_rx(1, buf, 240, &len, &ready) == 61);
+    reply = (struct arm_smccc_res){0,241,1};
+    assert(vermeer_gh_rx(1, buf, 240, &len, &ready) == 3 && !len);
+    reply.a1 = 240;
+    assert(!vermeer_gh_rx(1, buf, 240, &len, &ready) && len == 240 && ready);
+}
+''')

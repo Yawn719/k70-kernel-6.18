@@ -52,3 +52,6 @@ endif
 ifeq ($(CONFIG_GUNYAH)$(CONFIG_QCOM_SCM)$(CONFIG_QCOM_MDT_LOADER),yyy)
 obj-y += cpusys_vm.o
 endif
+ifeq ($(CONFIG_GUNYAH),y)
+obj-y += gh_legacy.o gh_call.o
+endif
