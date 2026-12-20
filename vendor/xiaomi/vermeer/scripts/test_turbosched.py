@@ -628,7 +628,7 @@ static unsigned char region[SZ_4M];
 #define wmb() assert(mapped)
 #define kfree free
 #define qcom_mdt_load_no_init(d,f,n,b,a,s,c) \
-    (assert((s) == 0x3fb000 && region[0x3fb000] == 0x5a), \
+    (assert((s) == 0x3fb000 && region[0x3fb000] == 0x5a && !region[0]), \
      step == OVERLAP ? -EINVAL : 0)
 static void *metadata_blob(size_t *len)
 {
@@ -649,7 +649,7 @@ static int lend(struct gunyah_rm_mem_parcel *p)
     assert(assigned && !lent && p->n_acl_entries == 1 && p->n_mem_entries == 1);
     assert(p->acl_entries->vmid == 50 && p->acl_entries->perms == 7);
     assert(p->mem_entries->phys_addr == CPUSYS_BASE && p->mem_entries->size == SZ_4M);
-    assert(region[0x3fb000] == 0x5a && region[SZ_4M-1] == 0xcc && region[0x300000] == 0xcc);
+    assert(region[0x3fb000] == 0x5a && !region[SZ_4M-1] && !region[0x300000]);
     if (step == LEND) return -EIO;
     if (step == LATE_LEND) requested = 1;
     lent = 1;

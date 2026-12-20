@@ -326,7 +326,9 @@ static int stage_image(struct device *dev, const struct resource *res,
 		goto free_metadata;
 	}
 
-	/* Match the original Gunyah loader's metadata and segment ordering. */
+	/* The parcel includes gaps and page padding outside the signed data. */
+	memset(base, 0, SZ_4M);
+	/* Stage metadata first and bound segment writes to the prefix. */
 	memcpy(base + *offset, metadata, *length);
 	guest_phase("mdt");
 	ret = qcom_mdt_load_no_init(dev, fw, CPUSYS_MDT, base, res->start, *offset, NULL);
