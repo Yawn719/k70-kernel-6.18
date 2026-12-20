@@ -14,24 +14,24 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 
 ## OS4 触控恢复与后续服务验证
 
-- `d72726963269` 默认关闭 GT9916 掌压和游戏固件命令，保留直接坐标、FOD、手指状态和倍率。旧版开机即失去触控时，掌压状态为 1 的一次采样内中断增加 423 次却无触点事件，临时关闭后恢复上报。系统会重新开启掌压。固件 ACK 无法验证真实触控，观察结果尚不能区分掌压误判与命令竞争。
+- `3b4da639aece` 默认关闭 GT9916 掌压和游戏固件命令，保留直接坐标、FOD、手指状态和倍率。旧版开机即失去触控时，掌压状态为 1 的一次采样内中断增加 423 次却无触点事件，临时关闭后恢复上报。系统会重新开启掌压。固件 ACK 无法验证真实触控，观察结果尚不能区分掌压误判与命令竞争。
 - 国行 OS4.0.2.0.XNKCNXM 的 A 槽已备份并校验三份启动分区，只更新 `boot_a`，回读通过。启动计数从 144 到 145，恢复版 Build ID `072317cc1abee6883b2f3043fa2fddec572ee859`。Boot Control 成功，SELinux Enforcing。启动阶段仅观察到 0x90 和 0x91，连续三轮采集到 839、1161、297 个同步帧，用户确认点击、滑动和熄屏再亮屏均正常。
 - 同一恢复版临时切换 `persist.sys.stability.PrereadEnable`，各组去掉预热后分别统计 5 次 HOT 启动。设置的 TotalTime 中位数从 116 到 119 毫秒，计算器从 132 到 117 毫秒。设置 UID 为 1000，低于采样门槛。开启后守护进程在运行，但采样检查点均无缓存记录，无法据此确认命中或加速。测试后已核对开关恢复 false，服务停止。
-- 恢复版仍有 8 条启动警告。后续 `f9941f30d104` 根据 IPA AP 和 uC 的双单元 DMA 池声明地址和长度位宽，`164144db2aa8` 跳过无法写入源和目的节点的互连调试客户端，保留互连统计。
-- `60171644b87d` 增加当前线程的 mi_log 延迟快照，`db872a998bb3` 增加只观察请求的频率看门狗，`cd584ef0b46e` 增加 MIGT 同进程唤醒链。此版原厂 `migt_mmap` 直接返回 0，未发现页映射。`vendor_init` 对 `/dev/migt` 的 getattr 被拒绝，实际字符设备已有 `migt_dev` 标签。另有 `migt_file` 文件和目录访问拒绝。未放宽权限。
-- `52569d0c08b2` 根据同版 DTBO 54 和 GT9916 驱动接入实验性专家预设及报点率开关。`81edf45e7a93` 增加 SK hynix CLD 状态查询，未启动整理。`a448454b654a` 增加板温检查。恢复版实测 39 个热区中缺少原厂虚拟板温所需的六路 ADC5 Gen3 输入，仅有 battery，对应的板温输出为空。
+- 恢复版仍有 8 条启动警告。后续 `d8ffd12ce5bc` 根据 IPA AP 和 uC 的双单元 DMA 池声明地址和长度位宽，`d220b366c65f` 跳过无法写入源和目的节点的互连调试客户端，保留互连统计。
+- `dbd1cb090af7` 增加当前线程的 mi_log 延迟快照，`211a458d53a6` 增加只观察请求的频率看门狗，`386d40122f2a` 增加 MIGT 同进程唤醒链。此版原厂 `migt_mmap` 直接返回 0，未发现页映射。`vendor_init` 对 `/dev/migt` 的 getattr 被拒绝，实际字符设备已有 `migt_dev` 标签。另有 `migt_file` 文件和目录访问拒绝。未放宽权限。
+- `d315cfea2357` 根据同版 DTBO 54 和 GT9916 驱动接入实验性专家预设及报点率开关。`e7c433650fbd` 增加 SK hynix CLD 状态查询，未启动整理。`d21defe99d43` 增加板温检查。恢复版实测 39 个热区中缺少原厂虚拟板温所需的六路 ADC5 Gen3 输入，仅有 battery，对应的板温输出为空。
 - `poweroffm64` 启动时设置 `u:r:poweroffm64:s0` 返回 Invalid argument，程序标签为 `vendor_file`。`qcrosvm` 所需的 `/sys/kernel/load_guestvm_cpusys_vm/boot_guestvm` 仍缺失。未修改 ROM 策略或创建占位节点。
 - 第二轮同 ROM A 槽备份三份启动镜像后更新 `boot_a` 和 `vendor_boot_a`，保持 `init_boot_a` 不变。启动计数 146，Build ID `299a78ebe678199840153bbed2d4d760047bad7a`，约 33 秒进入系统。触控采到 276 个同步帧。mi_log 连续两次返回 64 字节，CLD 等级和操作状态均为 1，FBO 支持位 1、进度 0，健康报告 1025 字节。MIGT 和看门狗均保持默认关闭。两条 debugfs 警告消失，IPA 不再报告缺少地址和长度字段，设备树的两条首次告警转移到 CVP。
-- `92af1df6353b` 为 CVP 的三个 SMMU 子节点各声明一个地址单元和一个长度单元，与 EVA 驱动读取的两个 u32 一致。`ae9bcc145a8e` 仅在四个指定显示和 GPU 分支存在启动投票但硬件确认已停时跳过临时引用，保留运行期启用和超时检查。
+- `a60e4116213d` 为 CVP 的三个 SMMU 子节点各声明一个地址单元和一个长度单元，与 EVA 驱动读取的两个 u32 一致。`20d5b164406d` 仅在四个指定显示和 GPU 分支存在启动投票但硬件确认已停时跳过临时引用，保留运行期启用和超时检查。
 - 最后一轮同 ROM A 槽重新备份并核验三分区，仅更新 `boot_a` 和 `vendor_boot_a`，两分区完整回读通过。启动计数 147，调试版 Build ID `61cee8f35569e96b3910c82e9e5a4f36ce34381c`。约 31 秒完成启动，Boot Control 成功、SELinux Enforcing、KernelSU 在运行。从开机 0 秒起的日志和启动后复查均未见 `WARNING: CPU`，原来的 8 条警告均未复现。DSI 已连接，SurfaceFlinger 在运行，GPU 固件初次加载失败后从备用位置成功加载，观察到 220 和 680 MHz。一次 12 秒采样收到 621 个触控同步帧和 65 个 BTN_TOUCH 事件。
 - 最终版 mi_log 两次读回 64 字节，节点标签为 `proc_mi_log`，UFS 查询与上一版一致。虚拟板温输入缺失、MIGT 拒绝、Guest VM 节点缺失和 poweroffm64 启动异常仍在。未验证实验触控模式、实际游戏负载、激活后的频率看门狗或主动存储整理。普通版和调试版通过镜像校验、15 个 EROFS 模块及 1935 个符号 CRC 校验，关闭板级配置后各编译 30 个共享对象，主机回归通过 89 项。
 
 ## OS4 小米服务和内核接口适配
 
-- `58e45bf430a6` 恢复服务布局、温控、红外和 ICMP。以下子系统按国行 OS4.0.2.0.XNKCNXM 实际模块与服务布局适配，参考 [dada 的 Millet 和 mi_memory 接口](https://github.com/klarnet2009/dada-closed-modules/tree/052862f0c48b492fccd05a9848f389ce06c7f3b4/ported)。未加载原厂 5.15 内核模块。
-- `07301aeb1964` 接入 Millet Binder 状态查询、信号和 TCP 事件。模块 3 的查询 UID 位于字节 72，回复走模块 2，进程、线程与忙闲字段位于字节 112、116、120。
-- `77a8c236194a` 补 GT9916 掌压命令、状态位和游戏参数打包。`7e10f283d76b` 补 MiMD 与异常日志队列。`144a10e9ab80` 补帧负载、GLK 投票边界和 WALT 的前台渲染线程提示。`50caa9218e57` 实现 iorap v3 区间及受限热页采样。`42c920dae0ef` 补主机回归。
-- `5e3525f12722`、`6038c8ffed7c`、`d93ed3598ef8` 接入 UFS 健康、CLD 等级及 FBO 只读查询。首次调试版实测 `hr` 返回 I/O 错误。6.18 对 0xd0 默认按 10 字节发送，缺少字节 11 的回传长度。固定的 12 字节只读请求在同一 LUN 返回 110 字节，`26b1bf23958c` 改为显式设置 CDB 长度。
+- `9ac05955c4ba` 恢复服务布局、温控、红外和 ICMP。以下子系统按国行 OS4.0.2.0.XNKCNXM 实际模块与服务布局适配，参考 [dada 的 Millet 和 mi_memory 接口](https://github.com/klarnet2009/dada-closed-modules/tree/052862f0c48b492fccd05a9848f389ce06c7f3b4/ported)。未加载原厂 5.15 内核模块。
+- `cb61c953acc8` 接入 Millet Binder 状态查询、信号和 TCP 事件。模块 3 的查询 UID 位于字节 72，回复走模块 2，进程、线程与忙闲字段位于字节 112、116、120。
+- `7f9f25343c7e` 补 GT9916 掌压命令、状态位和游戏参数打包。`bac800cc8743` 补 MiMD 与异常日志队列。`4624452767a4` 补帧负载、GLK 投票边界和 WALT 的前台渲染线程提示。`08f33c116239` 实现 iorap v3 区间及受限热页采样。`df2583cbcfc3` 补主机回归。
+- `9f96feee1626`、`e06a9bf9dfc3`、`2ab774b682e4` 接入 UFS 健康、CLD 等级及 FBO 只读查询。首次调试版实测 `hr` 返回 I/O 错误。6.18 对 0xd0 默认按 10 字节发送，缺少字节 11 的回传长度。固定的 12 字节只读请求在同一 LUN 返回 110 字节，`71442b2deef4` 改为显式设置 CDB 长度。
 - 本轮在 A 槽两次备份并核验三分区，只更新 `boot_a`。启动计数从 141 到 143。第二次内核 Build ID `7bf328e411e689a32bc4b14b0be901e6f00988b4`，约 34 秒进入系统，Boot Control 成功，SELinux Enforcing，保留的 KernelSU 模块在运行。50 秒内三次采样 MiMD、minetd、mi_thermald、蓝牙和 millet_monitor 的 PID 均不变，MiMD 回收数发生变化。
 - 第二次启动实测 SK hynix UFS 4.0 的 `hr` 返回 1024 个十六进制字符加换行，CLD 等级 1，FBO 支持位 1、进度状态 0。掌压开关收到固件 ACK，模式查询返回边界。Millet 测试查询使发送计数增加 1。iorap v3 合成采样读回 348 字节、一个文件、两个区间并清理缓存，ROM 预读开关仍为 false。异常日志仅测试打开和 poll。未触发存储整理、真实游戏负载和异常上报。
 - 启动仍见时钟、debugfs、设备树合计 8 条警告。qcrosvm 缺少 cpusys_vm 启动节点，poweroffm64 一次性服务收到 SIGABRT。板温仍为空，MIGT 默认关闭且存在 SELinux 拒绝记录。未确认这些问题的引入版本。
