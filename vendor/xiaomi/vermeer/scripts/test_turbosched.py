@@ -157,6 +157,12 @@ int main(void)
 #include <stdlib.h>
 struct device {};
 struct gunyah_rm_hyp_resources {};
+struct guest_image { bool assigned; };
+static int legacy;
+#define vermeer_legacy_rm() legacy
+#define load_rm_guest(d,i) (assert((d) == &mock_device), (i)->assigned = scenario != PAS_INIT, \
+                            scenario == AUTH || scenario == PAS_INIT ? -EACCES : 0)
+#define release_rm_guest(i) (assert(legacy && (i)->assigned), ++stops, scenario == SHUTDOWN)
 enum { PREPARING = 1, STARTING, ABANDONED };
 enum { OK, ALLOC, PAS_INIT, AUTH, TIMEOUT, FAILED, RESOURCES, CANCEL, RESET, START, SHUTDOWN };
 enum { GUEST_READY, GUEST_FAILED };
@@ -180,7 +186,7 @@ static struct device mock_device;
 #define kfree free
 #define set_time_base() do { if (scenario == CANCEL) requested = ABANDONED; if (scenario == RESET) guest_state = GUEST_FAILED; } while (0)
 #define gunyah_rm_vm_start(r,v) (++starts, scenario == START ? -EIO : 0)
-#define qcom_scm_pas_shutdown(p) (++stops, scenario == SHUTDOWN)
+#define qcom_scm_pas_shutdown(p) (assert(!legacy), ++stops, scenario == SHUTDOWN)
 #define pr_err(...) ((void)0)
 #define pr_info(...) ((void)0)
 #define complete(c) (++finished)
@@ -188,6 +194,7 @@ static struct device mock_device;
         run_c(code + r'''
 int main(void)
 {
+    for (legacy = 0; legacy <= 1; legacy++)
     for (scenario = OK; scenario <= SHUTDOWN; scenario++) {
         guest_state = scenario == FAILED || scenario == SHUTDOWN ? GUEST_FAILED : GUEST_READY;
         requested = PREPARING;
@@ -385,6 +392,7 @@ int main(void)
 #define SZ_4M 0x400000
 #define CPUSYS_PAS 0x23
 #define CPUSYS_MDT "cpusys_vm.mdt"
+#define CPUSYS_BASE 0x80a00000
 struct device {};
 struct device_node {};
 struct resource { unsigned long start, size; };
@@ -452,6 +460,118 @@ int main(void)
     assert(!strcmp(stage, "auth") && !mapped);
     auth = 0;
     assert(!load_guest(NULL, &initialized) && calls == 2 && releases == 4 && drops == 4);
+}
+''')
+
+    def test_rm_signed_guest(self):
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+typedef unsigned long long u64;
+struct device {};
+struct resource { unsigned long start; };
+struct firmware {};
+struct qcom_scm_vmperm { int vmid, perm; };
+struct gunyah_rm_mem_acl_entry { int vmid, perms; };
+struct gunyah_rm_mem_entry { u64 phys_addr, size; };
+struct gunyah_rm_mem_parcel {
+    int mem_type, mem_handle, n_acl_entries, n_mem_entries;
+    struct gunyah_rm_mem_acl_entry *acl_entries;
+    struct gunyah_rm_mem_entry *mem_entries;
+};
+struct gunyah_rm_vm_authenticate_param_entry { int param_type, param; };
+#define CPUSYS_BASE 0x80a00000
+#define CPUSYS_VMID 50
+#define CPUSYS_PAS 35
+#define SZ_4M 4194304
+#define SZ_4K 4096
+#define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
+#define BIT_ULL(x) (1ULL << (x))
+#define QCOM_SCM_VMID_HLOS 3
+#define QCOM_SCM_PERM_RWX 7
+#define GUNYAH_RM_ACL_R 4
+#define GUNYAH_RM_ACL_W 2
+#define GUNYAH_RM_ACL_X 1
+#define GUNYAH_RM_MEM_TYPE_NORMAL 0
+#define cpu_to_le16(x) (x)
+#define cpu_to_le64(x) (x)
+#define GUNYAH_MEM_HANDLE_INVAL -1
+#define GUNYAH_RM_VM_AUTH_QCOM_TRUSTED_VM 1
+#define GUNYAH_VM_AUTH_PARAM_PAS_ID 0
+enum { PREPARING, WAIT_READY, WAIT_RESET, RESET_OK };
+enum { OK, METADATA, ZERO, HUGE, OVERLAP, ASSIGN, LEND, CONFIGURE, AUTH, INIT,
+       RESET, TIMEOUT, FAILED, RECLAIM, RESTORE };
+static int step, requested, guest_state, assigned, lent, configured, authenticated, mapped;
+static unsigned char region[SZ_4M];
+#define guest_phase(s) ((void)0)
+#define IS_ENABLED(x) 0
+#define atomic_read(p) (*(p))
+#define atomic_set(p,v) (*(p) = (v))
+#define guest_region(r) ((r)->start = CPUSYS_BASE, true)
+#define request_firmware(f,n,d) (*(f) = NULL, 0)
+#define release_firmware(f) assert((f) == NULL)
+#define qcom_mdt_read_metadata(f,l,n,d) metadata_blob(l)
+#define IS_ERR(p) (!(p))
+#define PTR_ERR(p) (-EINVAL)
+#define memremap(a,s,t) (mapped = 1, region)
+#define memunmap(b) (mapped = 0)
+#define wmb() assert(mapped)
+#define kfree free
+#define qcom_mdt_load_no_init(d,f,n,b,a,s,c) (assert((s) == 0x3fb000), step == OVERLAP ? -EINVAL : 0)
+static void *metadata_blob(size_t *len)
+{
+    *len = step == HUGE ? SZ_4M : step == ZERO ? 0 : 16500;
+    return step == METADATA ? NULL : memset(malloc(*len + 1), 0x5a, *len + 1);
+}
+static int qcom_scm_assign_mem(u64 addr, size_t size, u64 *src, struct qcom_scm_vmperm *dst, int n)
+{
+    assert(!mapped && !lent && addr == CPUSYS_BASE && size == SZ_4M && n == 1);
+    assert(dst->perm == 7 && dst->vmid == (assigned ? 3 : 50));
+    assert(*src == BIT_ULL(assigned ? 50 : 3));
+    if (step == (assigned ? RESTORE : ASSIGN)) return -EIO;
+    assigned = !assigned;
+    return 0;
+}
+static int lend(struct gunyah_rm_mem_parcel *p)
+{
+    assert(assigned && !lent && p->n_acl_entries == 1 && p->n_mem_entries == 1);
+    assert(p->acl_entries->vmid == 50 && p->acl_entries->perms == 7);
+    assert(p->mem_entries->phys_addr == CPUSYS_BASE && p->mem_entries->size == SZ_4M);
+    assert(region[0x3fb000] == 0x5a && !region[SZ_4M-1] && !region[0x300000]);
+    if (step == LEND) return -EIO;
+    lent = 1;
+    p->mem_handle = 123;
+    return 0;
+}
+#define gunyah_rm_mem_share(r,p) lend(p)
+#define gunyah_rm_vm_configure(r,v,a,h,o,l,x,y) (assert(lent && (h)==123 && (v)==50 && (a)==1 && \
+    (o)==0x3fb000 && (l)==16500 && !(x) && !(y)), step==CONFIGURE ? -EIO : (configured=1,0))
+#define gunyah_rm_vm_authenticate(r,v,n,a) (assert(configured && (n)==1 && (a)->param==35 && \
+    !(a)->param_type), step==AUTH ? -EACCES : (authenticated=1,0))
+#define gunyah_rm_vm_init(r,v) (assert(authenticated && guest_state == WAIT_READY), step==INIT ? -EIO : 0)
+#define gunyah_rm_vm_reset(r,v) (assert(configured && guest_state == WAIT_RESET), step==RESET ? -EIO : 0)
+#define wait_for_completion_timeout(c,t) (guest_state=step==FAILED ? WAIT_RESET : RESET_OK, step!=TIMEOUT)
+#define gunyah_rm_mem_reclaim(r,p) (assert(lent && (!configured || guest_state == RESET_OK)), \
+    step==RECLAIM ? -EIO : (lent=0,0))
+''' + extract('cpusys_vm.c', 'struct guest_image {', 'static int start_guest(')
+        run_c(code + r'''
+int main(void)
+{
+    for (step = OK; step <= RESTORE; step++) {
+        struct guest_image image = {};
+        assigned = lent = configured = authenticated = guest_state = 0;
+        memset(region, 0xcc, sizeof(region));
+        int rc = load_rm_guest(NULL, &image);
+        assert(!mapped && (!rc == (step == OK || step >= RESET)));
+        assert(authenticated == (step == OK || step >= INIT));
+        rc = release_rm_guest(&image);
+        assert((rc != 0) == (step >= RESET));
+        assert(assigned == (step >= RESET));
+        assert(lent == (step >= RESET && step < RESTORE));
+    }
 }
 ''')
 
@@ -557,6 +677,16 @@ int main(void)
     msg.vm_status = 2;
     vm_event(NULL, 1, &msg);
     assert(completions == 2 && guest_state == GUEST_FAILED);
+    guest_state = WAIT_RESET;
+    vm_event(NULL, 1, &msg);
+    assert(guest_state == WAIT_RESET && completions == 2);
+    msg.vm_status = GUNYAH_RM_VM_STATUS_RESET;
+    vm_event(NULL, 1, &msg);
+    assert(guest_state == RESET_OK && completions == 3 && vm_status == 8);
+    guest_state = WAIT_RESET;
+    msg.vm_status = GUNYAH_RM_VM_STATUS_RESET_FAILED;
+    vm_event(NULL, 1, &msg);
+    assert(guest_state == GUEST_FAILED && completions == 4 && vm_status == 8);
     result = -EIO;
     writer_timeout = true;
     boot_status_show(NULL, NULL, buf);

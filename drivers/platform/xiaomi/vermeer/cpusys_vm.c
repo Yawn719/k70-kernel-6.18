@@ -9,12 +9,14 @@
 #include <linux/firmware.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/kthread.h>
+#include <linux/vermeer_gunyah.h>
 #include <linux/of_address.h>
 #include <linux/soc/qcom/mdt_loader.h>
 #include <clocksource/arm_arch_timer.h>
 
 #include "../../../virt/gunyah/rsc_mgr.h"
 
+#define CPUSYS_BASE	0x80a00000
 #define CPUSYS_VMID	0x32
 #define CPUSYS_PAS	0x23
 #define CPUSYS_MDT	"cpusys_vm.mdt"
@@ -26,10 +28,11 @@
 static struct gunyah_rm *rm;
 static DECLARE_COMPLETION(ready);
 static DECLARE_COMPLETION(done);
+static DECLARE_COMPLETION(reset_done);
 enum boot_state { IDLE, PREPARING, STARTING, ABANDONED };
 static atomic_t requested = ATOMIC_INIT(IDLE);
 static int result;
-enum guest_state { DISARMED, WAIT_READY, GUEST_READY, GUEST_FAILED };
+enum guest_state { DISARMED, WAIT_READY, GUEST_READY, GUEST_FAILED, WAIT_RESET, RESET_OK };
 static atomic_t guest_state = ATOMIC_INIT(DISARMED);
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
@@ -64,15 +67,24 @@ static inline void guest_phase(const char *name) { }
 static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 {
 	const struct gunyah_rm_vm_status_payload *msg = data;
+	int state;
 
 	if (event != GUNYAH_RM_NOTIFICATION_VM_STATUS || !msg ||
 	    le16_to_cpu(msg->vmid) != CPUSYS_VMID)
 		return NOTIFY_DONE;
 
-	/* RM dispatches notifications serially. Ignore stale events before
-	 * AUTH_AND_RESET and latch a failure even if READY arrives later.
-	 */
-	if (atomic_read(&guest_state) == DISARMED || atomic_read(&guest_state) == GUEST_FAILED)
+	/* Cleanup notifications must not overwrite the original failure. */
+	state = atomic_read(&guest_state);
+	if (state == WAIT_RESET) {
+		if (msg->vm_status == GUNYAH_RM_VM_STATUS_RESET ||
+		    msg->vm_status == GUNYAH_RM_VM_STATUS_RESET_FAILED) {
+			atomic_set(&guest_state, msg->vm_status == GUNYAH_RM_VM_STATUS_RESET ?
+				   RESET_OK : GUEST_FAILED);
+			complete(&reset_done);
+		}
+		return NOTIFY_DONE;
+	}
+	if (state != WAIT_READY && state != GUEST_READY)
 		return NOTIFY_DONE;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	WRITE_ONCE(event_phase, READ_ONCE(phase));
@@ -90,8 +102,8 @@ static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 	case GUNYAH_RM_VM_STATUS_RESETTING:
 	case GUNYAH_RM_VM_STATUS_RESET:
 	case GUNYAH_RM_VM_STATUS_RESET_FAILED:
-		atomic_set(&guest_state, GUEST_FAILED);
-		complete(&ready);
+		if (atomic_cmpxchg(&guest_state, state, GUEST_FAILED) == state)
+			complete(&ready);
 		break;
 	}
 	return NOTIFY_DONE;
@@ -105,7 +117,7 @@ static bool guest_region(struct resource *res)
 		of_find_node_by_path("/reserved-memory/cpusys-vm-region@80a00000");
 
 	return np && of_device_is_available(np) && of_property_read_bool(np, "no-map") &&
-	       !of_address_to_resource(np, 0, res) && res->start == 0x80a00000 &&
+	       !of_address_to_resource(np, 0, res) && res->start == CPUSYS_BASE &&
 	       resource_size(res) == SZ_4M;
 }
 
@@ -183,10 +195,165 @@ static void set_time_base(void)
 		pr_warn("cpusys_vm: time base unavailable (%d)\n", ret);
 }
 
+/*
+ * OS4 gunyah.ko uses the secure loader even for cpusys_vm. The signed MDT
+ * metadata goes at the page-aligned end of the same parcel as the segments.
+ * Only RM performs authentication on this path. Never try both loaders.
+ */
+struct guest_image {
+	struct gunyah_rm_mem_parcel parcel;
+	struct gunyah_rm_mem_acl_entry acl;
+	struct gunyah_rm_mem_entry mem;
+	bool assigned, lent, configured;
+};
+
+static int stage_image(struct device *dev, const struct resource *res,
+		       size_t *offset, size_t *length)
+{
+	const struct firmware *fw;
+	void *metadata, *base;
+	int ret;
+
+	guest_phase("firmware");
+	ret = request_firmware(&fw, CPUSYS_MDT, dev);
+	if (ret)
+		return ret;
+	guest_phase("metadata");
+	metadata = qcom_mdt_read_metadata(fw, length, CPUSYS_MDT, dev);
+	if (IS_ERR(metadata)) {
+		ret = PTR_ERR(metadata);
+		goto release;
+	}
+	if (!*length || *length > SZ_4M - SZ_4K) {
+		ret = -EINVAL;
+		goto free_metadata;
+	}
+	*offset = SZ_4M - ALIGN(*length, SZ_4K);
+	guest_phase("map");
+	base = memremap(res->start, SZ_4M, MEMREMAP_WC);
+	if (!base) {
+		ret = -ENOMEM;
+		goto free_metadata;
+	}
+
+	/* No host data in gaps. Limit the segment loader to the prefix. */
+	memset(base, 0, SZ_4M);
+	guest_phase("mdt");
+	ret = qcom_mdt_load_no_init(dev, fw, CPUSYS_MDT, base, res->start, *offset, NULL);
+	if (!ret) {
+		memcpy(base + *offset, metadata, *length);
+		/* Publish WC writes before transferring ownership to the guest. */
+		wmb();
+	}
+	memunmap(base);
+free_metadata:
+	kfree(metadata);
+release:
+	release_firmware(fw);
+	return ret;
+}
+
+static int assign_image(bool to_guest)
+{
+	struct qcom_scm_vmperm dst = {
+		.vmid = to_guest ? CPUSYS_VMID : QCOM_SCM_VMID_HLOS,
+		.perm = QCOM_SCM_PERM_RWX,
+	};
+	u64 src = BIT_ULL(to_guest ? QCOM_SCM_VMID_HLOS : CPUSYS_VMID);
+
+	return qcom_scm_assign_mem(CPUSYS_BASE, SZ_4M, &src, &dst, 1);
+}
+
+static int load_rm_guest(struct device *dev, struct guest_image *image)
+{
+	struct gunyah_rm_vm_authenticate_param_entry auth = {
+		.param_type = GUNYAH_VM_AUTH_PARAM_PAS_ID,
+		.param = CPUSYS_PAS,
+	};
+	struct gunyah_rm_mem_parcel *parcel = &image->parcel;
+	struct resource res;
+	size_t offset, length;
+	int ret;
+
+	guest_phase("region");
+	if (!guest_region(&res))
+		return -ENODEV;
+	/* This legacy transport has no SCM platform hooks. Never assign twice. */
+	if (IS_ENABLED(CONFIG_GUNYAH_QCOM_PLATFORM))
+		return -EOPNOTSUPP;
+	ret = stage_image(dev, &res, &offset, &length);
+	if (ret)
+		return ret;
+	if (atomic_read(&requested) != PREPARING)
+		return -ECANCELED;
+
+	image->acl.vmid = cpu_to_le16(CPUSYS_VMID);
+	image->acl.perms = GUNYAH_RM_ACL_R | GUNYAH_RM_ACL_W | GUNYAH_RM_ACL_X;
+	image->mem.phys_addr = cpu_to_le64(res.start);
+	image->mem.size = cpu_to_le64(SZ_4M);
+	parcel->mem_type = GUNYAH_RM_MEM_TYPE_NORMAL;
+	parcel->mem_handle = GUNYAH_MEM_HANDLE_INVAL;
+	parcel->n_acl_entries = 1;
+	parcel->acl_entries = &image->acl;
+	parcel->n_mem_entries = 1;
+	parcel->mem_entries = &image->mem;
+
+	guest_phase("assign");
+	ret = assign_image(true);
+	if (ret)
+		return ret;
+	image->assigned = true;
+	guest_phase("lend");
+	ret = gunyah_rm_mem_share(rm, parcel);
+	if (ret)
+		return ret;
+	image->lent = true;
+	guest_phase("configure");
+	ret = gunyah_rm_vm_configure(rm, CPUSYS_VMID, GUNYAH_RM_VM_AUTH_QCOM_TRUSTED_VM,
+				     parcel->mem_handle, offset, length, 0, 0);
+	if (ret)
+		return ret;
+	image->configured = true;
+	guest_phase("auth");
+	ret = gunyah_rm_vm_authenticate(rm, CPUSYS_VMID, 1, &auth);
+	if (ret)
+		return ret;
+	if (atomic_read(&requested) != PREPARING)
+		return -ECANCELED;
+	guest_phase("init");
+	atomic_set(&guest_state, WAIT_READY);
+	return gunyah_rm_vm_init(rm, CPUSYS_VMID);
+}
+
+/* Never restore host ownership unless RM has released the entire parcel. */
+static int release_rm_guest(struct guest_image *image)
+{
+	int ret;
+
+	if (image->configured) {
+		atomic_set(&guest_state, WAIT_RESET);
+		ret = gunyah_rm_vm_reset(rm, CPUSYS_VMID);
+		if (ret)
+			return ret;
+		if (!wait_for_completion_timeout(&reset_done, msecs_to_jiffies(1000)))
+			return -ETIMEDOUT;
+		if (atomic_read(&guest_state) != RESET_OK)
+			return -EIO;
+	}
+	if (image->lent) {
+		ret = gunyah_rm_mem_reclaim(rm, &image->parcel);
+		if (ret)
+			return ret;
+	}
+	return image->assigned ? assign_image(false) : 0;
+}
+
 static int start_guest(void *unused)
 {
 	struct gunyah_rm_hyp_resources *resources = NULL;
 	struct device *dev = gunyah_rm_get(rm);
+	struct guest_image image = {};
+	bool use_rm = vermeer_legacy_rm();
 	bool pas_initialized = false;
 	int ret, cleanup;
 
@@ -202,7 +369,7 @@ static int start_guest(void *unused)
 		ret = -ETIMEDOUT;
 		goto dealloc;
 	}
-	ret = load_guest(dev, &pas_initialized);
+	ret = use_rm ? load_rm_guest(dev, &image) : load_guest(dev, &pas_initialized);
 	if (ret)
 		goto shutdown;
 	guest_phase("ready");
@@ -233,14 +400,20 @@ static int start_guest(void *unused)
 	if (!ret)
 		goto unregister;
 shutdown:
-	if (!pas_initialized)
-		goto dealloc;
-	cleanup = qcom_scm_pas_shutdown(CPUSYS_PAS);
+	if (use_rm) {
+		if (!image.assigned)
+			goto dealloc;
+		cleanup = release_rm_guest(&image);
+	} else {
+		if (!pas_initialized)
+			goto dealloc;
+		cleanup = qcom_scm_pas_shutdown(CPUSYS_PAS);
+	}
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	WRITE_ONCE(shutdown_rc, cleanup);
 #endif
 	if (cleanup) {
-		pr_err("cpusys_vm: PAS shutdown failed (%d), retaining VMID\n", cleanup);
+		pr_err("cpusys_vm: guest cleanup failed (%d), retaining VMID\n", cleanup);
 		goto unregister;
 	}
 dealloc:
