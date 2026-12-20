@@ -23,6 +23,7 @@ cat <<'C'
 #define arch_scale_cpu_capacity(cpu) 377UL
 #define max(a,b) ((a) > (b) ? (a) : (b))
 struct task_struct { const char *group; bool leader; };
+#define vermeer_game_vip(p) false
 #define thread_group_leader(p) ((p)->leader)
 #define task_cgroup(p, id) ((p)->group)
 static int cgroup_name(const char *group, char *name, size_t len)

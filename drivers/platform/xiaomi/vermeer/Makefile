@@ -38,6 +38,9 @@ obj-$(CONFIG_MEMCG_V1) += perf_helper.o
 ifeq ($(CONFIG_INET)$(CONFIG_NETFILTER),yy)
 obj-y += miicmp.o
 endif
+ifeq ($(CONFIG_CPU_FREQ_GOV_WALT)$(CONFIG_CPUSETS),yy)
+obj-y += migt.o
+endif
 obj-y += exception.o
 ifeq ($(CONFIG_SCSI_UFSHCD)$(CONFIG_ANDROID_VENDOR_HOOKS),yy)
 obj-y += mi_memory.o

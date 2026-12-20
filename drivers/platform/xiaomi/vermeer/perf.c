@@ -10,6 +10,8 @@
 #include <linux/vermeer_perf.h>
 #include <linux/workqueue.h>
 
+#include "migt.h"
+
 static DEFINE_MUTEX(perf_lock);
 static int boost_mode __read_mostly;
 static unsigned int votes[3];
@@ -75,6 +77,8 @@ unsigned long vermeer_boost_demand(struct task_struct *p, unsigned long demand)
 	int mode = READ_ONCE(boost_mode);
 	char name[sizeof("top-app")];
 
+	if (vermeer_game_vip(p))
+		mode = 1;
 	if (!mode || (mode == 2 && !demand) || (mode == 3 && !thread_group_leader(p)))
 		return demand;
 	if (cgroup_name(task_cgroup(p, cpuset_cgrp_id), name, sizeof(name)) < 0 ||
