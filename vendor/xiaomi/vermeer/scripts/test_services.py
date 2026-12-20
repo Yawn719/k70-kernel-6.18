@@ -17,6 +17,52 @@ def functions(name, start, end):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_delay_snapshot(self):
+        code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint64_t u64;
+#define static_assert _Static_assert
+#define guard(type) (void)
+struct task_delay_info { int lock; u64 blkio_delay, swapin_delay, freepages_delay; };
+static struct {
+    struct task_delay_info *delays;
+    struct { u64 sum_exec_runtime; } se;
+    struct { u64 run_delay; } sched_info;
+    u64 nvcsw, nivcsw;
+} task = { 0, {44}, {55}, 66, 77 };
+#define current (&task)
+'''
+        code += functions('mi_log.c', 'struct mi_delay_info {', 'static ssize_t mi_delay_read')
+        code += r'''
+int main(void)
+{
+    struct mi_delay_info info = {};
+    struct task_delay_info d = {0, 11, 22, 33};
+    u64 expected[] = {3, 0, 0, 0, 44, 0, 66, 77};
+#ifdef CONFIG_SCHED_INFO
+    expected[5] = 55;
+#endif
+    mi_delay_snapshot(&info);
+    assert(!memcmp(&info, expected, 64));
+    task.delays = &d;
+#ifdef CONFIG_TASK_DELAY_ACCT
+    expected[1] = 11;
+    expected[2] = 22;
+    expected[3] = 33;
+#endif
+    mi_delay_snapshot(&info);
+    assert(!memcmp(&info, expected, 64));
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'delay'
+            for flags in ([], ['-DCONFIG_TASK_DELAY_ACCT', '-DCONFIG_SCHED_INFO']):
+                subprocess.run(['cc', '-Wall', '-Werror', *flags, '-x', 'c', '-', '-o', binary],
+                               input=code, text=True, check=True)
+                subprocess.run([binary], check=True)
+
     def test_touch_restore(self):
         source = (ROOT / 'drivers/input/touchscreen/goodix_berlin_core.c').read_text()
         code = r'''
