@@ -7,6 +7,7 @@
 
 #include <linux/completion.h>
 #include <linux/gunyah.h>
+#include <linux/vermeer_gunyah.h>
 #include <linux/kobject.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -901,7 +902,6 @@ static int gunyah_rm_get_of_info(struct gunyah_rm *rm)
 		return -EINVAL;
 	rm->rx_ghrsc.irq = ret;
 
-	of_node_put(rm_np);
 	return 0;
 }
 
@@ -1068,9 +1068,12 @@ static int __init gunyah_rm_init(void)
 	if (ret)
 		pr_err("Failed to register gunyah CMA device\n");
 
-	ret = gunyah_rm_sysfs_register(rm);
-	if (ret)
-		pr_err("Failed to setup RM log\n");
+	/* Older Vermeer RM firmware has no guaranteed GET_LOG reply. */
+	if (!vermeer_legacy_rm()) {
+		ret = gunyah_rm_sysfs_register(rm);
+		if (ret)
+			pr_err("Failed to setup RM log\n");
+	}
 
 	__rm = no_free_ptr(rm);
 	return 0;

@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Vermeer secured CPU subsystem guest. Adapted from Qualcomm guestvm_loader.c
+ * (OnePlusOSS/android_kernel_oneplus_sm8550, 0d8983c498c4).
+ * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
+ */
+#include <linux/auxiliary_bus.h>
+#include <linux/completion.h>
+#include <linux/firmware.h>
+#include <linux/firmware/qcom/qcom_scm.h>
+#include <linux/kthread.h>
+#include <linux/of_address.h>
+#include <linux/soc/qcom/mdt_loader.h>
+#include <clocksource/arm_arch_timer.h>
+
+#include "../../../virt/gunyah/rsc_mgr.h"
+
+#define CPUSYS_VMID	0x32
+#define CPUSYS_PAS	0x23
+#define CPUSYS_MDT	"cpusys_vm.mdt"
+#define VM_SET_TIME_BASE 0x56000030
+
+/* One immutable RM and one reserved guest per boot. RM calls can outlive
+ * the sysfs writer, so keep all state in the built-in driver.
+ */
+static struct gunyah_rm *rm;
+static DECLARE_COMPLETION(ready);
+static DECLARE_COMPLETION(done);
+enum boot_state { IDLE, PREPARING, STARTING, ABANDONED };
+static atomic_t requested = ATOMIC_INIT(IDLE);
+static int result;
+static bool ready_ok;
+
+static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
+{
+	const struct gunyah_rm_vm_status_payload *msg = data;
+
+	if (event != GUNYAH_RM_NOTIFICATION_VM_STATUS || !msg ||
+	    le16_to_cpu(msg->vmid) != CPUSYS_VMID)
+		return NOTIFY_DONE;
+
+	switch (msg->vm_status) {
+	case GUNYAH_RM_VM_STATUS_READY:
+	case GUNYAH_RM_VM_STATUS_INIT_FAILED:
+	case GUNYAH_RM_VM_STATUS_EXITED:
+		WRITE_ONCE(ready_ok, msg->vm_status == GUNYAH_RM_VM_STATUS_READY);
+		complete(&ready);
+		break;
+	}
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block vm_nb = { .notifier_call = vm_event };
+
+static int load_guest(struct device *dev)
+{
+	struct device_node *np __free(device_node) =
+		of_find_node_by_path("/reserved-memory/cpusys-vm-region@80a00000");
+	const struct firmware *fw;
+	struct resource res;
+	void *base;
+	int ret;
+
+	if (!np || !of_device_is_available(np) || !of_property_read_bool(np, "no-map") ||
+	    of_address_to_resource(np, 0, &res) || res.start != 0x80a00000 ||
+	    resource_size(&res) != SZ_4M)
+		return -ENODEV;
+	ret = request_firmware(&fw, CPUSYS_MDT, dev);
+	if (ret)
+		return ret;
+	base = memremap(res.start, SZ_4M, MEMREMAP_WC);
+	if (!base) {
+		ret = -ENOMEM;
+	} else {
+		ret = qcom_mdt_load(dev, fw, CPUSYS_MDT, CPUSYS_PAS, base,
+				    res.start, SZ_4M, NULL);
+		memunmap(base);
+	}
+	release_firmware(fw);
+	if (ret)
+		return ret;
+	return qcom_scm_pas_auth_and_reset(CPUSYS_PAS);
+}
+
+static void set_time_base(void)
+{
+	struct {
+		__le16 vmid, reserved;
+		__le64 ns, counter;
+	} __packed req = { .vmid = cpu_to_le16(CPUSYS_VMID) };
+	unsigned long flags;
+	int ret;
+
+	local_irq_save(flags);
+	req.ns = cpu_to_le64(ktime_get_real_ns());
+	req.counter = cpu_to_le64(arch_timer_read_counter());
+	local_irq_restore(flags);
+	ret = gunyah_rm_call(rm, VM_SET_TIME_BASE, &req, sizeof(req), NULL, NULL);
+	if (ret)
+		pr_warn("cpusys_vm: time base unavailable (%d)\n", ret);
+}
+
+static int start_guest(void *unused)
+{
+	struct gunyah_rm_hyp_resources *resources = NULL;
+	struct device *dev = gunyah_rm_get(rm);
+	int ret;
+
+	ret = gunyah_rm_notifier_register(rm, &vm_nb);
+	if (ret)
+		goto out;
+	ret = gunyah_rm_alloc_vmid(rm, CPUSYS_VMID);
+	if (ret)
+		goto unregister;
+	if (atomic_read(&requested) != PREPARING) {
+		ret = -ETIMEDOUT;
+		goto dealloc;
+	}
+	ret = load_guest(dev);
+	if (ret)
+		goto dealloc;
+	if (!wait_for_completion_timeout(&ready, msecs_to_jiffies(3000))) {
+		ret = -ETIMEDOUT;
+		goto shutdown;
+	}
+	if (!READ_ONCE(ready_ok)) {
+		ret = -EIO;
+		goto shutdown;
+	}
+	ret = gunyah_rm_get_hyp_resources(rm, CPUSYS_VMID, &resources);
+	if (ret)
+		goto shutdown;
+	kfree(resources);
+	set_time_base();
+	/* Never initiate a late start after the caller abandoned preparation. */
+	if (atomic_cmpxchg(&requested, PREPARING, STARTING) != PREPARING || !READ_ONCE(ready_ok)) {
+		ret = -ECANCELED;
+		goto shutdown;
+	}
+	ret = gunyah_rm_vm_start(rm, CPUSYS_VMID);
+	if (!ret)
+		goto unregister;
+shutdown:
+	if (qcom_scm_pas_shutdown(CPUSYS_PAS)) {
+		pr_err("cpusys_vm: PAS shutdown failed, retaining VMID\n");
+		goto unregister;
+	}
+dealloc:
+	gunyah_rm_dealloc_vmid(rm, CPUSYS_VMID);
+unregister:
+	gunyah_rm_notifier_unregister(rm, &vm_nb);
+out:
+	gunyah_rm_put(rm);
+	if (ret)
+		pr_err("cpusys_vm: secure start failed (%d)\n", ret);
+	else
+		pr_info("cpusys_vm: RM accepted secure start\n");
+	result = ret;
+	complete(&done);
+	return 0;
+}
+
+static ssize_t boot_guestvm_store(struct kobject *kobj, struct kobj_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct task_struct *task;
+	bool boot;
+
+	if (!uid_eq(current_euid(), GLOBAL_ROOT_UID))
+		return -EPERM;
+	if (memchr(buf, 0, count) || kstrtobool(buf, &boot) || !boot)
+		return -EINVAL;
+	if (atomic_cmpxchg(&requested, IDLE, PREPARING))
+		return -EALREADY;
+	task = kthread_run(start_guest, NULL, "cpusys_vm");
+	if (IS_ERR(task)) {
+		atomic_set(&requested, IDLE);
+		return PTR_ERR(task);
+	}
+	if (!wait_for_completion_timeout(&done, msecs_to_jiffies(5000))) {
+		atomic_cmpxchg(&requested, PREPARING, ABANDONED);
+		return -ETIMEDOUT;
+	}
+	return result ? result : count;
+}
+
+static struct kobj_attribute boot_guestvm =
+	__ATTR(boot_guestvm, 0220, NULL, boot_guestvm_store);
+
+static int cpusys_probe(struct auxiliary_device *adev, const struct auxiliary_device_id *id)
+{
+	struct kobject *dir;
+	int ret;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return -ENODEV;
+	if (!qcom_scm_is_available())
+		return -EPROBE_DEFER;
+	if (!qcom_scm_pas_supported(CPUSYS_PAS))
+		return -ENODEV;
+	rm = dev_get_platdata(&adev->dev);
+	if (!rm)
+		return -ENODEV;
+	dir = kobject_create_and_add("load_guestvm_cpusys_vm", kernel_kobj);
+	if (!dir)
+		return -ENOMEM;
+	ret = sysfs_create_file(dir, &boot_guestvm.attr);
+	if (ret)
+		kobject_put(dir);
+	return ret;
+}
+
+static const struct auxiliary_device_id cpusys_ids[] = {
+	{ .name = "gunyah_rsc_mgr.gh_rm_core" },
+	{}
+};
+
+/* Both the RM and this driver are built in. No userspace unbind. */
+static struct auxiliary_driver cpusys_driver = {
+	.driver.suppress_bind_attrs = true,
+	.probe = cpusys_probe,
+	.id_table = cpusys_ids,
+};
+
+static int __init cpusys_init(void)
+{
+	return auxiliary_driver_register(&cpusys_driver);
+}
+late_initcall(cpusys_init);

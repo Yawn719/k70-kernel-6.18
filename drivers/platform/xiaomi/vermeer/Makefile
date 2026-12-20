@@ -49,3 +49,6 @@ endif
 ifeq ($(CONFIG_SCSI_UFSHCD)$(CONFIG_ANDROID_VENDOR_HOOKS),yy)
 obj-y += mi_memory.o
 endif
+ifeq ($(CONFIG_GUNYAH)$(CONFIG_QCOM_SCM)$(CONFIG_QCOM_MDT_LOADER),yyy)
+obj-y += cpusys_vm.o
+endif

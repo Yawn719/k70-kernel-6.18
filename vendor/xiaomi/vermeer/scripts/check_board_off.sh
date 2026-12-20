@@ -18,6 +18,7 @@ if grep -E '^CONFIG_(.*VERMEER.*|CPU_FREQ_(DEFAULT_)?GOV_WALT|GOODIX_FOD|QCOM_SM
     exit 1
 fi
 objects=(
+    arch/arm64/gunyah/gunyah_hypercall.o drivers/virt/gunyah/rsc_mgr.o
     arch/arm64/kernel/setup.o fs/namespace.o kernel/sys.o
     drivers/thermal/thermal_core.o
     drivers/interconnect/debugfs-client.o

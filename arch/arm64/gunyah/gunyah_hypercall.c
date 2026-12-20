@@ -7,6 +7,8 @@
 #include <linux/module.h>
 #include <linux/gunyah.h>
 #include <linux/uuid.h>
+#include <linux/vermeer_gunyah.h>
+#include <asm/virt.h>
 
 #define GUNYAH_VCPU_RUN_STATE_PSCI_SYSTEM_RESET		256
 /* {c1d58fcd-a453-5fdb-9265-ce36673d5f14} */
@@ -20,7 +22,11 @@ bool arch_is_gunyah_guest(void)
 	uuid_t uuid;
 	u32 *up;
 
-	arm_smccc_1_1_invoke(ARM_SMCCC_VENDOR_HYP_CALL_UID_FUNC_ID, &res);
+	/* Vermeer uses SMC for PSCI even when Gunyah uses HVC. */
+	if (vermeer_legacy_rm() && !is_kernel_in_hyp_mode())
+		arm_smccc_1_1_hvc(ARM_SMCCC_VENDOR_HYP_CALL_UID_FUNC_ID, &res);
+	else
+		arm_smccc_1_1_invoke(ARM_SMCCC_VENDOR_HYP_CALL_UID_FUNC_ID, &res);
 
 	up = (u32 *)&uuid.b[0];
 	up[0] = lower_32_bits(res.a0);

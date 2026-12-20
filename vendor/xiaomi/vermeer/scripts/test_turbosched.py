@@ -112,6 +112,93 @@ int main(void)
 }
 ''')
 
+    def test_abl_rm(self):
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <libfdt.h>
+#define __init
+''' + extract('boot.c', 'static void __init vermeer_merge_rm', 'static int __init vermeer_merge_boot_params')
+        run_c(code + r'''
+int main(void)
+{
+    char outer[4096] __attribute__((aligned(8))), inner[4096] __attribute__((aligned(8)));
+    for (int i = 0; i < 8; i++) {
+        assert(!fdt_create_empty_tree(outer, sizeof(outer)));
+        assert(!fdt_create_empty_tree(inner, sizeof(inner)));
+        int n = fdt_add_subnode(outer, 0, "rm");
+        fdt32_t reg[] = {0, cpu_to_fdt32(2), 0, cpu_to_fdt32(i == 3 ? 2 : 3)};
+        fdt32_t ints[] = {0, cpu_to_fdt32(12), cpu_to_fdt32(4), 0,
+                           cpu_to_fdt32(i == 4 ? 12 : 14), cpu_to_fdt32(1), 0, 0};
+        if (i == 7) memmove(ints + 4, ints + 3, 3 * sizeof(*ints));
+        if (i == 5) ints[0] = cpu_to_fdt32(1);
+        if (i) assert(!fdt_setprop_string(outer,n,"compatible","qcom,resource-manager-1-0"));
+        if (i != 1) assert(!fdt_setprop_empty(outer,n,"qcom,is-full-duplex"));
+        if (i == 2) assert(!fdt_setprop_string(outer,n,"status","disabled"));
+        assert(!fdt_setprop(outer,n,"reg",reg,sizeof(reg)));
+        assert(!fdt_setprop(outer,n,"interrupts",ints,i == 7 ? 32 : 24));
+        vermeer_merge_rm(inner, outer);
+        int rm = fdt_path_offset(inner,"/hypervisor/resource-manager");
+        if (i < 6) { assert(rm < 0); continue; }
+        assert(rm >= 0 && !fdt_node_check_compatible(inner,rm,"gunyah-resource-manager"));
+        int len;
+        const fdt32_t *irq = fdt_getprop(inner,rm,"interrupts",&len);
+        assert(irq && len == 32 && fdt32_to_cpu(irq[5]) == 14 && !irq[3] && !irq[7]);
+        assert(!memcmp(reg,fdt_getprop(inner,rm,"reg",NULL),sizeof(reg)));
+    }
+}
+''', fdt=True)
+
+    def test_secure_guest_failures(self):
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <stdlib.h>
+struct device {};
+struct gunyah_rm_hyp_resources {};
+enum { PREPARING = 1, STARTING, ABANDONED };
+enum { OK, ALLOC, AUTH, TIMEOUT, FAILED, RESOURCES, CANCEL, START, SHUTDOWN };
+static int requested, result, ready_ok, scenario, starts, stops, frees, registered, finished;
+static struct device mock_device;
+#define rm NULL
+#define gunyah_rm_get(r) (&mock_device)
+#define gunyah_rm_put(r) ((void)0)
+#define gunyah_rm_notifier_register(r,b) (++registered,0)
+#define gunyah_rm_notifier_unregister(r,b) (--registered)
+#define gunyah_rm_alloc_vmid(r,v) (scenario == ALLOC ? -EBUSY : 0)
+#define gunyah_rm_dealloc_vmid(r,v) (++frees)
+#define load_guest(d) (assert((d) == &mock_device), scenario == AUTH ? -EACCES : 0)
+#define wait_for_completion_timeout(c,t) (scenario != TIMEOUT)
+#define READ_ONCE(v) (v)
+#define atomic_read(p) (*(p))
+#define atomic_cmpxchg(p,a,b) __sync_val_compare_and_swap(p,a,b)
+#define gunyah_rm_get_hyp_resources(r,v,p) (scenario == RESOURCES ? -EBADMSG : 0)
+#define kfree free
+#define set_time_base() do { if (scenario == CANCEL) requested = ABANDONED; } while (0)
+#define gunyah_rm_vm_start(r,v) (++starts, scenario == START ? -EIO : 0)
+#define qcom_scm_pas_shutdown(p) (++stops, scenario == SHUTDOWN)
+#define pr_err(...) ((void)0)
+#define pr_info(...) ((void)0)
+#define complete(c) (++finished)
+''' + extract('cpusys_vm.c', 'static int start_guest(', 'static ssize_t boot_guestvm_store(')
+        run_c(code + r'''
+int main(void)
+{
+    for (scenario = OK; scenario <= SHUTDOWN; scenario++) {
+        ready_ok = scenario != FAILED && scenario != SHUTDOWN;
+        requested = PREPARING;
+        starts = stops = frees = finished = 0;
+        start_guest(NULL);
+        assert(!registered && finished == 1);
+        assert((scenario == OK) == (result == 0));
+        assert(starts == (scenario == OK || scenario == START));
+        assert(stops == (scenario >= TIMEOUT));
+        assert(frees == (scenario >= AUTH && scenario != SHUTDOWN));
+    }
+}
+''')
+
     def test_ioctl_abi(self):
         code = r'''
 #include <assert.h>

@@ -91,6 +91,68 @@ static void __init vermeer_filter_bootargs(char *args)
 		pr_info("Vermeer: ignored ABL performance governor override\n");
 }
 
+/* ABL assigns queue capabilities and IRQs at boot. Never transplant handles
+ * to nodes in the outer tree, or use fixed capabilities from another boot.
+ */
+static void __init vermeer_merge_rm(void *target, const void *abl)
+{
+	const fdt32_t *reg, *ints;
+	fdt32_t irq[8] = {};
+	const char *status;
+	int src, hyp, rm, len, stride, i;
+	bool legacy;
+
+	src = fdt_node_offset_by_compatible(abl, -1, "qcom,resource-manager-1-0");
+	legacy = src >= 0;
+	if (!legacy)
+		src = fdt_node_offset_by_compatible(abl, -1, "gunyah-resource-manager");
+	if (src < 0 || fdt_path_offset(target, "/hypervisor") >= 0)
+		return;
+	status = fdt_getprop(abl, src, "status", &len);
+	if (status && !((len == 5 && !memcmp(status, "okay", 5)) ||
+			(len == 3 && !memcmp(status, "ok", 3))))
+		return;
+	if (legacy && !fdt_getprop(abl, src, "qcom,is-full-duplex", NULL) &&
+	    !(fdt_getprop(abl, src, "qcom,is-sender", NULL) &&
+	      fdt_getprop(abl, src, "qcom,is-receiver", NULL)))
+		return;
+	reg = fdt_getprop(abl, src, "reg", &len);
+	if (!reg || len != 16 || !memcmp(reg, reg + 2, 8))
+		return;
+	ints = fdt_getprop(abl, src, "interrupts", &len);
+	if (!ints || (len != 24 && len != 32))
+		return;
+	stride = len / 8;
+	for (i = 0; i < 2; i++) {
+		const fdt32_t *spi = ints + i * stride;
+
+		if (spi[0] || fdt32_to_cpu(spi[1]) >= 988 ||
+		    (fdt32_to_cpu(spi[2]) != 1 && fdt32_to_cpu(spi[2]) != 4) ||
+		    (stride == 4 && spi[3]))
+			return;
+		memcpy(irq + i * 4, spi, 3 * sizeof(*spi));
+	}
+	if (irq[1] == irq[5])
+		return;
+
+	/* The inner SM8550 tree inherits a four-cell GIC from the root. */
+	hyp = fdt_add_subnode(target, 0, "hypervisor");
+	if (hyp < 0)
+		return;
+	if (fdt_setprop_u32(target, hyp, "#address-cells", 2) ||
+	    fdt_setprop_u32(target, hyp, "#size-cells", 0))
+		goto undo;
+	rm = fdt_add_subnode(target, hyp, "resource-manager");
+	if (rm < 0 || fdt_setprop(target, rm, "reg", reg, 16) ||
+	    fdt_setprop(target, rm, "interrupts", irq, sizeof(irq)) ||
+	    fdt_setprop_empty(target, rm, "xiaomi,vermeer-legacy-rm") ||
+	    fdt_setprop_string(target, rm, "compatible", "gunyah-resource-manager"))
+		goto undo;
+	return;
+undo:
+	fdt_del_node(target, hyp);
+}
+
 static int __init vermeer_merge_boot_params(void *target, int capacity, const void *abl)
 {
 	static const char * const properties[] __initconst = {
@@ -150,6 +212,8 @@ static int __init vermeer_merge_boot_params(void *target, int capacity, const vo
 			return ret;
 	}
 
+	if (IS_BUILTIN(CONFIG_GUNYAH))
+		vermeer_merge_rm(target, abl);
 	return fdt_pack(target);
 }
 
