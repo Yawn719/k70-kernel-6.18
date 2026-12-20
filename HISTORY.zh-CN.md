@@ -18,6 +18,12 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### wake3 来宾启动错误与 wake4 诊断
+
+- 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 156，运行 `wake3`，Build ID 一致，KernelSU 已加载。开机约 280 秒时 2.4 GHz Wi-Fi 仍连接，尚未尝试系统休眠。来宾加载器已绑定，启动节点存在且标签为 vendor_sysfs_guestvm。RM 接收中断有活动，qcrosvm 报启动返回 EIO 后退出。观察到 cpusys_vm 线程三组 DAC 能力拒绝，固件也可由 ueventd 回退加载。早期内核日志已滚出，无法确认失败步骤或将其归因于权限。
+- `0e44fc0c5055` 参照原厂加载顺序保留映射至 PAS 认证结束，并在交给安全固件前执行写屏障。仅调试版提供 root 只读的 boot_status，用于区分固件请求、MDT、PAS、来宾就绪和 RM 启动错误。未改变认证条件、权限策略或再次尝试启动来宾。该时序调整对 EIO 的效果待实测。
+- `wake4` 调试内核 Build ID 为 `35058f1615005035ee43d1891f24dc1d66b957fa`。113 项主机测试及脚本检查通过。普通配置编译 7 个相关对象，确认不含状态节点。关闭板级配置抽编 39 个公共对象。启动镜像、15 个模块、1935 项符号 CRC、两份 ZIP 清单和内核一致性校验通过。SukiSU 导入和 CRC 限制同下。未刷写本版。
+
 ### wake2 实机复测与 wake3 来宾加载器
 
 - 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 155，运行 `wake2`，Build ID 与本地调试镜像一致。KernelSU 模块已加载。约 112.5 秒隐藏指纹图标，169.47 秒和 175.69 秒由 GT9916 的 Doze 路径识别单击，系统分别在约 12 和 8 毫秒后请求显示图标。用户确认图标亮起、Wi-Fi 正常，复查 2.4 GHz 仍连接。约 200 秒时系统休眠成功和失败计数均为 0，这一轮仅覆盖 Doze。
