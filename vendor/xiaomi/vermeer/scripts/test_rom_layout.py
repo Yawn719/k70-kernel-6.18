@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from overlay import charger_monitor, configure_init, preserve_boot_control, restore_ric
+from overlay import migt_init, charger_monitor, configure_init, preserve_boot_control, restore_ric
 from prepare_init_boot import first_stage_fstab
 
 
@@ -21,6 +21,15 @@ class RomLayoutTests(unittest.TestCase):
         self.assertEqual(charger_monitor(rc), rc.replace(b'    oneshot', b'    disabled\n    oneshot'))
         with self.assertRaises(ValueError):
             charger_monitor(rc.replace(b'on charger', b'on boot'))
+
+    def test_migt_init(self):
+        setup = b'    chmod 0666 /dev/migt\n'
+        sysfs = b'    restorecon /sys/module/migt/parameters/migt_freq\n'
+        rc = setup + b'    restorecon /dev/migt\n' + sysfs
+        self.assertEqual(migt_init(rc), setup + sysfs)
+        for bad in (rc + rc, setup, sysfs):
+            with self.assertRaises(ValueError):
+                migt_init(bad)
 
     def test_ric_requires_both_stock_actions(self):
         rc = (b'service mi_ric_run_nonresident /vendor/bin/MI_RIC -r 1\n'

@@ -145,8 +145,19 @@ def charger_monitor(rc):
     return rc.replace(entry, entry + b"    disabled\n")
 
 
+def migt_init(rc):
+    # ueventd already labels the misc device. vendor_init cannot getattr it.
+    line = b"    restorecon /dev/migt\n"
+    if rc.count(line) != 1 or b"    chmod 0666 /dev/migt\n" + line not in rc:
+        raise ValueError("Unexpected OS4 MIGT device setup")
+    return rc.replace(line, b"")
+
+
 def configure_os402(root, read, props):
     restore_ric(root, read)
+    target = root / "os402-init.target.rc"
+    subprocess.run(["cp", "-a", root / "mi_ric.rc", target], check=True)
+    target.write_bytes(migt_init(read("/etc/init/hw/init.target.rc")))
     target = root / "os402-minidump.rc"
     subprocess.run(["cp", "-a", root / "mi_ric.rc", target], check=True)
     target.write_bytes(charger_monitor(read("/etc/init/minidump.rc")))

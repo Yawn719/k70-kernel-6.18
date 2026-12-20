@@ -233,6 +233,8 @@ struct vermeer_bind_entry {
 static const struct vermeer_bind_entry vermeer_route_b_binds[] = {
 	{ VERMEER_FSTAB_MOUNT "/os402-minidump.rc",
 	  "/vendor/etc/init/minidump.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/os402-init.target.rc",
+	  "/vendor/etc/init/hw/init.target.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/mi_ric.rc",
 	  "/vendor/etc/init/mi_ric.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/vendor.qsap.sensors.rc",

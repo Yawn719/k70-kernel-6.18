@@ -12,7 +12,7 @@ from camera_compat import (EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB,
                            SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
-from overlay import charger_monitor, perf_ready_action, read_vendor_file
+from overlay import migt_init, charger_monitor, perf_ready_action, read_vendor_file
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                ota_fstab, parse_cpio, read_init_boot, require_init, same_ksu_kmi)
@@ -89,6 +89,9 @@ def verify_camera_compat(overlay, out, vendor_image=None):
         if read_vendor_file(overlay, "/os402-minidump.rc") != charger_monitor(
                 read_vendor_file(vendor_image, "/etc/init/minidump.rc")):
             raise ValueError("Unexpected OS4 minidump.rc overlay")
+        if read_vendor_file(overlay, "/os402-init.target.rc") != migt_init(
+                read_vendor_file(vendor_image, "/etc/init/hw/init.target.rc")):
+            raise ValueError("Unexpected OS4 hw/init.target.rc overlay")
         if read_vendor_file(overlay, "/mi_ric.rc") != read_vendor_file(vendor_image, "/etc/init/mi_ric.rc"):
             raise ValueError("OS4 MI_RIC actions differ from the selected ROM")
     camx = subprocess.check_output(["dump.erofs", "--cat", "--path=/camxoverridesettings.txt", overlay])
