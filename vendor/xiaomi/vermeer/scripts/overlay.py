@@ -284,6 +284,16 @@ def configure_init(text, *, bundled=False):
     return result
 
 
+def configure_camera_start(path, props):
+    # Keep the base overlay's single-request start on OS4.0.2.0.
+    key = "numPCRsBeforeStreamOn="
+    settings = [line for line in path.read_text().splitlines() if line.startswith(key)]
+    if settings != [key + "1"]:
+        raise ValueError(f"{path}: unexpected CamX stream start settings {settings}")
+    if OS402 not in props.splitlines():
+        replace_line(path, key + "1", key + "3")
+
+
 def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
                  allow_userdata_format, rom_layout):
     # System init owns debug.renderengine.*. Select the default before
@@ -361,10 +371,7 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
             if line.startswith(old_bus) and "voldmanaged=usbotg:" in line)
     replace_line(fstab, otg, otg.replace(old_bus, "/devices/platform/soc/a600000.dwc3/"))
 
-    # Prime the 30 fps pipeline before streaming so cold HAL setup has two
-    # buffered frame intervals to finish instead of starving the first request.
-    replace_line(root / "camxoverridesettings.txt", "numPCRsBeforeStreamOn=1",
-                 "numPCRsBeforeStreamOn=3")
+    configure_camera_start(root / "camxoverridesettings.txt", build_prop.read_text())
 
     persist = "/dev/block/bootdevice/by-name/persist\t/mnt/vendor/persist\text4\t"
     flags = "noatime,nosuid,nodev,barrier=1"

@@ -12,6 +12,10 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## 未提交的相机预览调整
+
+- `photo9` 针对开机首次预览卡顿、延迟高且切换模式后恢复的反馈。仅 OS4.0.2.0.XNKCNXM 撤回 `e30c7d3d69c2` 增加的开流前请求等待，沿用基础覆盖层的 1 个请求。用户实机复测确认开机首次进入相机的预览卡顿消失。
+
 ## 相机适配（`1b6ab454cf4e`，photo4 至 photo8）
 
 - `photo8` 针对 OS4.0.2.0 B 槽 `photo7` 后置 HDR 过曝。用户确认处理停滞已消失，本次核对设备 QNN 库与构建结果一致。相机错误日志两次记录 `0x8001` 模式 RAW HDR 初始化返回 44。该版插件的初始化失败分支取第 0 帧校正，跳过正常多帧合成。原厂 Sat 配置同时提供 YUV 和 RAW HDR，修改仅清除 Sat 的 RAW HDR 位。用户已完成实机测试，未提供分项结果。

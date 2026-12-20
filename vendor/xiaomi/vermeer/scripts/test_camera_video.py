@@ -6,11 +6,26 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from camera_compat import (QNN_LIB, STREAM_CONFIG, fix_hdr_cleanup, preserve_video_stabilization,
+from overlay import configure_camera_start
+from camera_compat import (OS402, QNN_LIB, STREAM_CONFIG, fix_hdr_cleanup, preserve_video_stabilization,
                            qnn_input, stream_input, use_sat_yuv_hdr)
 
 
 class VideoTest(unittest.TestCase):
+    def test_camera_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "camxoverridesettings.txt"
+            base = "#Enable earlyPCR\nnumPCRsBeforeStreamOn=1\n"
+            path.write_text(base)
+            configure_camera_start(path, OS402 + "\n")
+            self.assertEqual(path.read_text(), base)
+            configure_camera_start(path, OS402 + ".other\n")
+            self.assertEqual(path.read_text(), base.replace("=1", "=3"))
+            for invalid in ("", base * 2, base.replace("=1", "=3")):
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    configure_camera_start(path, OS402)
+
     def test_linear_camera_buffers(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'qc2'
