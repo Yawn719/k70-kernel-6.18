@@ -18,6 +18,12 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### guest2 实机复测与 guest3 认证诊断
+
+- OS4.0.2.0.XNKCNXM，A 槽启动计数 163，`guest2` Debug 的 Build ID 匹配，KernelSU 已加载。五个来宾固件文件与同版 OTA 逐个核对 SHA-256 一致。内存交接、借出和配置成功，认证返回 -22，未进入初始化。清理返回 -95，未释放 VMID。启动早期日志已滚出，无法由 errno 确定 RM 原始错误。
+- `dfeb2dc39312` 在调试版的固定来宾线程中分别保留启动和清理的最后一条完整 RM 回复的请求号、错误码和长度。原厂认证请求的参数类型、PAS ID、请求大小和元数据布局与现有代码一致，未改认证参数。若写入方在借出或配置期间放弃等待，返回后进入清理。
+- `guest3` 构建包含主工作树未提交的 Wi-Fi 握手重试改动。115 项主机测试及专项检查通过，关闭板级配置编译 40 个对象。Debug、Release 均通过启动镜像、15 个模块及 1935 项符号 CRC 校验。四包清单及三项 XZ 载荷回读一致。SukiSU 的 66 项导入和缺少 CRC 警告仍在。未实刷，认证失败原因待确认。
+
 ### guest1 实机复测与 guest2 的 RM 认证路径
 
 - OS4.0.2.0.XNKCNXM，A 槽启动计数 159，`guest1` Debug 的 Build ID 一致，KernelSU 已加载。qcrosvm 进入 `boot_vm_v1`，等待 READY 时收到状态 8，OS 和应用状态均为 0，未发生写入超时。PAS 关闭返回 -22，未释放 VMID。qcrosvm 因 EIO 退出，qvirtmgr 的来宾属性仍为 running。
