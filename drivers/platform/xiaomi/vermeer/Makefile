@@ -39,3 +39,6 @@ ifeq ($(CONFIG_INET)$(CONFIG_NETFILTER),yy)
 obj-y += miicmp.o
 endif
 obj-y += exception.o
+ifeq ($(CONFIG_SCSI_UFSHCD)$(CONFIG_ANDROID_VENDOR_HOOKS),yy)
+obj-y += mi_memory.o
+endif
