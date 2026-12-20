@@ -5004,6 +5004,37 @@ const char *ieee80211_get_reason_code_string(u16 reason_code)
 	}
 }
 
+static void ieee80211_record_handshake_timeout(struct ieee80211_sub_if_data *sdata,
+					       u16 reason)
+{
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (reason == WLAN_REASON_4WAY_HANDSHAKE_TIMEOUT &&
+	    sdata->deflink.u.mgd.conn.mode == IEEE80211_CONN_MODE_EHT)
+		vermeer_wifi_handshake_timeout(wiphy_dev(sdata->local->hw.wiphy),
+					       &sdata->vif, &sdata->u.mgd.vermeer_retry);
+#endif
+}
+
+/* Apply the same limits before channel selection in auth and association. */
+static void ieee80211_limit_retry_mode(struct ieee80211_sub_if_data *sdata,
+				       const struct cfg80211_bss *bss,
+				       struct ieee80211_conn_settings *conn)
+{
+#ifdef CONFIG_XIAOMI_VERMEER
+	struct vermeer_wifi_retry *retry = &sdata->u.mgd.vermeer_retry;
+
+	if (conn->mode != IEEE80211_CONN_MODE_EHT ||
+	    bss->channel->band != NL80211_BAND_5GHZ ||
+	    !ether_addr_equal(retry->bssid, bss->bssid) ||
+	    !time_before(jiffies, retry->expires))
+		return;
+
+	conn->mode = IEEE80211_CONN_MODE_HE;
+	conn->bw_limit = min_t(enum ieee80211_conn_bw_limit, conn->bw_limit,
+			       IEEE80211_CONN_BW_LIMIT_80);
+#endif
+}
+
 static void ieee80211_rx_mgmt_deauth(struct ieee80211_sub_if_data *sdata,
 				     struct ieee80211_mgmt *mgmt, size_t len)
 {
@@ -5028,6 +5059,7 @@ static void ieee80211_rx_mgmt_deauth(struct ieee80211_sub_if_data *sdata,
 			   sdata->vif.cfg.ap_addr, reason_code,
 			   ieee80211_get_reason_code_string(reason_code));
 
+		ieee80211_record_handshake_timeout(sdata, reason_code);
 		ieee80211_set_disassoc(sdata, 0, 0, false, NULL);
 
 		ieee80211_report_disconnect(sdata, (u8 *)mgmt, len, false,
@@ -5076,6 +5108,7 @@ static void ieee80211_rx_mgmt_disassoc(struct ieee80211_sub_if_data *sdata,
 		   sdata->vif.cfg.ap_addr, reason_code,
 		   ieee80211_get_reason_code_string(reason_code));
 
+	ieee80211_record_handshake_timeout(sdata, reason_code);
 	ieee80211_set_disassoc(sdata, 0, 0, false, NULL);
 
 	ieee80211_report_disconnect(sdata, (u8 *)mgmt, len, false, reason_code,
@@ -9407,6 +9440,9 @@ int ieee80211_mgd_auth(struct ieee80211_sub_if_data *sdata,
 	ieee80211_determine_our_sta_mode_auth(sdata, sband, req, wmm_used,
 					      &conn);
 
+	if (req->link_id < 0)
+		ieee80211_limit_retry_mode(sdata, req->bss, &conn);
+
 	err = ieee80211_prep_connection(sdata, req->bss, req->link_id,
 					req->ap_mld_addr, cont_auth,
 					&conn, false,
@@ -9866,6 +9902,8 @@ int ieee80211_mgd_assoc(struct ieee80211_sub_if_data *sdata,
 		ieee80211_determine_our_sta_mode_assoc(sdata, sband, req,
 						       assoc_data->wmm, 0,
 						       &assoc_data->link[0].conn);
+
+		ieee80211_limit_retry_mode(sdata, cbss, &assoc_data->link[0].conn);
 
 		uapsd_supported = bss->uapsd_supported;
 

@@ -4815,7 +4815,8 @@ void ath12k_mac_scan_finish(struct ath12k *ar)
 	spin_unlock_bh(&ar->data_lock);
 }
 
-static int ath12k_scan_stop(struct ath12k *ar)
+static int ath12k_scan_stop(struct ath12k *ar,
+			    const struct ath12k_wmi_scan_req_arg *start)
 {
 	struct ath12k_wmi_scan_cancel_arg arg = {
 		.req_type = WLAN_SCAN_CANCEL_SINGLE,
@@ -4825,7 +4826,11 @@ static int ath12k_scan_stop(struct ath12k *ar)
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
-	/* TODO: Fill other STOP Params */
+	if (start) {
+		arg.requester = start->scan_req_id;
+		arg.vdev_id = start->vdev_id;
+		arg.scan_id = start->scan_id;
+	}
 	arg.pdev_id = ar->pdev->pdev_id;
 
 	ret = ath12k_wmi_send_scan_stop_cmd(ar, &arg);
@@ -4838,6 +4843,13 @@ static int ath12k_scan_stop(struct ath12k *ar)
 	if (ret == 0) {
 		ath12k_warn(ar->ab,
 			    "failed to receive scan abort comple: timed out\n");
+		/* Only a submitted cancellation with no reply indicates
+		 * that the firmware may still own this scan.
+		 */
+		if (start && !completion_done(&ar->scan.completed) &&
+		    !test_bit(ATH12K_FLAG_UNREGISTERING, &ar->ab->dev_flags) &&
+		    !test_and_set_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags))
+			queue_work(ar->ab->workqueue_aux, &ar->ab->reset_work);
 		ret = -ETIMEDOUT;
 	} else if (ret > 0) {
 		ret = 0;
@@ -4882,7 +4894,7 @@ static void ath12k_scan_abort(struct ath12k *ar)
 		ar->scan.state = ATH12K_SCAN_ABORTING;
 		spin_unlock_bh(&ar->data_lock);
 
-		ret = ath12k_scan_stop(ar);
+		ret = ath12k_scan_stop(ar, NULL);
 		if (ret)
 			ath12k_warn(ar->ab, "failed to abort scan: %d\n", ret);
 
@@ -4980,7 +4992,26 @@ static int ath12k_start_scan(struct ath12k *ar,
 
 	ret = wait_for_completion_timeout(&ar->scan.started, 1 * HZ);
 	if (ret == 0) {
-		ret = ath12k_scan_stop(ar);
+		bool vermeer = !ar->scan.is_roc && vermeer_wifi_is_wcn7850(ar->ab->dev);
+
+		if (vermeer) {
+			/* CANCELLED events are routed by scan state and vdev.
+			 * A late STARTED may already have arrived at the deadline.
+			 */
+			spin_lock_bh(&ar->data_lock);
+			if (ar->scan.state == ATH12K_SCAN_RUNNING) {
+				spin_unlock_bh(&ar->data_lock);
+				return 0;
+			}
+			if (completion_done(&ar->scan.completed)) {
+				spin_unlock_bh(&ar->data_lock);
+				return -EINVAL;
+			}
+			ar->scan.state = ATH12K_SCAN_ABORTING;
+			spin_unlock_bh(&ar->data_lock);
+		}
+
+		ret = ath12k_scan_stop(ar, vermeer ? arg : NULL);
 		if (ret)
 			ath12k_warn(ar->ab, "failed to stop scan: %d\n", ret);
 
@@ -13426,7 +13457,7 @@ static int ath12k_mac_op_remain_on_channel(struct ieee80211_hw *hw,
 	ret = wait_for_completion_timeout(&ar->scan.on_channel, 3 * HZ);
 	if (ret == 0) {
 		ath12k_warn(ar->ab, "failed to switch to channel for roc scan\n");
-		ret = ath12k_scan_stop(ar);
+		ret = ath12k_scan_stop(ar, NULL);
 		if (ret)
 			ath12k_warn(ar->ab, "failed to stop scan: %d\n", ret);
 		return -ETIMEDOUT;

@@ -12,6 +12,11 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## Wi-Fi 开机连接与扫描恢复
+
+- 在 `29c6e69220bb` 的基础上修正普通硬件扫描优先级未写入 WMI 命令的问题。启动超时后先检查迟到的启动事件，再带原请求编号和 vdev 进入取消流程。此前 STARTING 状态无法匹配 CANCELLED 回复，可能额外等待 3 秒。仅在取消命令提交成功且再次超时时请求固件恢复。
+- OS4.0.2.0.XNKCNXM 的 guest1 历史排查摘要记录了 5 GHz Wi-Fi 7、160 MHz 下多次关联后收到原因 15。为避免反复尝试同一组参数，对同一 STA 和 BSSID 增加 120 秒的 HE、最高 80 MHz 兼容窗口。主机模拟覆盖原因码、链路类型、带宽、BSSID、到期及扫描取消。兼容性假设、首次联网耗时和故障恢复效果待实机验证。
+
 ## OS4 预读和服务接口复查
 
 - `c56464f70941` 增加采样与取回计数，`c875f7e0f788` 修复版本探测。此前国行 OS4.0.2.0.XNKCNXM A 槽启动计数 149 的调试版上，iorapd 识别 3.0.0。计算器 HOT 启动去掉预热后每组 6 次，预读关闭和开启的 TotalTime 中位数分别为 97.5 和 101.5 毫秒，两组均未发起采样。开关恢复 false，服务停止。另行手动采样一次返回空记录，未证实预读命中或加速。

@@ -13,6 +13,7 @@ cat <<'C'
 #include <linux/if_ether.h>
 #include <endian.h>
 typedef unsigned char u8;
+typedef unsigned short u16;
 typedef unsigned int u32;
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #if __BYTE_ORDER == __LITTLE_ENDIAN
@@ -21,7 +22,30 @@ typedef unsigned int u32;
 #define htons(x) (x)
 #endif
 #define ether_addr_copy(d, s) memcpy(d, s, ETH_ALEN)
-struct ieee80211_vif { struct { bool assoc; } cfg; bool p2p; u8 addr[6]; int type, offload_flags; };
+struct channel { int band; };
+struct cfg80211_chan_def { struct channel *chan; int width; };
+struct ieee80211_vif {
+        struct { bool assoc; u8 ap_addr[6]; } cfg;
+        struct { struct { struct cfg80211_chan_def oper; } chanreq; } bss_conf;
+        bool p2p, mld;
+        u8 addr[6];
+        int type, offload_flags;
+};
+#define ieee80211_vif_is_mld(vif) ((vif)->mld)
+#define NL80211_BAND_5GHZ 1
+#define NL80211_CHAN_WIDTH_160 160
+#define HZ 100
+static unsigned long jiffies = 10;
+#define CONFIG_XIAOMI_VERMEER
+#define WLAN_REASON_4WAY_HANDSHAKE_TIMEOUT 15
+#define wiphy_dev(wiphy) (&radio)
+#define ether_addr_equal(a, b) (!memcmp(a, b, ETH_ALEN))
+#define min_t(t, a, b) ((a) < (b) ? (a) : (b))
+#define time_before(a, b) ((long)((a) - (b)) < 0)
+enum { IEEE80211_CONN_MODE_HE, IEEE80211_CONN_MODE_EHT };
+#define IEEE80211_CONN_BW_LIMIT_80 80
+struct ieee80211_conn_settings { int mode, bw_limit; };
+struct cfg80211_bss { struct channel *channel; u8 bssid[6]; };
 struct device { bool matched, wake; int hold; };
 #define NL80211_IFTYPE_STATION 2
 #define IEEE80211_OFFLOAD_ENCAP_ENABLED 1
@@ -33,8 +57,51 @@ struct cfg80211_wowlan { bool magic_pkt; int n_patterns; };
 struct cfg80211_pkt_pattern { const u8 *mask, *pattern; int pattern_len, pkt_offset; };
 C
 sed -n '/^static bool vermeer_wifi_station(/,/^EXPORT_SYMBOL_GPL(vermeer_wifi_assoc_wake)/p' drivers/platform/xiaomi/vermeer/wifi.c
+sed -n '/^struct vermeer_wifi_retry {/,/^};/p' include/linux/vermeer_wifi.h
+sed -n '/^void vermeer_wifi_handshake_timeout(/,/^}/p' drivers/platform/xiaomi/vermeer/wifi.c
+cat <<'C'
+static struct device radio = { .matched = true };
+struct ieee80211_sub_if_data {
+        struct ieee80211_vif vif;
+        struct { struct { struct vermeer_wifi_retry vermeer_retry; } mgd; } u;
+        struct { struct { struct { struct ieee80211_conn_settings conn; } mgd; } u; } deflink;
+};
+C
+sed -n '/^static void ieee80211_record_handshake_timeout(/,/^static void ieee80211_rx_mgmt_deauth(/{ /^static void ieee80211_rx_mgmt_deauth(/!p; }' net/mac80211/mlme.c
 sed -n '/^int vermeer_wifi_sta_patterns(/,/^}/p' drivers/platform/xiaomi/vermeer/wifi.c
 cat <<'C'
+static void test_handshake_retry(void)
+{
+        struct channel channel = { NL80211_BAND_5GHZ };
+        struct cfg80211_bss bss = { &channel, {2,1,2,3,4,5} };
+        struct ieee80211_sub_if_data sta = { .vif.type = NL80211_IFTYPE_STATION };
+        struct ieee80211_conn_settings conn = { IEEE80211_CONN_MODE_EHT, 160 };
+        struct cfg80211_chan_def *oper = &sta.vif.bss_conf.chanreq.oper;
+
+        ether_addr_copy(sta.vif.cfg.ap_addr, bss.bssid);
+        sta.deflink.u.mgd.conn = conn;
+        oper->chan = &channel;
+        oper->width = 80;
+        ieee80211_record_handshake_timeout(&sta, 15);
+        oper->width = 160;
+        ieee80211_record_handshake_timeout(&sta, 3);
+        sta.vif.mld = true;
+        ieee80211_record_handshake_timeout(&sta, 15);
+        sta.vif.mld = false;
+        assert(!sta.u.mgd.vermeer_retry.expires);
+        ieee80211_record_handshake_timeout(&sta, 15);
+        bss.bssid[5]++;
+        ieee80211_limit_retry_mode(&sta, &bss, &conn);
+        assert(conn.mode == IEEE80211_CONN_MODE_EHT && conn.bw_limit == 160);
+        bss.bssid[5]--;
+        ieee80211_limit_retry_mode(&sta, &bss, &conn);
+        assert(conn.mode == IEEE80211_CONN_MODE_HE && conn.bw_limit == 80);
+        jiffies += 120 * HZ;
+        conn = sta.deflink.u.mgd.conn;
+        ieee80211_limit_retry_mode(&sta, &bss, &conn);
+        assert(conn.mode == IEEE80211_CONN_MODE_EHT && conn.bw_limit == 160);
+}
+
 static bool matches(struct cfg80211_pkt_pattern *p, struct ethhdr *packet)
 {
         assert(p->pattern_len == ETH_HLEN && !p->pkt_offset);
@@ -74,6 +141,7 @@ int main(void)
         struct base ab = {1};
         struct ath12k_pci ap = {&ctrl, &ab};
 
+        test_handshake_retry();
         assert(vermeer_wifi_sta_patterns(&vif, &wow, p, frames, 1) == 0);
 #define filters() vermeer_wifi_sta_patterns(&vif, &wow, p, frames, 2)
         assert(filters() == 2);

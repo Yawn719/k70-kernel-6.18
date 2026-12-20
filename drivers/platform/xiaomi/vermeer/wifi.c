@@ -92,6 +92,22 @@ void vermeer_wifi_assoc_wake(struct device *dev, struct ieee80211_vif *vif)
 }
 EXPORT_SYMBOL_GPL(vermeer_wifi_assoc_wake);
 
+/* The wiphy lock serializes this record with the next connection attempt. */
+void vermeer_wifi_handshake_timeout(struct device *dev, struct ieee80211_vif *vif,
+				    struct vermeer_wifi_retry *retry)
+{
+	const struct cfg80211_chan_def *oper = &vif->bss_conf.chanreq.oper;
+
+	if (!vermeer_wifi_station(dev, vif) || ieee80211_vif_is_mld(vif) ||
+	    !oper->chan || oper->chan->band != NL80211_BAND_5GHZ ||
+	    oper->width != NL80211_CHAN_WIDTH_160)
+		return;
+
+	ether_addr_copy(retry->bssid, vif->cfg.ap_addr);
+	retry->expires = jiffies + 120 * HZ;
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_handshake_timeout);
+
 u32 vermeer_wifi_max_sta_ifaces(struct device *dev)
 {
 	if (!of_machine_is_compatible("xiaomi,vermeer"))

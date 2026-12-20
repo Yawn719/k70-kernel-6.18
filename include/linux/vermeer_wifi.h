@@ -2,6 +2,7 @@
 #ifndef _LINUX_VERMEER_WIFI_H
 #define _LINUX_VERMEER_WIFI_H
 
+#include <linux/if_ether.h>
 #include <linux/kconfig.h>
 #include <linux/types.h>
 
@@ -17,6 +18,13 @@ struct ieee80211_vif;
 struct ieee80211_mutable_offsets;
 
 #if defined(CONFIG_XIAOMI_VERMEER) && IS_ENABLED(CONFIG_CFG80211)
+struct vermeer_wifi_retry {
+	u8 bssid[ETH_ALEN];
+	unsigned long expires;
+};
+
+void vermeer_wifi_handshake_timeout(struct device *dev, struct ieee80211_vif *vif,
+				    struct vermeer_wifi_retry *retry);
 int vermeer_wifi_private_cmd(struct net_device *dev, struct ifreq *ifr,
 			     void __user *data, int cmd);
 bool vermeer_wifi_legacy_p2p(struct device *dev);
