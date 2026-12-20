@@ -211,6 +211,10 @@ struct goodix_berlin_core {
 	struct mutex xt_lock;
 	wait_queue_head_t xt_wq;
 	atomic_t fod_press_status;
+	atomic_t touch_finger_status;
+	atomic_t palm_data;
+	bool palm_enabled;
+	bool suspended;
 	u32 fod_show_log_cnt;
 	u32 xt_ioctl_log_cnt;
 	s32 xt_mode_cur[XT_MAX_MODES];
@@ -345,7 +349,126 @@ static ssize_t enable_touch_raw_store(struct device *dev,
 }
 static DEVICE_ATTR_WO(enable_touch_raw);
 
+/* Xiaomi userspace publishes this separately from the optical FOD key. */
+static ssize_t touch_finger_status_show(struct device *dev, struct device_attribute *attr,
+					char *buf)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", atomic_read(&cd->touch_finger_status));
+}
+
+static ssize_t touch_finger_status_store(struct device *dev, struct device_attribute *attr,
+					 const char *buf, size_t count)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+	int status, ret = kstrtoint(buf, 10, &status);
+
+	if (ret)
+		return ret;
+	if (atomic_xchg(&cd->touch_finger_status, status) != status)
+		sysfs_notify(&dev->kobj, NULL, "touch_finger_status");
+	return count;
+}
+static DEVICE_ATTR_RW(touch_finger_status);
+
+static ssize_t resolution_factor_show(struct device *dev, struct device_attribute *attr,
+				      char *buf)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+	u32 width;
+
+	if (device_property_read_u32(cd->dev, "touchscreen-size-x", &width) || !width)
+		return -ENODATA;
+	return sysfs_emit(buf, "%u\n", (cd->props.max_x + 1) / width);
+}
+static DEVICE_ATTR_RO(resolution_factor);
+
+static int goodix_cmd(struct goodix_berlin_core *cd, u8 cmd, u8 first, u8 second, u8 len);
+
+static bool vermeer_touch(struct goodix_berlin_core *cd)
+{
+	return IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	       of_machine_is_compatible("xiaomi,vermeer") &&
+	       of_device_is_compatible(cd->dev->of_node, "goodix,gt9916");
+}
+
+static void palm_report(struct goodix_berlin_core *cd, bool palm)
+{
+	if (atomic_xchg(&cd->palm_data, palm) != palm && cd->touch_dev)
+		sysfs_notify(&cd->touch_dev->kobj, NULL, "palm_sensor_data");
+}
+
+static ssize_t palm_sensor_data_show(struct device *dev, struct device_attribute *attr,
+				     char *buf)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", atomic_read(&cd->palm_data));
+}
+static DEVICE_ATTR_RO(palm_sensor_data);
+
+static ssize_t palm_sensor_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(cd->palm_enabled));
+}
+
+static ssize_t palm_sensor_store(struct device *dev, struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
+	bool enable;
+	int ret;
+
+	if (kstrtobool(buf, &enable))
+		return -EINVAL;
+	guard(mutex)(&cd->xt_lock);
+	if (!cd->suspended) {
+		ret = goodix_cmd(cd, 0x70, enable, 0, 6);
+		if (ret)
+			return ret;
+	}
+	WRITE_ONCE(cd->palm_enabled, enable);
+	if (!enable)
+		palm_report(cd, false);
+	return count;
+}
+static DEVICE_ATTR_RW(palm_sensor);
+
+/* GT9916 game packet: orientation, tolerance, up threshold, edge,
+ * aim sensitivity and tap stability. Only commit a setting after ACK.
+ */
+static int goodix_game(struct goodix_berlin_core *cd)
+{
+	const s32 *m = cd->xt_mode_cur;
+	u8 orientation = m[8] == 1 ? 1 : m[8] == 3 ? 2 : 0;
+
+	return goodix_cmd(cd, m[0] ? 0x17 : 0x18,
+			  m[2] | (m[3] << 3) | (orientation << 6),
+			  m[5] | (m[4] << 3) | (m[7] << 6), 6);
+}
+
+static int game_max(unsigned int mode)
+{
+	switch (mode) {
+	case 0:
+		return 1;
+	case 2 ... 5:
+		return 7;
+	case 7 ... 8:
+		return 3;
+	default:
+		return 100;
+	}
+}
+
 static struct attribute *xiaomi_touch_dev_attrs[] = {
+	&dev_attr_palm_sensor.attr,
+	&dev_attr_palm_sensor_data.attr,
+	&dev_attr_touch_finger_status.attr,
+	&dev_attr_resolution_factor.attr,
 	&dev_attr_enable_touch_raw.attr,
 	&dev_attr_fod_press_status.attr,
 	&dev_attr_fod_enable.attr,
@@ -358,6 +481,15 @@ static struct attribute *xiaomi_touch_dev_attrs[] = {
 static umode_t xiaomi_touch_dev_visible(struct kobject *kobj,
 				       struct attribute *attr, int index)
 {
+	struct goodix_berlin_core *cd = dev_get_drvdata(kobj_to_dev(kobj));
+
+	if ((attr == &dev_attr_palm_sensor.attr || attr == &dev_attr_palm_sensor_data.attr ||
+	     attr == &dev_attr_touch_finger_status.attr ||
+	     attr == &dev_attr_resolution_factor.attr) &&
+	    (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) ||
+	     !of_machine_is_compatible("xiaomi,vermeer") ||
+	     !of_device_is_compatible(cd->dev->of_node, "goodix,gt9916")))
+		return 0;
 	if (attr == &dev_attr_enable_touch_raw.attr &&
 	    (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) ||
 	     !of_machine_is_compatible("xiaomi,vermeer")))
@@ -396,7 +528,22 @@ static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd,
 			return -EFAULT;
 		}
 		mutex_lock(&cd->xt_lock);
-		if (d->mode < XT_MAX_MODES) {
+		if (vermeer_touch(cd) && game_max(d->mode) != 100 &&
+		    (d->cmd == 0 || d->cmd == 6 || d->cmd == 7)) {
+			int old = cd->xt_mode_cur[d->mode];
+			int value = d->cmd == 6 ? cd->xt_mode_def[d->mode] : d->data_buf[0];
+
+			if (_IOC_SIZE(cmd) < offsetofend(struct xt_common_data, data_buf[0]) ||
+			    value < 0 || value > game_max(d->mode)) {
+				ret = -EINVAL;
+			} else {
+				cd->xt_mode_cur[d->mode] = value;
+				if (!cd->suspended && (cd->xt_mode_cur[0] || (d->mode == 0 && old)))
+					ret = goodix_game(cd);
+				if (ret)
+					cd->xt_mode_cur[d->mode] = old;
+			}
+		} else if (d->mode < XT_MAX_MODES) {
 			switch (d->cmd) {
 			case 0: /* SET_CUR_VALUE */
 			case 7: /* SET_LONG_VALUE */
@@ -420,14 +567,14 @@ static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd,
 				d->data_len = 1;
 				break;
 			case 4: /* GET_MAX_VALUE */
-				d->data_buf[0] = 100;
+				d->data_buf[0] = vermeer_touch(cd) ? game_max(d->mode) : 100;
 				d->data_len = 1;
 				break;
 			case 5: /* GET_MODE_VALUE */
 				d->data_buf[0] = cd->xt_mode_cur[d->mode];
 				d->data_buf[1] = cd->xt_mode_def[d->mode];
 				d->data_buf[2] = 0;
-				d->data_buf[3] = 100;
+				d->data_buf[3] = vermeer_touch(cd) ? game_max(d->mode) : 100;
 				d->data_len = 4;
 				break;
 			case 6: /* RESET_MODE */
@@ -526,7 +673,6 @@ static void goodix_xiaomi_touch_init(struct goodix_berlin_core *cd)
 {
 	int ret;
 
-	mutex_init(&cd->xt_lock);
 	init_waitqueue_head(&cd->xt_wq);
 	atomic_set(&cd->fod_press_status, 0);
 	g_goodix_cd = cd;
@@ -802,11 +948,11 @@ static int goodix_berlin_get_ic_info(struct goodix_berlin_core *cd)
 	return 0;
 }
 
-static int goodix_berlin_send_cmd(struct goodix_berlin_core *cd, u8 cmd, u8 data0)
+static int goodix_cmd(struct goodix_berlin_core *cd, u8 cmd, u8 data0, u8 data1, u8 len)
 {
 	u8 tx[16] = { 0 };
 	u8 rx[16] = { 0 };
-	u16 csum = (u16)(5 + cmd + data0);
+	u16 csum = (u16)(len + cmd + data0 + data1);
 	int retry, err;
 
 	if (!cd->cmd_addr)
@@ -814,10 +960,11 @@ static int goodix_berlin_send_cmd(struct goodix_berlin_core *cd, u8 cmd, u8 data
 
 	tx[0] = 0x00;
 	tx[1] = 0x00;
-	tx[2] = 0x05;
+	tx[2] = len;
 	tx[3] = cmd;
 	tx[4] = data0;
-	put_unaligned_le16(csum, &tx[5]);
+	tx[5] = data1;
+	put_unaligned_le16(csum, &tx[len]);
 
 	err = regmap_raw_write(cd->regmap, cd->cmd_addr, tx, sizeof(tx));
 	if (err) {
@@ -841,8 +988,8 @@ static int goodix_berlin_send_cmd(struct goodix_berlin_core *cd, u8 cmd, u8 data
 
 static int goodix_berlin_disable_thp(struct goodix_berlin_core *cd, bool note)
 {
-	int rc90 = goodix_berlin_send_cmd(cd, 0x90, 0x00);
-	int rc91 = goodix_berlin_send_cmd(cd, 0x91, 0x01);
+	int rc90 = goodix_cmd(cd, 0x90, 0, 0, 5);
+	int rc91 = goodix_cmd(cd, 0x91, 1, 0, 5);
 
 	if (note)
 		vermeer_ice_note("gt_htc(c90=%d,c91=%d,ca=%#x,ta=%#x); ",
@@ -988,18 +1135,34 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 		}
 	}
 
+	scoped_guard(mutex, &cd->xt_lock) {
+		if (cd->palm_enabled)
+			palm_report(cd, cd->event.hdr.request_type & BIT(4));
+	}
 	goodix_berlin_report_state(cd, touch_num);
+}
+
+static void goodix_restore_modes(struct goodix_berlin_core *cd)
+{
+	goodix_berlin_disable_thp(cd, false);
+	if (!vermeer_touch(cd))
+		return;
+	if (cd->palm_enabled && goodix_cmd(cd, 0x70, 1, 0, 6))
+		dev_warn(cd->dev, "failed to restore palm detection\n");
+	if (cd->xt_mode_cur[0] && goodix_game(cd))
+		dev_warn(cd->dev, "failed to restore game settings\n");
 }
 
 static int goodix_berlin_request_handle_reset(struct goodix_berlin_core *cd)
 {
+	guard(mutex)(&cd->xt_lock);
 	goodix_berlin_report_state(cd, 0);
 	gpiod_set_value_cansleep(cd->reset_gpio, 1);
 	usleep_range(2000, 2100);
 	gpiod_set_value_cansleep(cd->reset_gpio, 0);
 
 	msleep(GOODIX_BERLIN_NORMAL_RESET_DELAY_MS);
-	goodix_berlin_disable_thp(cd, false);
+	goodix_restore_modes(cd);
 
 	return 0;
 }
@@ -1167,6 +1330,9 @@ static int goodix_berlin_suspend(struct device *dev)
 	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
 
 	disable_irq(cd->irq);
+	guard(mutex)(&cd->xt_lock);
+	cd->suspended = true;
+	palm_report(cd, false);
 	/* Drain the threaded handler before dropping all contacts. */
 	goodix_berlin_report_state(cd, 0);
 	goodix_berlin_power_off(cd);
@@ -1183,7 +1349,10 @@ static int goodix_berlin_resume(struct device *dev)
 	if (error)
 		return error;
 
-	goodix_berlin_disable_thp(cd, false);
+	scoped_guard(mutex, &cd->xt_lock) {
+		goodix_restore_modes(cd);
+		cd->suspended = false;
+	}
 	enable_irq(cd->irq);
 
 	return 0;
@@ -1329,6 +1498,7 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 		return error;
 	}
 
+	mutex_init(&cd->xt_lock);
 	error = devm_request_threaded_irq(dev, cd->irq, NULL, goodix_berlin_irq,
 					  IRQF_ONESHOT, "goodix-berlin", cd);
 	if (error) {
