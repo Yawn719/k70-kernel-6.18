@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -e
 mb=tools/magiskboot
-$mb decompress Image.xz Image
-sha256sum -c Image.sha256
+for payload in Image overlay.lz4 vermeer.dtb; do
+    $mb decompress "$payload.xz" "$payload"
+    rm -f "$payload.xz"
+done
+sha256sum -c payloads.sha256
 $mb unpack backup/init_boot
 $mb cpio ramdisk.cpio 'exists init'
 keep_ksu=0

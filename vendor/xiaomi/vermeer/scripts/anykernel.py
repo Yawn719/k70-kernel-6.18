@@ -12,6 +12,15 @@ FILES = ('LICENSE', 'anykernel.sh', 'tools/ak3-core.sh', 'tools/busybox',
          'META-INF/com/google/android/update-binary', 'META-INF/com/google/android/updater-script')
 
 
+def compress_payloads(data):
+    checks = []
+    for name in ('Image', 'overlay.lz4', 'vermeer.dtb'):
+        raw = data.pop(name)
+        data[name + '.xz'] = lzma.compress(raw, preset=9 | lzma.PRESET_EXTREME)
+        checks.append(f'{hashlib.sha256(raw).hexdigest()}  {name}\n')
+    data['payloads.sha256'] = ''.join(checks).encode()
+
+
 def payloads(out, tmp, ksu):
     from pack_vendor_boot import ENTRY, PROP, FDT, trees, unpack
     from prepare_init_boot import kmi, read_init_boot
@@ -50,9 +59,8 @@ def payloads(out, tmp, ksu):
             check_kernelsu(fallback, (out / 'include/config/kernel.release').read_text().strip(), symvers)
     for part, path in [('init_boot', init), ('boot', out / 'boot.img'), ('vendor_boot', out / 'vendor_boot.img')]:
         data[part + '.size'] = str(path.stat().st_size).encode()
-    image = (out / 'arch/arm64/boot/Image').read_bytes()
-    data['Image.xz'] = lzma.compress(image, preset=6)
-    data['Image.sha256'] = (hashlib.sha256(image).hexdigest() + '  Image\n').encode()
+    data['Image'] = (out / 'arch/arm64/boot/Image').read_bytes()
+    compress_payloads(data)
     files = {'tools/patch-boot': out / 'patch-boot'}
     for name in ('tools/magiskboot', 'tools/patch.sh'):
         files[name] = TEMPLATE / name
@@ -77,7 +85,7 @@ def package(out, mode, ksu):
                 with image.open('rb') as stream:
                     digest = hashlib.file_digest(stream, 'sha256').hexdigest()
                 sums.append(f'{digest}  {name}\n')
-                archive.write(image, name, compress_type=zipfile.ZIP_STORED if name == 'Image.xz' else zipfile.ZIP_DEFLATED)
+                archive.write(image, name, compress_type=zipfile.ZIP_STORED if name.endswith('.xz') else zipfile.ZIP_DEFLATED)
             archive.writestr('SHA256SUMS', ''.join(sums))
         with zipfile.ZipFile(path) as archive:
             for line in sums:

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import hashlib
+import lzma
 from pathlib import Path
 import shlex
 import struct
@@ -7,10 +8,26 @@ import subprocess
 import tempfile
 import unittest
 
+from anykernel import compress_payloads
 from prepare_init_boot import kmi, same_ksu_kmi
 
 BOARD = Path(__file__).resolve().parents[1]
 RELEASE = '6.18.68-android17-6-4k-vermeer-v1'
+
+
+class PayloadTest(unittest.TestCase):
+    def test_xz_round_trip(self):
+        originals = {'Image': b'kernel', 'overlay.lz4': b'overlay', 'vermeer.dtb': b'dtb'}
+        data = originals.copy()
+        compress_payloads(data)
+        self.assertEqual(set(data), {name + '.xz' for name in originals} | {'payloads.sha256'})
+        checks = {}
+        for line in data['payloads.sha256'].decode().splitlines():
+            digest, name = line.split()
+            checks[name] = digest
+        for name, body in originals.items():
+            self.assertEqual(lzma.decompress(data[name + '.xz'], format=lzma.FORMAT_XZ), body)
+            self.assertEqual(checks[name], hashlib.sha256(body).hexdigest())
 
 
 class KernelSuKmiTest(unittest.TestCase):
@@ -56,10 +73,13 @@ const char info[] __attribute__((section(".modinfo"))) = "vermagic={release} SMP
         (ramdisk / 'ksu_config').write_bytes(b'old config')
         module = self.make_module(ramdisk / 'kernelsu.ko', release)
         (root / 'target.kmi').write_text(kmi(RELEASE) + '\n')
-        (root / 'Image').write_bytes(b'kernel')
-        for name, body, filename in [('Image.sha256', b'kernel', 'Image'),
-                                     ('stock-init.sha256', b'original init', 'saved-init')]:
-            (root / name).write_text(f'{hashlib.sha256(body).hexdigest()}  {filename}\n')
+        raw = {'Image': b'kernel', 'overlay.lz4': b'overlay', 'vermeer.dtb': b'dtb'}
+        for name, body in raw.items():
+            (root / name).write_bytes(body)
+        (root / 'payloads.sha256').write_text(''.join(
+            f'{hashlib.sha256(body).hexdigest()}  {name}\n' for name, body in raw.items()))
+        (root / 'stock-init.sha256').write_text(hashlib.sha256(b'original init').hexdigest()
+                                               + '  saved-init\n')
         if packaged:
             (root / 'ksuinit').write_bytes(b'new wrapper')
             (root / 'kernelsu.ko').write_bytes(b'new module')

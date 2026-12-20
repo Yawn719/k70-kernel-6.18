@@ -60,11 +60,11 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 
 构建检查模块所需符号及可用 CRC。对本地指定的 Android 17 KG6 预编译文件对，按 SHA-256 识别，未导出符号会显示警告并允许打包。该模块无 CRC 记录，打包成功不能证明模块可以加载。校验时沿用原有开关，例如 `./build.sh --release --sukisu verify-boot verify-modules ROM_ZIP="$ROM"`。
 
-构建 ZIP 需要 `aarch64-linux-gnu-gcc` 和静态 libc，可通过 `AK3_CC` 选择交叉编译器。ZIP 携带 XZ 压缩的 `Image.xz`、DTB、覆盖层、两份 fstab 和修补工具，不携带完整分区镜像。`images` 目标仍可单独生成裸镜像。
+构建 ZIP 需要 `aarch64-linux-gnu-gcc` 和静态 libc，可通过 `AK3_CC` 选择交叉编译器。ZIP 以 XZ 最高预设（`-9e`）分别压缩 `Image`、`overlay.lz4` 和 `vermeer.dtb`，直接存放三份 XZ 文件，并携带两份 fstab 和修补工具，不携带完整分区镜像。`images` 目标仍可单独生成裸镜像。
 
 在支持 AnyKernel3 的 arm64 Recovery 中选择一个 ZIP 即可安装。安装器检查 `vermeer`、当前槽、三个分区的实际名称、容量和载荷 SHA-256，先临时备份，使用当前槽镜像完成全部修补，再依次写入 `vendor_boot`、`init_boot`、`boot` 并回读比对。只处理当前槽，不切槽，不支持 OTA postinstall。独立模式没有配套的 `vendor_boot.img`，因此不生成 ZIP。
 
-**手动核对目标槽的 ROM 和固件版本，提前另存可恢复的三份原始镜像。** 安装器无法确认 ROM 版本。`boot` 保留 v4 头并更换内核。`vendor_boot` 保留原厂片段和 bootconfig，更新各选板树中的 Vermeer 属性和末尾覆盖层。`init_boot` 保留现有 init 和其他文件，更新首阶段 fstab 并清空旧模块列表。签名失效，第三方补丁兼容性未验证。Skyward Recovery 中安装器保留原有挂载，支持 96 MiB 的 OTA boot 镜像对应 192 MiB 物理分区，按实际分区大小备份和回读。设置 `VERMEER_DRY_RUN=1` 执行安装器可仅修补并输出哈希。Recovery 解压并校验内核后仍使用原始 ARM64 Image。安装器读取旧 `kernelsu.ko` 的 ELF `.modinfo` 段中的 `vermagic`。KMI 与目标一致时保留现有 init、模块和配置，忽略内核补丁号。不同或无法识别的 KMI 均先核对 `init.real` 与构建 ROM 中 init 的 SHA-256，校验通过后恢复原厂 init 并移除旧模块及其配置。SukiSU 包随后安装随包的模块与 init，校验失败时写入前终止。临时备份与新镜像约占 400 至 592 MiB，另需载荷解包空间和修补程序内存。写入或回读失败会尝试恢复已写分区，断电或恢复失败仍可能导致无法启动。临时备份随安装目录清理。ZIP 未签名，校验和只用于检测损坏。
+**手动核对目标槽的 ROM 和固件版本，提前另存可恢复的三份原始镜像。** 安装器无法确认 ROM 版本。`boot` 保留 v4 头并更换内核。`vendor_boot` 保留原厂片段和 bootconfig，更新各选板树中的 Vermeer 属性和末尾覆盖层。`init_boot` 保留现有 init 和其他文件，更新首阶段 fstab 并清空旧模块列表。签名失效，第三方补丁兼容性未验证。Skyward Recovery 中安装器保留原有挂载，支持 96 MiB 的 OTA boot 镜像对应 192 MiB 物理分区，按实际分区大小备份和回读。设置 `VERMEER_DRY_RUN=1` 执行安装器可仅修补并输出哈希。Recovery 逐个解压三份载荷，按 `payloads.sha256` 校验原始内容后再修补，覆盖层仍为原始 legacy LZ4。XZ 解码字典最大 64 MiB。安装器读取旧 `kernelsu.ko` 的 ELF `.modinfo` 段中的 `vermagic`。KMI 与目标一致时保留现有 init、模块和配置，忽略内核补丁号。不同或无法识别的 KMI 均先核对 `init.real` 与构建 ROM 中 init 的 SHA-256，校验通过后恢复原厂 init 并移除旧模块及其配置。SukiSU 包随后安装随包的模块与 init，校验失败时写入前终止。临时备份与新镜像约占 400 至 592 MiB，另需载荷解包空间和修补程序内存。写入或回读失败会尝试恢复已写分区，断电或恢复失败仍可能导致无法启动。临时备份随安装目录清理。ZIP 未签名，校验和只用于检测损坏。
 
 ## 2. 输入格式与输出目录
 
