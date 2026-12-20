@@ -981,10 +981,6 @@ static int vermeer_n11_send_bl(struct vermeer_n11 *ctx, u16 brightness)
 	}
 	mutex_unlock(&ctx->dsi_lock);
 
-	if (brightness > 0) {
-		extern void k70_gk_on_screen_on(void);
-		k70_gk_on_screen_on();
-	}
 	mi_disp_notify_clients(ctx, 0, MI_DISP_EVENT_51_BRIGHTNESS, (s32)brightness);
 	return ret_bl;
 }

@@ -10392,9 +10392,82 @@ out:
 }
 
 #ifdef CONFIG_PM
+/*
+ * After a link-off resume resets the UFS device, the device raises
+ * UNIT_ATTENTION (ASC=0x29, ASCQ=0x01) on every LUN including RPMB WLUN.
+ * Vendor librpmb.so issues SG_IO commands directly to the RPMB WLUN and
+ * returns -EIO on UNIT_ATTENTION without retrying, which crashes the
+ * keymaster64 TA during post-suspend Gatekeeper verification.
+ */
+static struct Scsi_Host *ufshcd_rpmb_ua_host;
+static DEFINE_SPINLOCK(ufshcd_rpmb_ua_lock);
+
+static void ufshcd_clear_rpmb_ua_work_fn(struct work_struct *work)
+{
+	const unsigned char cdb[6] = { REQUEST_SENSE, 0, 0, 0, 18, 0 };
+	struct Scsi_Host *shost;
+	struct scsi_device *sdev;
+	unsigned long flags;
+	u8 sense_buf[18];
+	struct scsi_sense_hdr sshdr;
+	const struct scsi_exec_args args = {
+		.sshdr = &sshdr,
+		.scmd_flags = SCMD_FAIL_IF_RECOVERING,
+	};
+	int i, ret;
+
+	spin_lock_irqsave(&ufshcd_rpmb_ua_lock, flags);
+	shost = ufshcd_rpmb_ua_host;
+	ufshcd_rpmb_ua_host = NULL;
+	spin_unlock_irqrestore(&ufshcd_rpmb_ua_lock, flags);
+	if (!shost)
+		return;
+
+	sdev = scsi_device_lookup(shost, 0, 0,
+				  ufshcd_upiu_wlun_to_scsi_wlun(UFS_UPIU_RPMB_WLUN));
+	if (sdev) {
+		if (!scsi_autopm_get_device(sdev)) {
+			for (i = 0; i < 3; i++) {
+				memset(sense_buf, 0, sizeof(sense_buf));
+				memset(&sshdr, 0, sizeof(sshdr));
+				ret = scsi_execute_cmd(sdev, cdb, REQ_OP_DRV_IN,
+						       sense_buf, sizeof(sense_buf),
+						       5 * HZ, 0, &args);
+				if (ret == 0 && (sense_buf[2] & 0x0f) == NO_SENSE &&
+				    sshdr.sense_key == NO_SENSE)
+					break;
+				if (ret < 0)
+					break;
+			}
+			scsi_autopm_put_device(sdev);
+		}
+		scsi_device_put(sdev);
+	}
+	scsi_host_put(shost);
+}
+
+static DECLARE_WORK(ufshcd_rpmb_ua_work, ufshcd_clear_rpmb_ua_work_fn);
+
+static void ufshcd_schedule_clear_rpmb_ua(struct ufs_hba *hba)
+{
+	unsigned long flags;
+
+	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER))
+		return;
+
+	spin_lock_irqsave(&ufshcd_rpmb_ua_lock, flags);
+	if (!ufshcd_rpmb_ua_host) {
+		ufshcd_rpmb_ua_host = scsi_host_get(hba->host);
+		if (ufshcd_rpmb_ua_host)
+			queue_work(system_freezable_wq, &ufshcd_rpmb_ua_work);
+	}
+	spin_unlock_irqrestore(&ufshcd_rpmb_ua_lock, flags);
+}
+
 static int __ufshcd_wl_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 {
 	int ret;
+	bool did_reset = false;
 	enum uic_link_state old_link_state = hba->uic_link_state;
 
 	WRITE_ONCE(hba->pm_op_in_progress, true);
@@ -10442,6 +10515,7 @@ static int __ufshcd_wl_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 		 */
 		if (ret || !ufshcd_is_link_active(hba))
 			goto vendor_suspend;
+		did_reset = true;
 	}
 
 	if (!ufshcd_is_ufs_dev_active(hba)) {
@@ -10450,6 +10524,9 @@ static int __ufshcd_wl_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 			goto set_old_link_state;
 		ufshcd_set_timestamp_attr(hba);
 	}
+
+	if (did_reset && IS_ENABLED(CONFIG_XIAOMI_VERMEER))
+		ufshcd_schedule_clear_rpmb_ua(hba);
 
 	schedule_delayed_work(&hba->ufs_rtc_update_work,
 			      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));

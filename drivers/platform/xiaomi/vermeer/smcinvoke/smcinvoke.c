@@ -2502,76 +2502,6 @@ static void vermeer_reconnect_gatekeeper(void)
 	}
 }
 
-static DEFINE_SPINLOCK(k70_gk_lock);
-static struct pid *k70_gk_pid;
-static pid_t k70_gk_tgid_cached;
-static atomic_t k70_gk_stale = ATOMIC_INIT(0);
-
-static void k70_gk_maybe_track(void)
-{
-	static const char hal_path[] =
-		"/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti";
-	char path_buf[sizeof(hal_path) + 16];
-	struct file *exe;
-	const char *path;
-	struct pid *new_pid, *old_pid;
-	unsigned long flags;
-	pid_t tgid;
-
-	if (!uid_eq(current_euid(), KUIDT_INIT(1000)))
-		return;
-	tgid = task_tgid_nr(current);
-	if (READ_ONCE(k70_gk_tgid_cached) == tgid)
-		return;
-	if (strncmp(current->comm, "gatekeeper", 10) &&
-	    strncmp(current->comm, "android.hardwar", 15))
-		return;
-
-	exe = get_task_exe_file(current);
-	if (!exe)
-		return;
-	path = d_path(&exe->f_path, path_buf, sizeof(path_buf));
-	if (IS_ERR(path) || strcmp(path, hal_path)) {
-		fput(exe);
-		return;
-	}
-	fput(exe);
-
-	new_pid = get_pid(task_tgid(current));
-	spin_lock_irqsave(&k70_gk_lock, flags);
-	old_pid = k70_gk_pid;
-	k70_gk_pid = new_pid;
-	WRITE_ONCE(k70_gk_tgid_cached, tgid);
-	spin_unlock_irqrestore(&k70_gk_lock, flags);
-	if (old_pid)
-		put_pid(old_pid);
-	atomic_set(&k70_gk_stale, 0);
-	pr_info("K70GK: tracking Gatekeeper HAL pid=%d\n", tgid);
-}
-
-void k70_gk_on_screen_on(void);
-void k70_gk_on_screen_on(void)
-{
-	struct pid *pid;
-	unsigned long flags;
-
-	if (!atomic_xchg(&k70_gk_stale, 0))
-		return;
-
-	spin_lock_irqsave(&k70_gk_lock, flags);
-	pid = k70_gk_pid;
-	k70_gk_pid = NULL;
-	WRITE_ONCE(k70_gk_tgid_cached, 0);
-	spin_unlock_irqrestore(&k70_gk_lock, flags);
-
-	if (pid) {
-		pr_info("K70GK: proactive Gatekeeper HAL SIGKILL pid=%d on screen wake\n",
-			pid_nr(pid));
-		kill_pid(pid, SIGKILL, 0);
-		put_pid(pid);
-	}
-}
-
 static bool vermeer_res_logged, vermeer_fail_logged;
 
 static long process_invoke_req(struct file *filp, unsigned int cmd,
@@ -2801,8 +2731,6 @@ out:
 	if (ret)
 		pr_err("invoke thread returning with ret = %d\n", ret);
 
-	if (!ret && tz_acked && !req.result)
-		k70_gk_maybe_track();
 	if (!ret && tz_acked && req.result == OBJECT_ERROR_DEFUNCT &&
 	    context_type == SMCINVOKE_OBJ_TYPE_TZ_OBJ &&
 	    tzobj->tzhandle != SMCINVOKE_TZ_ROOT_OBJ && req.op == 0)
@@ -3149,8 +3077,6 @@ static int __maybe_unused smcinvoke_suspend(struct platform_device *pdev,
 
 static int __maybe_unused smcinvoke_resume(struct platform_device *pdev)
 {
-	atomic_set(&k70_gk_stale, 1);
-	pr_info("K70GK: smcinvoke_resume armed Gatekeeper refresh\n");
 	return 0;
 }
 
