@@ -151,7 +151,17 @@ static struct attribute *health_attrs[] = { &dev_attr_dump_health_desc.attr, &de
 static const struct attribute_group health_group = { .name = "ufshcd0", .attrs = health_attrs };
 static const struct attribute_group *health_groups[] = { &health_group, NULL };
 
-static ssize_t frag_level_show(struct device *dev, struct device_attribute *attr, char *buf)
+/* OS4 sk_cld_operation_status groups both nonzero fragmentation levels.
+ * This is a device status, independent of the host's trigger state.
+ */
+static int hynix_cld_value(u32 value, bool operation)
+{
+	if (value > 2)
+		return -EPROTO;
+	return operation ? 1 + !!value : 1 + value;
+}
+
+static ssize_t cld_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct ufs_hba *hba = dev_get_drvdata(dev);
 	u32 value = 0;
@@ -166,12 +176,16 @@ static ssize_t frag_level_show(struct device *dev, struct device_attribute *attr
 	query_end(hba);
 	if (ret)
 		return ret > 0 ? -EIO : ret;
-	if (value > 2)
-		return -EPROTO;
-	return sysfs_emit(buf, "%u\n", value + 1);
+	ret = hynix_cld_value(value, !strcmp(attr->attr.name, "cld_operation_status"));
+	if (ret < 0)
+		return ret;
+	return sysfs_emit(buf, "%d\n", ret);
 }
-static DEVICE_ATTR_RO(frag_level);
-static struct attribute *cld_attrs[] = { &dev_attr_frag_level.attr, NULL };
+static DEVICE_ATTR(frag_level, 0444, cld_show, NULL);
+static DEVICE_ATTR(cld_operation_status, 0444, cld_show, NULL);
+static struct attribute *cld_attrs[] = {
+	&dev_attr_frag_level.attr, &dev_attr_cld_operation_status.attr, NULL,
+};
 static const struct attribute_group cld_group = { .name = "ufscld", .attrs = cld_attrs };
 
 static ssize_t fbo_show(struct device *dev, struct device_attribute *attr, char *buf)

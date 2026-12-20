@@ -17,6 +17,31 @@ def functions(name, start, end):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_hynix_cld_status(self):
+        code = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+typedef unsigned int u32;
+'''
+        code += functions('mi_memory.c', 'static int hynix_cld_value(', 'static ssize_t cld_show(')
+        code += r'''
+int main(void)
+{
+    for (int i = 0; i < 3; i++) {
+        assert(hynix_cld_value(i, false) == i + 1);
+        assert(hynix_cld_value(i, true) == (i ? 2 : 1));
+    }
+    assert(hynix_cld_value(3, true) == -EPROTO);
+    assert(hynix_cld_value(~0U, false) == -EPROTO);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'cld'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_frame_wake_chain(self):
         code = r'''
 #include <assert.h>
