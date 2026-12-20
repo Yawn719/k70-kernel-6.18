@@ -456,6 +456,7 @@ struct msm_gem_submit {
 	struct msm_gpu_submitqueue *queue;
 	struct pid *pid;    /* submitting process */
 	bool bos_pinned : 1;
+	bool submit_failed : 1; /* no ring reference, retire from free_job */
 	bool fault_dumped:1;/* Limit devcoredump dumping to one per submit */
 	bool in_rb : 1;     /* "sudo" mode, copy cmds into RB */
 	bool has_exec : 1;  /* @exec is initialized. */

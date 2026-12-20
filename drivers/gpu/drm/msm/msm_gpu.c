@@ -17,6 +17,7 @@
 #include <linux/string_helpers.h>
 #include <linux/devcoredump.h>
 #include <linux/sched/task.h>
+#include <linux/of.h>
 
 /*
  * Power Management:
@@ -462,6 +463,36 @@ static void get_comm_cmdline(struct msm_gem_submit *submit, char **comm, char **
 	put_task_struct(task);
 }
 
+/*
+ * Reset discarded the old commands and hw_init failed. No replay is safe.
+ * gpu->lock excludes new submissions and retirement runs on this same
+ * kthread worker. Signal errors before publishing the new completed seqno.
+ */
+static void fail_pending_submits(struct msm_gpu *gpu)
+{
+	struct msm_gem_submit *submit;
+	int i;
+
+	lockdep_assert_held(&gpu->lock);
+	for (i = 0; i < gpu->nr_rings; i++) {
+		struct msm_ringbuffer *ring = gpu->rb[i];
+
+		list_for_each_entry(submit, &ring->submits, node) {
+			struct dma_fence *fence = submit->hw_fence;
+			unsigned long flags;
+
+			spin_lock_irqsave(fence->lock, flags);
+			if (!dma_fence_is_signaled_locked(fence)) {
+				dma_fence_set_error(fence, -EIO);
+				dma_fence_signal_locked(fence);
+			}
+			spin_unlock_irqrestore(fence->lock, flags);
+		}
+		ring->memptrs->fence = ring->fctx->last_fence;
+		msm_update_fence(ring->fctx, ring->memptrs->fence);
+	}
+}
+
 static void recover_worker(struct kthread_work *work)
 {
 	struct msm_gpu *gpu = container_of(work, struct msm_gpu, recover_work);
@@ -551,6 +582,13 @@ static void recover_worker(struct kthread_work *work)
 	}
 
 	gpu->funcs->recover(gpu);
+	if (gpu->check_hw_init && gpu->needs_hw_init) {
+		dev_err_ratelimited(&gpu->pdev->dev, "GPU reset failed, cancelling replay\n");
+		fail_pending_submits(gpu);
+		retire_submits(gpu);
+		pm_runtime_put(&gpu->pdev->dev);
+		goto out_unlock;
+	}
 
 	/* retire completed submits, plus the one that hung: */
 	retire_submits(gpu);
@@ -877,17 +915,56 @@ void msm_gpu_retire(struct msm_gpu *gpu)
 	update_sw_cntrs(gpu);
 }
 
+/*
+ * A failed GMU wake leaves needs_hw_init set. Retry a timeout once, only
+ * after runtime PM actually suspended the GPU. No ring work or hardware
+ * fence has been published for this job yet. Success retains one PM ref.
+ */
+static int msm_gpu_prepare_submit(struct msm_gpu *gpu)
+{
+	struct device *dev = &gpu->pdev->dev;
+	int ret, suspend_ret;
+	bool retried = false;
+
+	for (;;) {
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0)
+			return ret;
+
+		ret = msm_gpu_hw_init(gpu);
+		if (!ret)
+			return 0;
+
+		suspend_ret = pm_runtime_put_sync_suspend(dev);
+		if (ret != -ETIMEDOUT || retried || suspend_ret < 0 ||
+		    !pm_runtime_suspended(dev))
+			return ret;
+
+		dev_warn_ratelimited(dev, "GPU init timed out, retrying after suspend\n");
+		retried = true;
+	}
+}
+
 /* add bo's to gpu's ring, and kick gpu: */
-void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
+int msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 {
 	struct msm_ringbuffer *ring = submit->ring;
 	unsigned long flags;
 
 	WARN_ON(!mutex_is_locked(&gpu->lock));
 
-	pm_runtime_get_sync(&gpu->pdev->dev);
+	if (gpu->check_hw_init) {
+		int ret = msm_gpu_prepare_submit(gpu);
 
-	msm_gpu_hw_init(gpu);
+		if (ret) {
+			dev_err_ratelimited(&gpu->pdev->dev, "GPU submit rejected: %d\n", ret);
+			return ret;
+		}
+		msm_fence_init(submit->hw_fence, ring->fctx);
+	} else {
+		pm_runtime_get_sync(&gpu->pdev->dev);
+		msm_gpu_hw_init(gpu);
+	}
 
 	submit->seqno = submit->hw_fence->seqno;
 
@@ -917,6 +994,7 @@ void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 
 	pm_runtime_put(&gpu->pdev->dev);
 	hangcheck_timer_reset(gpu);
+	return 0;
 }
 
 /*
@@ -990,6 +1068,8 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	gpu->dev = drm;
 	gpu->funcs = funcs;
 	gpu->name = name;
+	gpu->check_hw_init = IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+			     of_machine_is_compatible("xiaomi,vermeer");
 
 	gpu->worker = kthread_run_worker(0, "gpu-worker");
 	if (IS_ERR(gpu->worker)) {

@@ -227,6 +227,8 @@ struct msm_gpu {
 
 	/* does gpu need hw_init? */
 	bool needs_hw_init;
+	/* Reject submissions after an unsuccessful GPU wake or reset. */
+	bool check_hw_init;
 
 	/**
 	 * global_faults: number of GPU hangs not attributed to a particular
@@ -723,7 +725,7 @@ int msm_gpu_perfcntr_sample(struct msm_gpu *gpu, uint32_t *activetime,
 		uint32_t *totaltime, uint32_t ncntrs, uint32_t *cntrs);
 
 void msm_gpu_retire(struct msm_gpu *gpu);
-void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit);
+int msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit);
 
 int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 		struct msm_gpu *gpu, const struct msm_gpu_funcs *funcs,

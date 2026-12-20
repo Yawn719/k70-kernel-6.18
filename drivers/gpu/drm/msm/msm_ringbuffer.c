@@ -18,9 +18,11 @@ static struct dma_fence *msm_job_run(struct drm_sched_job *job)
 	struct msm_gpu *gpu = submit->gpu;
 	struct msm_drm_private *priv = gpu->dev->dev_private;
 	unsigned nr_cmds = submit->nr_cmds;
-	int i;
+	int i, ret;
 
-	msm_fence_init(submit->hw_fence, fctx);
+	/* A rejected job must not leave a hole in the hardware timeline. */
+	if (!gpu->check_hw_init)
+		msm_fence_init(submit->hw_fence, fctx);
 
 	mutex_lock(&priv->lru.lock);
 
@@ -40,11 +42,16 @@ static struct dma_fence *msm_job_run(struct drm_sched_job *job)
 	if (submit->queue->ctx->closed)
 		submit->nr_cmds = 0;
 
-	msm_gpu_submit(gpu, submit);
+	ret = msm_gpu_submit(gpu, submit);
 
 	submit->nr_cmds = nr_cmds;
 
 	mutex_unlock(&gpu->lock);
+
+	if (ret) {
+		submit->submit_failed = true;
+		return ERR_PTR(ret);
+	}
 
 	return dma_fence_get(submit->hw_fence);
 }
@@ -53,6 +60,9 @@ static void msm_job_free(struct drm_sched_job *job)
 {
 	struct msm_gem_submit *submit = to_msm_submit(job);
 
+	/* Retiring takes BO locks. Wait until DRM has signalled the error. */
+	if (submit->submit_failed)
+		msm_submit_retire(submit);
 	drm_sched_job_cleanup(job);
 	msm_gem_submit_put(submit);
 }
