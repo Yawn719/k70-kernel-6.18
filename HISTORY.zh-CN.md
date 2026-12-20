@@ -23,6 +23,12 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### guest5b 实机复测与 guest6b RM 日志诊断
+
+- 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 169，guest5b Debug 的 Build ID 匹配，KernelSU 已加载。交接前 `readback=match`，认证请求仍返回 RM 错误 8，尚未进入初始化。复位请求返回未实现，qcrosvm 因 -22 退出。
+- `d4cd52b2117b` 对照同版 `tz_log_dlkm.ko` 的设备树描述和日志读取逻辑，调试版仅在两份设备树确认 Gunyah 预留区范围后，读取已声明的日志。原厂驱动把头部第二个字解释为可读字节数。诊断只检查认证期间新增的最后 4 KiB，`boot_status` 仅记录固定类别。长度不增长的情况下，无法区分无新消息和缓冲区内容被覆盖。
+- guest6b 通过 118 项主机测试和关闭板级配置的 40 个对象编译。Debug 和 Release 都完成 `config`、镜像构建、`verify-boot` 和 `verify-modules`，各校验 15 个模块及 1935 项符号 CRC。两种模式分别复核八份打包设备树，四个 AK3 的清单和 XZ 载荷通过回读校验。Release 不含日志读取代码。SukiSU 仍有 66 项导入及缺少 CRC 的警告。guest6b 的日志描述可用性和认证结果待实机确认。
+
 ### guest5b 来宾元数据写入顺序与预留区清零
 
 - `990f88940b2b` 对照同版原厂 Gunyah 驱动，将 MDT 元数据写入提前到加载固件分段之前，同时移除了预留区清零。主机模拟将 4 MiB 预填为 0xcc，用国行 OS4.0.2.0.XNKCNXM 的 MDT、b01 和 b02 运行各版的 `stage_image`，模拟分段复制和内存映射，发现 guest5 会将 3657087 字节未覆盖的内容随整块内存借给来宾。
