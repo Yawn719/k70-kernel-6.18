@@ -18,6 +18,12 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 - 同版 vendor 的 `init.target.rc` 引用 20 个 MIGT 参数。对照 `f6dc468f8e00` 的 `game_attrs`，仍缺 `force_reset_runtime`、`force_stask_to_big`、`fps_variance_ratio`、`glk_fbreak_enable`、`glk_freq_limit_walt`、`mi_freq_enable`、`mi_viptask`、`stask_candidate_num`、`super_task_max_num` 和 `target_delta`。另有 28 个 Metis 参数和两个 MIST 参数。原厂 `libturboschedmanager.so` 的 `triggerBoostAction` 使用 Metis 的 `mi_boost_duration` 和 `/dev/metis`，后者与 `/dev/migt` 共用设备标签。静态引用无法证明运行时调用或调度效果。
 - 同版 `vendor.vm-mgr` 默认 disabled，`vmmgr` 引用 `/sys/kernel/load_guestvm/boot_guestvm`。该路径与 qcrosvm 报错中的 `load_guestvm_cpusys_vm` 不同，不能据此认定两者共用启动接口。
 
+### wake2 实机复测与 wake3 来宾加载器
+
+- 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 155，运行 `wake2`，Build ID 与本地调试镜像一致。KernelSU 模块已加载。约 112.5 秒隐藏指纹图标，169.47 秒和 175.69 秒由 GT9916 的 Doze 路径识别单击，系统分别在约 12 和 8 毫秒后请求显示图标。用户确认图标亮起、Wi-Fi 正常，复查 2.4 GHz 仍连接。约 200 秒时系统休眠成功和失败计数均为 0，这一轮仅覆盖 Doze。
+- `86fd5a9ee534` 的旧版资源管理器、两路中断和辅助设备均已注册。cpusys_vm 驱动存在但未绑定，qcrosvm 仍因启动节点缺失而退出。未保留探测错误码，无法确认具体失败分支。`076a76666aa0` 对照 SM8550 来宾加载器，在探测时校验 SCM、资源管理器及固定预留区，取消对可选 PAS 能力查询的依赖。启动仍须通过 MDT 加载和 PAS 认证。补充加载阶段的错误日志及失败路径测试。
+- `wake3` 调试内核 Build ID 为 `b88b3566c99d1884a17578e0ac56f32c03164ddf`。112 项主机测试及脚本检查通过。普通配置编译 7 个相关对象，关闭板级配置抽编 39 个公共对象。两种配置的请求和生效配置与上版仅版本字符串不同。启动镜像、15 个模块、1935 项符号 CRC、两份 ZIP 的清单和内核一致性校验通过。SukiSU 导入和 CRC 限制同下。本版尚未刷写，来宾加载器绑定与启动结果待验证。
+
 ### wake1 复测与 wake2 调试镜像
 
 - 国行 OS4.0.2.0.XNKCNXM，A 槽启动计数 154，运行 `wake1`，KernelSU 已加载。用户复测单击未亮指纹图标，Wi-Fi 正常。前 304 秒内未见此前的握手原因 15 或扫描启动超时。约 135 秒进入 Doze，140 秒隐藏图标，约 229 秒才首次尝试系统休眠。采样结束时休眠成功 0 次、失败 5 次，无法从这次复测判断深度待机后的重连和功耗，也无法确定用户单击的准确时刻。
