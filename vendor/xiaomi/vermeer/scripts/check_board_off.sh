@@ -21,6 +21,7 @@ objects=(
     arch/arm64/kernel/setup.o fs/namespace.o kernel/sys.o
     drivers/thermal/thermal_core.o
     drivers/interconnect/debugfs-client.o
+    drivers/clk/qcom/{dispcc,gpucc}-sm8550.o
     drivers/gpu/drm/msm/msm_kms.o
     drivers/gpu/drm/drm_atomic_helper.o drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.o
     drivers/md/dm.o drivers/gpu/drm/msm/dsi/dsi_host.o

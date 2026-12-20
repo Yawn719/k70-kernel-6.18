@@ -17,6 +17,56 @@ def functions(name, start, end):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_vermeer_halted_boot_votes(self):
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+typedef unsigned int u32;
+#define CBCR_CLK_OFF (1U << 31)
+#define CBCR_CLOCK_ENABLE 1U
+#define CBCR_NOC_FSM_STATUS (7U << 28)
+#define FSM_STATUS_ON 2U
+#define CLK_DONT_HOLD_STATE (1U << 14)
+#define FIELD_GET(mask, value) (((value) & (mask)) >> 28)
+static bool board, enabled;
+#define IS_ENABLED(opt) enabled
+#define of_machine_is_compatible(name) board
+struct clk_branch { u32 halt_reg; };
+struct clk_init_data { u32 flags; };
+struct regmap { u32 value; int error; };
+static int regmap_read(struct regmap *map, u32 reg, u32 *val)
+{
+    assert(reg == 0x913c);
+    *val = map->value;
+    return map->error;
+}
+'''
+        source = (ROOT / 'drivers/clk/qcom/vermeer-boot.h').read_text()
+        code += source[source.index('static inline void'):source.index('#endif')]
+        code += r'''
+int main(void)
+{
+    struct clk_branch branch = {0x913c};
+    struct clk_init_data init = {4};
+    struct regmap map = {0};
+    for (int bits = 0; bits < 64; bits++) {
+        board = bits & 1;
+        enabled = bits & 2;
+        map.value = (bits & 4 ? CBCR_CLK_OFF : 0) | (bits & 8 ? 1 : 0) |
+                    (bits & 16 ? FSM_STATUS_ON << 28 : 0);
+        map.error = bits & 32;
+        init.flags = 4;
+        vermeer_branch_boot_state(&map, &branch, &init);
+        assert(init.flags == (bits == 15 ? 4 | CLK_DONT_HOLD_STATE : 4));
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'branches'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_hynix_cld_status(self):
         code = r'''
 #include <assert.h>
