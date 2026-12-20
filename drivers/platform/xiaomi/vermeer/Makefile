@@ -34,6 +34,8 @@ obj-y += minet.o
 endif
 obj-$(CONFIG_CPU_FREQ_GOV_WALT) += perf.o
 obj-$(CONFIG_XIAOMI_VERMEER_THERMAL) += thermal.o
+obj-$(CONFIG_MEMCG_V1) += perf_helper.o
 ifeq ($(CONFIG_INET)$(CONFIG_NETFILTER),yy)
 obj-y += miicmp.o
 endif
+obj-y += exception.o
