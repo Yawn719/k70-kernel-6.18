@@ -9,7 +9,8 @@ import struct
 import subprocess
 
 from camera_compat import (EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB,
-                           fix_hdr_cleanup, qnn_input, STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
+                           SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
+                           STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
 from overlay import perf_ready_action
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
@@ -77,6 +78,10 @@ def verify_slotselect(data):
 
 
 def verify_camera_compat(overlay, out, vendor_image=None):
+    if overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
+        snpe = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + SNPE_LIB, overlay])
+        if hashlib.sha256(snpe).hexdigest() != SNPE_FIXED_SHA256:
+            raise ValueError("Unexpected Vermeer SNPE runtime library")
     props = subprocess.check_output(["dump.erofs", "--cat", "--path=/build.prop", overlay])
     if OS402.encode() not in props.splitlines():
         return

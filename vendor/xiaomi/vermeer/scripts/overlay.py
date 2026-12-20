@@ -12,8 +12,8 @@ import sys
 from tempfile import TemporaryDirectory
 import uuid
 
-from camera_compat import (LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, fix_hdr_cleanup,
-                           preserve_video_stabilization, qnn_input, STREAM_CONFIG,
+from camera_compat import (LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB, disable_snpe_spin,
+                           fix_hdr_cleanup, preserve_video_stabilization, qnn_input, STREAM_CONFIG,
                            stream_input, use_sat_yuv_hdr)
 
 BOARD = Path(__file__).resolve().parents[1]
@@ -491,6 +491,8 @@ def main(out, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, mod
             raise RuntimeError("Cannot preserve EROFS ownership")
         patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2,
                      vendor_image, allow_userdata_format, rom_layout)
+        snpe = root / "lib64" / SNPE_LIB
+        snpe.write_bytes(disable_snpe_spin(snpe.read_bytes()))
         if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
             camera = root / 'camera.xiaomi.so'
             camera.write_bytes(preserve_video_stabilization(camera.read_bytes()))

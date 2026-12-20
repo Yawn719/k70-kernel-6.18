@@ -91,6 +91,31 @@ def fix_hdr_cleanup(library):
 
 CAMERA_SHA256 = 'fa7c3820ed388c6c93aea9fd75b4d12f00a366509c8efa2222e799879f57ca21'
 EIS_SHA256 = '4535cdbaf619dd1d35539ef578348d6b04651aef8d2941eab61f39b6ca42ee9e'
+SNPE_LIB = 'libSNPE.so'
+SNPE_SHA256 = 'f11e7a3fb6ee9bad30c51672b451564a8f767ada3fbca11151652b520f04fd34'
+SNPE_FIXED_SHA256 = 'fbeaa0011af1a869d3937b3dd24777ddc2fb63ca3c0c23b45d937d2cdddd423b'
+SNPE_SPIN_STORES = (0x1b3808, 0x1b3c90)
+
+
+def disable_snpe_spin(library):
+    # Route-B has no CDSP or KGSL GPU, so libcamera_scene falls back to SNPE's
+    # CPU runtime. Both worker constructors store 2000.0 ms at [x0, #0x240],
+    # causing 8 inherited nice -19 workers to busy-spin on sched_yield() across
+    # all cores. Store xzr (0.0 ms) so idle workers sleep on the condvar and
+    # both dispatchers always notify under the mutex.
+    store_x8 = bytes.fromhex('082001f9')   # str x8, [x0, #0x240]
+    store_xzr = bytes.fromhex('1f2001f9')  # str xzr, [x0, #0x240]
+    if hashlib.sha256(library).hexdigest() != SNPE_SHA256:
+        raise ValueError('Unexpected Vermeer SNPE runtime library')
+    result = bytearray(library)
+    for offset in SNPE_SPIN_STORES:
+        if result[offset:offset + 4] != store_x8:
+            raise ValueError(f'Unexpected SNPE spin timeout store at {offset:#x}')
+        result[offset:offset + 4] = store_xzr
+    fixed = bytes(result)
+    if hashlib.sha256(fixed).hexdigest() != SNPE_FIXED_SHA256:
+        raise ValueError('Unexpected patched SNPE runtime library')
+    return fixed
 
 
 def preserve_video_stabilization(camera):

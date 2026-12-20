@@ -7,8 +7,9 @@ import unittest
 from unittest.mock import patch
 
 from overlay import configure_camera_preview
-from camera_compat import (OS402, QNN_LIB, STREAM_CONFIG, fix_hdr_cleanup, preserve_video_stabilization,
-                           qnn_input, stream_input, use_sat_yuv_hdr)
+from camera_compat import (OS402, QNN_LIB, SNPE_SPIN_STORES, STREAM_CONFIG, disable_snpe_spin,
+                           fix_hdr_cleanup, preserve_video_stabilization, qnn_input, stream_input,
+                           use_sat_yuv_hdr)
 
 
 class VideoTest(unittest.TestCase):
@@ -115,3 +116,25 @@ class VideoTest(unittest.TestCase):
             for invalid in (original[:-1], expected, b''):
                 with self.assertRaises(ValueError):
                     preserve_video_stabilization(invalid)
+
+    def test_disable_snpe_spin(self):
+        first, second = SNPE_SPIN_STORES
+        store_x8 = bytes.fromhex('082001f9')
+        store_xzr = bytes.fromhex('1f2001f9')
+        original = (bytes(first) + store_x8 + bytes(second - first - 4) +
+                    store_x8 + b'tail')
+        expected = (bytes(first) + store_xzr + bytes(second - first - 4) +
+                    store_xzr + b'tail')
+        with patch('camera_compat.SNPE_SHA256', hashlib.sha256(original).hexdigest()), \
+             patch('camera_compat.SNPE_FIXED_SHA256', hashlib.sha256(expected).hexdigest()):
+            self.assertEqual(disable_snpe_spin(original), expected)
+            for invalid in (original[:-1], expected, b''):
+                with self.assertRaises(ValueError):
+                    disable_snpe_spin(invalid)
+            with patch('camera_compat.SNPE_FIXED_SHA256', 'unexpected'):
+                with self.assertRaises(ValueError):
+                    disable_snpe_spin(original)
+        wrong_insn = bytes(first) + store_xzr + bytes(second - first - 4) + store_x8 + b'tail'
+        with patch('camera_compat.SNPE_SHA256', hashlib.sha256(wrong_insn).hexdigest()):
+            with self.assertRaises(ValueError):
+                disable_snpe_spin(wrong_insn)

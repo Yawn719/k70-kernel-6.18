@@ -12,7 +12,11 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
-## 未提交的跨镜头预览调整
+## 未提交的 SNPE CPU 线程池自旋修复
+
+- `photo11` 针对 `photo10`（OS4.0.2.0.XNKCNXM B 槽）开机初次进入相机预览严重卡顿、高延迟、画面抽搐且切换模式后缓解的问题。只读采集本次开机实机 `dumpsys media.camera`、`dmesg`、`/proc` 线程统计与 `debuggerd` 堆栈，确认相机首次打开时 `com.mi.node.aiasd.so` 经 `libcamera_scene.so` 回退到 `/vendor/lib64/libSNPE.so` CPU 后端，继承 `nice -19` 并在全部 8 个核心（`0–2` 与 `3–7`）创建 8 个工作线程。该库两处工作线程构造函数均将 `[this + 0x240]` 设为 2000.0 ms，空闲后以 `sched_yield` 忙等，53 秒会话内累计消耗约 129 秒 CPU、触发约 1549 万次非自愿上下文切换，将系统 CPU PSI 推高至 64%–85%，并在开流 120 ms 后立即触发 `cam_req_mgr` 连续 10 次 `WQ congestion, Skip Frame`，首段预览帧率降至 14.6 fps、最大帧间隔达 486 ms（最小间隔 2 ms），切换模式后帧率仍仅 21–25 fps。覆盖层在构建时将 `/lib64/libSNPE.so` 偏移 `0x1b3808` 与 `0x1b3c90` 的 `str x8, [x0, #0x240]` 改为 `str xzr, [x0, #0x240]`，使工作线程直接进入条件变量等待并由分发路径在持锁下唤醒，保留 AI 场景识别与原有 `photo9`/`photo10` 设置。实机复测待完成。
+
+## 跨镜头预览调整（`f265bf65149a`）
 
 - `photo10` 针对双指和轮盘变焦跨越主摄与超广角时双向卡顿数秒的问题。OS4.0.2.0 的 `com.xiaomi.node.smooth_transition.so` 和 `com.qti.feature2.mcreprocrt.so` 均包含预览融合开关的判断信息。关闭该版预览融合以减少切换时的双路处理，保留 `photo9` 的开流设置。尚无此次切换的实机耗时数据。
 
