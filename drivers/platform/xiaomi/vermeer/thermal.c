@@ -9,6 +9,7 @@
 
 static struct device *message_dev;
 static atomic_t screen_on;
+static bool screen_known;
 static DEFINE_MUTEX(limit_lock);
 static struct freq_qos_request caps[NR_CPUS];
 
@@ -81,11 +82,19 @@ void vermeer_thermal_screen(bool on)
 {
 	/* Pair with publication after both class devices have been created. */
 	struct device *dev = smp_load_acquire(&message_dev);
+	bool changed = atomic_xchg(&screen_on, on) != on;
 
-	if (atomic_xchg(&screen_on, on) != on && dev)
+	smp_store_release(&screen_known, true);
+	if (changed && dev)
 		sysfs_notify(&dev->kobj, NULL, "screen_state");
 }
 EXPORT_SYMBOL_GPL(vermeer_thermal_screen);
+
+bool vermeer_screen_off(void)
+{
+	return smp_load_acquire(&screen_known) && !atomic_read(&screen_on);
+}
+EXPORT_SYMBOL_GPL(vermeer_screen_off);
 
 static ssize_t screen_state_show(struct device *dev, struct device_attribute *attr, char *buf)
 {

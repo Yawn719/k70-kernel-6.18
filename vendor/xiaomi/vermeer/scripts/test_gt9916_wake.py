@@ -25,6 +25,9 @@ typedef uint8_t u8;
 typedef uint16_t u16, __le16;
 typedef uint32_t u32;
 typedef int32_t s32;
+#define READ_ONCE(x) (x)
+#define IS_ENABLED(x) 1
+#define dev_info_ratelimited(...) ((void)0)
 #define BIT(x) (1U << (x))
 #define GOODIX_BERLIN_CHECKSUM_SIZE 2
 #define get_unaligned_le16(x) ((x)[0] | ((x)[1] << 8))
@@ -51,7 +54,8 @@ static int goodix_cmd(struct goodix_berlin_core *cd, int op, int a, int b, int n
     return 0;
 }
 '''
-        code += section('static u8 goodix_gesture_mask(', 'static irqreturn_t goodix_berlin_irq(')
+        code += section('static void goodix_pulse_key(', 'static void goodix_berlin_report_state(')
+        code += section('static u8 goodix_gesture_mask(struct goodix_berlin_core *cd)\n{', 'static irqreturn_t goodix_berlin_irq(')
         code += r'''
 static void send(struct goodix_berlin_core *cd, u8 type)
 {
@@ -112,3 +116,52 @@ int main(void)
         self.assertLess(resume.index('goodix_resume_gesture(cd)'), resume.index('gpiod_set_value'))
         irq = section('static irqreturn_t goodix_berlin_irq(', 'static int goodix_berlin_input_dev_config(')
         self.assertLess(irq.index('if (cd->gesture_mask)'), irq.index('regmap_raw_read('))
+
+    def test_doze_tap(self):
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+typedef uint8_t u8;
+typedef uint16_t u16;
+#define msecs_to_jiffies(x) (x)
+#define time_before_eq(a,b) ((long)((a)-(b)) <= 0)
+#define time_after(a,b) (!time_before_eq(a,b))
+'''
+        code += section('struct goodix_doze_tap {', 'struct goodix_berlin_core {')
+        code += section('static bool goodix_track_tap(', 'static u8 goodix_gesture_mask(')
+        code += r'''
+#define down() assert(!goodix_track_tap(&t, true, 1, 2, 100, 100, 0))
+#define up(ms) goodix_track_tap(&t, true, 0, 255, 0, 0, ms)
+int main(void)
+{
+    struct goodix_doze_tap t = {};
+    down();
+    assert(!goodix_track_tap(&t, true, 1, 2, 148, 52, 100));
+    assert(up(300) && !up(300));
+    down();
+    assert(!up(301));
+    for (int i = 0; i < 5; i++) {
+        down();
+        assert(!goodix_track_tap(&t, i != 0, i == 1 ? 2 : 1, i == 2 ? 3 : 2,
+                                 i == 3 ? 149 : 100, i == 4 ? 51 : 100, 50));
+        assert(!goodix_track_tap(&t, true, 1, 2, 100, 100, 60));
+        assert(!up(100));
+    }
+    assert(!goodix_track_tap(&t, false, 1, 2, 100, 100, 0));
+    assert(!up(100));
+    down();
+    assert(!goodix_track_tap(&t, false, 0, 255, 0, 0, 100));
+    down();
+    t.down = false;
+    assert(!up(100));
+    assert(!goodix_track_tap(&t, true, 1, 2, 100, 100, ~0UL - 50));
+    assert(up(50));
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'tap'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=code, text=True, check=True)
+            subprocess.run([exe], check=True)

@@ -48,6 +48,7 @@
 #include "goodix_berlin.h"
 #include <linux/of.h>
 #include <linux/vermeer_diag.h>
+#include <linux/vermeer_thermal.h>
 
 #define GOODIX_BERLIN_MAX_TOUCH			10
 
@@ -203,6 +204,13 @@ struct xt_common_data {
 	s32 data_buf[XT_COMMON_DATA_BUF_LEN];
 };
 
+struct goodix_doze_tap {
+	bool down, eligible;
+	u8 id;
+	u16 x, y;
+	unsigned long deadline;
+};
+
 struct goodix_berlin_core {
 	struct device *dev;
 	struct regmap *regmap;
@@ -237,6 +245,8 @@ struct goodix_berlin_core {
 	bool expert_valid;
 	bool suspended;
 	u8 gesture_mask;
+	bool doze_taps, wake_pending;
+	struct goodix_doze_tap tap;
 	u32 fod_show_log_cnt;
 	u32 xt_ioctl_log_cnt;
 	s32 xt_mode_cur[XT_MAX_MODES];
@@ -309,7 +319,7 @@ static ssize_t fod_enable_store(struct device *dev,
 
 	guard(mutex)(&cd->xt_lock);
 	if (kstrtoint(buf, 0, &val) == 0)
-		cd->xt_mode_cur[10] = val;
+		WRITE_ONCE(cd->xt_mode_cur[10], val);
 	return count;
 }
 static DEVICE_ATTR_RW(fod_enable);
@@ -332,7 +342,7 @@ static ssize_t double_tap_enable_store(struct device *dev,
 
 	guard(mutex)(&cd->xt_lock);
 	if (kstrtoint(buf, 0, &val) == 0)
-		cd->xt_mode_cur[XT_MODE_DOUBLETAP] = val ? 1 : 0;
+		WRITE_ONCE(cd->xt_mode_cur[XT_MODE_DOUBLETAP], val ? 1 : 0);
 	return count;
 }
 static DEVICE_ATTR_RW(double_tap_enable);
@@ -355,7 +365,7 @@ static ssize_t aod_enable_store(struct device *dev,
 
 	guard(mutex)(&cd->xt_lock);
 	if (kstrtoint(buf, 0, &val) == 0)
-		cd->xt_mode_cur[XT_MODE_AOD_ENABLE] = val ? 1 : 0;
+		WRITE_ONCE(cd->xt_mode_cur[XT_MODE_AOD_ENABLE], val ? 1 : 0);
 	return count;
 }
 static DEVICE_ATTR_RW(aod_enable);
@@ -672,7 +682,7 @@ static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd,
 			switch (d->cmd) {
 			case 0: /* SET_CUR_VALUE */
 			case 7: /* SET_LONG_VALUE */
-				cd->xt_mode_cur[d->mode] = d->data_buf[0];
+				WRITE_ONCE(cd->xt_mode_cur[d->mode], d->data_buf[0]);
 				if (cd->xt_ioctl_log_cnt < 25) {
 					cd->xt_ioctl_log_cnt++;
 					pr_emerg("K70TOUCH: xt_set#%u mode=%u val=%d\n",
@@ -703,7 +713,7 @@ static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd,
 				d->data_len = 4;
 				break;
 			case 6: /* RESET_MODE */
-				cd->xt_mode_cur[d->mode] = cd->xt_mode_def[d->mode];
+				WRITE_ONCE(cd->xt_mode_cur[d->mode], cd->xt_mode_def[d->mode]);
 				break;
 			default:
 				break;
@@ -1148,7 +1158,49 @@ static int goodix_berlin_get_remaining_contacts(struct goodix_berlin_core *cd,
 
 #define GOODIX_BTN_INFO_FOD	0x152 /* 338: Xiaomi stock FOD key event */
 
-static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
+/* IRQ thread only. A rejected contact stays rejected until all fingers lift.
+ * Coordinates are panel pixels, before the Android 10x input conversion.
+ */
+static bool goodix_track_tap(struct goodix_doze_tap *tap, bool allow,
+			     int n, u8 id, u16 x, u16 y, unsigned long now)
+{
+	if (!n) {
+		bool emit = tap->down && tap->eligible && allow &&
+			    time_before_eq(now, tap->deadline);
+
+		tap->down = false;
+		return emit;
+	}
+	if (!tap->down) {
+		tap->down = true;
+		tap->eligible = allow && n == 1;
+		tap->id = id;
+		tap->x = x;
+		tap->y = y;
+		tap->deadline = now + msecs_to_jiffies(300);
+	} else if (!allow || n != 1 || id != tap->id ||
+		   abs((int)x - tap->x) > 48 || abs((int)y - tap->y) > 48 ||
+		   time_after(now, tap->deadline)) {
+		tap->eligible = false;
+	}
+	return false;
+}
+
+static u8 goodix_gesture_mask(struct goodix_berlin_core *cd);
+
+static void goodix_pulse_key(struct goodix_berlin_core *cd, unsigned int key)
+{
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_BOOT_LOG) && key == KEY_GOTO)
+		dev_info_ratelimited(cd->dev, "single tap via %s\n",
+				     cd->gesture_mask ? "firmware" : "Doze");
+	pm_wakeup_event(cd->dev, 1000);
+	input_report_key(cd->input_dev, key, 1);
+	input_sync(cd->input_dev);
+	input_report_key(cd->input_dev, key, 0);
+	input_sync(cd->input_dev);
+}
+
+static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n, bool from_irq)
 {
 	struct goodix_berlin_touch *touch_data =
 			(struct goodix_berlin_touch *)cd->event.data;
@@ -1157,7 +1209,8 @@ static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
 	u8 type, id;
 	int fod_hit = 0;
 	u16 fod_x = 0, fod_y = 0;
-	u16 fod_w = 0;
+	u16 fod_w = 0, tap_x = 0, tap_y = 0;
+	u8 tap_id = U8_MAX;
 
 	for (i = 0; i < n; i++) {
 		t = &touch_data[i];
@@ -1201,6 +1254,9 @@ static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
 					sy = ry / 16;
 				}
 			}
+			tap_x = sx;
+			tap_y = sy;
+			tap_id = sx <= max_px && sy <= max_py ? id : U8_MAX;
 			/* Optical FOD sensor box: location=(596,2758) size=(248,248) center=(720,2882) */
 			if (sx >= 560 && sx <= 880 && sy >= 2720 && sy <= 3040) {
 				fod_hit = 1;
@@ -1229,6 +1285,20 @@ static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
 	input_mt_sync_frame(cd->input_dev);
 	input_sync(cd->input_dev);
 	goodix_update_fod_press(cd, fod_hit, fod_x, fod_y);
+
+	/* Screen-off Doze may last minutes before the first system suspend.
+	 * Never turn a synthetic release during reset/suspend into a tap.
+	 */
+	if (!from_irq) {
+		cd->tap.down = false;
+	} else if (cd->doze_taps) {
+		bool allow = !fod_hit && (!n || tap_id != U8_MAX) &&
+			     vermeer_screen_off() && device_may_wakeup(cd->dev) &&
+			     (goodix_gesture_mask(cd) & GOODIX_GESTURE_SINGLE_TAP_BIT);
+
+		if (goodix_track_tap(&cd->tap, allow, n, tap_id, tap_x, tap_y, jiffies))
+			goodix_pulse_key(cd, KEY_GOTO);
+	}
 }
 
 static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
@@ -1239,6 +1309,7 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 	touch_num = FIELD_GET(GOODIX_BERLIN_TOUCH_COUNT_MASK,
 			      cd->event.hdr.request_type);
 	if (touch_num > GOODIX_BERLIN_MAX_TOUCH) {
+		cd->tap.eligible = false;
 		dev_warn(cd->dev, "invalid touch num %d\n", touch_num);
 		return;
 	}
@@ -1246,14 +1317,17 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 	if (touch_num > 2) {
 		/* read additional contact data if more than 2 touch events */
 		error = goodix_berlin_get_remaining_contacts(cd, touch_num);
-		if (error)
+		if (error) {
+			cd->tap.eligible = false;
 			return;
+		}
 	}
 
 	if (touch_num) {
 		int len = touch_num * GOODIX_BERLIN_TOUCH_SIZE +
 			  GOODIX_BERLIN_CHECKSUM_SIZE;
 		if (!goodix_berlin_checksum_valid(cd->event.data, len)) {
+			cd->tap.eligible = false;
 			pr_emerg("K70TOUCH: touch csum err n=%u len=%d data=%*ph\n",
 				 touch_num, len, min(len, 24), cd->event.data);
 			return;
@@ -1263,7 +1337,7 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 	/* Never serialize normal coordinate reporting behind firmware writes. */
 	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_TOUCH_MODES) && READ_ONCE(cd->palm_enabled))
 		palm_report(cd, cd->event.hdr.request_type & BIT(4));
-	goodix_berlin_report_state(cd, touch_num);
+	goodix_berlin_report_state(cd, touch_num, true);
 }
 
 static void goodix_restore_modes(struct goodix_berlin_core *cd)
@@ -1282,7 +1356,7 @@ static void goodix_restore_modes(struct goodix_berlin_core *cd)
 static int goodix_berlin_request_handle_reset(struct goodix_berlin_core *cd)
 {
 	guard(mutex)(&cd->xt_lock);
-	goodix_berlin_report_state(cd, 0);
+	goodix_berlin_report_state(cd, 0, false);
 	gpiod_set_value_cansleep(cd->reset_gpio, 1);
 	usleep_range(2000, 2100);
 	gpiod_set_value_cansleep(cd->reset_gpio, 0);
@@ -1299,15 +1373,17 @@ static int goodix_berlin_request_handle_reset(struct goodix_berlin_core *cd)
 static u8 goodix_gesture_mask(struct goodix_berlin_core *cd)
 {
 	const s32 *mode = cd->xt_mode_cur;
-	bool fod = mode[XT_MODE_FOD_ENABLE] >= 1 && mode[XT_MODE_FOD_ENABLE] <= 3;
+	s32 state = READ_ONCE(mode[XT_MODE_FOD_ENABLE]);
+	s32 nonui = READ_ONCE(mode[XT_MODE_NONUI]);
+	bool fod = state >= 1 && state <= 3;
 	u8 mask = 0;
 
-	if (mode[XT_MODE_NONUI] == 2)
+	if (nonui == 2)
 		return 0;
-	if (!mode[XT_MODE_NONUI] &&
-	    (mode[XT_MODE_AOD_ENABLE] || (fod && mode[XT_MODE_FOD_ICON])))
+	if (!nonui &&
+	    (READ_ONCE(mode[XT_MODE_AOD_ENABLE]) || (fod && READ_ONCE(mode[XT_MODE_FOD_ICON]))))
 		mask |= GOODIX_GESTURE_SINGLE_TAP_BIT;
-	if (mode[XT_MODE_DOUBLETAP])
+	if (READ_ONCE(mode[XT_MODE_DOUBLETAP]))
 		mask |= GOODIX_GESTURE_DOUBLE_TAP_BIT;
 	if (fod)
 		mask |= GOODIX_GESTURE_FOD_BIT;
@@ -1367,11 +1443,7 @@ static void goodix_resume_gesture(struct goodix_berlin_core *cd)
 		return;
 	}
 
-	pm_wakeup_event(cd->dev, 1000);
-	input_report_key(cd->input_dev, key, 1);
-	input_sync(cd->input_dev);
-	input_report_key(cd->input_dev, key, 0);
-	input_sync(cd->input_dev);
+	goodix_pulse_key(cd, key);
 }
 
 static irqreturn_t goodix_berlin_irq(int irq, void *data)
@@ -1383,7 +1455,13 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
 	 * packet latched for the PM callback, including suspend aborts.
 	 */
 	if (cd->gesture_mask) {
-		pm_wakeup_event(cd->dev, 500);
+		/* The wake IRQ already resumes the system. Only bridge to the
+		 * resume callback once, even if the controller repeats an edge.
+		 */
+		if (!cd->wake_pending) {
+			cd->wake_pending = true;
+			pm_wakeup_event(cd->dev, 250);
+		}
 		return IRQ_HANDLED;
 	}
 
@@ -1428,6 +1506,7 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
 					2 * GOODIX_BERLIN_TOUCH_SIZE +
 					GOODIX_BERLIN_CHECKSUM_SIZE);
 	if (error) {
+		cd->tap.eligible = false;
 		dev_warn_ratelimited(cd->dev,
 				     "failed get event head data: %d\n", error);
 		goto out;
@@ -1448,6 +1527,7 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
 
 	if (!goodix_berlin_checksum_valid((u8 *)&cd->event.hdr,
 					  GOODIX_BERLIN_HEADER_SIZE)) {
+		cd->tap.eligible = false;
 		if (cd->irq_log_cnt < 16) {
 			cd->irq_log_cnt++;
 			pr_emerg("K70TOUCH: hdr csum err: %*ph\n",
@@ -1550,12 +1630,13 @@ static int goodix_berlin_suspend(struct device *dev)
 	cd->suspended = true;
 	palm_report(cd, false);
 	/* Drain the threaded handler before dropping all contacts. */
-	goodix_berlin_report_state(cd, 0);
+	goodix_berlin_report_state(cd, 0, false);
 
 	mask = vermeer_gt9916(cd) && device_may_wakeup(dev) && cd->reset_gpio ?
 		goodix_gesture_mask(cd) : 0;
 	if (mask && !enable_irq_wake(cd->irq)) {
 		if (!goodix_enter_gesture(cd, mask)) {
+			cd->wake_pending = false;
 			cd->gesture_mask = mask;
 			enable_irq(cd->irq);
 			return 0;
@@ -1765,7 +1846,8 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 	}
 
 	dev_set_drvdata(dev, cd);
-	if (vermeer_gt9916(cd) && devm_device_init_wakeup(dev))
+	cd->doze_taps = vermeer_gt9916(cd);
+	if (cd->doze_taps && devm_device_init_wakeup(dev))
 		dev_warn(dev, "cannot enable gesture wakeup\n");
 	goodix_xiaomi_touch_init(cd);
 
