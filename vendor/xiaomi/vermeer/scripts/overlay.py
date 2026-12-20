@@ -137,8 +137,19 @@ def restore_ric(root, read):
     (root / "mi_ric.rc").write_bytes(rc)
 
 
+def charger_monitor(rc):
+    # Keep the explicit charger trigger and the stock service domain.
+    entry = b"service poweroffm64 /vendor/bin/poweroffm64\n    class late_start\n"
+    if rc.count(entry) != 1 or b"on charger\n  start poweroffm64\n" not in rc:
+        raise ValueError("Unexpected OS4 poweroff monitor configuration")
+    return rc.replace(entry, entry + b"    disabled\n")
+
+
 def configure_os402(root, read, props):
     restore_ric(root, read)
+    target = root / "os402-minidump.rc"
+    subprocess.run(["cp", "-a", root / "mi_ric.rc", target], check=True)
+    target.write_bytes(charger_monitor(read("/etc/init/minidump.rc")))
     # Keep the official fingerprint, patch level, radio and recovery properties.
     # Only transplant the Vermeer graphics overrides and board-specific tail.
     target = root / "build.prop"

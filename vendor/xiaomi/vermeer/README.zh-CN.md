@@ -138,7 +138,7 @@ OS4.0.2.0.XNKCNXM 原厂相机后置普通拍照（Sat，`0x8001`）通过同版
 
 ### OS4.0.2.0.XNKCNXM 小米服务
 
-默认 DDK 拆分版从 `/vendor/vm-system/vermeer-btlinux` 启动蓝牙，保留原厂 MiMD、Boot Control、`minetd` 的 init 声明。蓝牙文件沿用 `hal_bluetooth_btlinux_exec` 标签。OS4.0.2.0 的 `mi_ric.rc` 从匹配的 vendor 镜像读取，包含 PowerKeeper 非驻留运行和上传触发规则，实际运行由 ROM 属性控制。
+默认 DDK 拆分版从 `/vendor/vm-system/vermeer-btlinux` 启动蓝牙，保留原厂 MiMD、Boot Control、`minetd` 的 init 声明。蓝牙文件沿用 `hal_bluetooth_btlinux_exec` 标签。OS4.0.2.0 的 `mi_ric.rc` 从匹配的 vendor 镜像读取，包含 PowerKeeper 非驻留运行和上传触发规则，实际运行由 ROM 属性控制。同版 poweroffm64 仅保留 charger 显式启动，普通启动不随 late_start 运行。充电模式仍依赖 ROM 提供对应 SELinux 域。
 
 | 接口 | 生效条件和范围 |
 | --- | --- |

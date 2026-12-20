@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from overlay import configure_init, preserve_boot_control, restore_ric
+from overlay import charger_monitor, configure_init, preserve_boot_control, restore_ric
 from prepare_init_boot import first_stage_fstab
 
 
@@ -14,6 +14,14 @@ SYSTEM = b'system /system erofs ro wait,slotselect,avb=vbmeta_system,logical,fir
 
 
 class RomLayoutTests(unittest.TestCase):
+    def test_charger_monitor(self):
+        rc = (b'on charger\n  start poweroffm64\nservice minidump64 /vendor/bin/minidump64\n'
+              b'  class late_start\nservice poweroffm64 /vendor/bin/poweroffm64\n'
+              b'    class late_start\n    oneshot\n    seclabel u:r:poweroffm64:s0\n')
+        self.assertEqual(charger_monitor(rc), rc.replace(b'    oneshot', b'    disabled\n    oneshot'))
+        with self.assertRaises(ValueError):
+            charger_monitor(rc.replace(b'on charger', b'on boot'))
+
     def test_ric_requires_both_stock_actions(self):
         rc = (b'service mi_ric_run_nonresident /vendor/bin/MI_RIC -r 1\n'
               b'service mi_ric_upload /vendor/bin/MI_RIC -u\n')
