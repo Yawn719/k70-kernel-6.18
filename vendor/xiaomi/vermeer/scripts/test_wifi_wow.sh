@@ -131,6 +131,180 @@ static int ath12k_mhi_set_state(struct ath12k_pci *ap, enum ath12k_mhi_state sta
 C
 sed -n '/^static int ath12k_mhi_pm(/,/^}/p' drivers/net/wireless/ath/ath12k/mhi.c
 cat <<'C'
+#include <stddef.h>
+#include <errno.h>
+#define container_of(p, t, field) ((t *)((char *)(p) - offsetof(t, field)))
+#define cmpxchg(p, o, n) __sync_val_compare_and_swap(p, o, n)
+enum { NOTIFY_DONE, NOTIFY_OK, NETEVENT_NEIGH_UPDATE, AF_INET6, NTF_ROUTER = 128,
+       NUD_FAILED = 32 };
+struct wiphy { int queued; };
+struct wiphy_work { int pending; };
+struct wireless_dev { struct wiphy *wiphy; };
+struct net_device { struct wireless_dev *ieee80211_ptr; };
+struct neigh_table { int family; };
+struct neighbour { struct net_device *dev; struct neigh_table *tbl; int flags, nud_state, dead; };
+struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); };
+static int registration, registered;
+#define netdev_info(...) ((void)0)
+#define lockdep_assert_wiphy(w) ((void)0)
+#define register_netevent_notifier(nb) (registered = !registration, registration)
+#define unregister_netevent_notifier(nb) (registered = 0)
+#define wiphy_work_queue(w, work) ((w)->queued++, (work)->pending = 1)
+#define wiphy_work_cancel(w, work) do { assert(!registered); (work)->pending = 0; } while (0)
+C
+sed -n '/^struct vermeer_wifi_monitor {/,/^};/p' include/linux/vermeer_wifi.h
+sed -n '/^static int vermeer_wifi_neigh_event(/,/^EXPORT_SYMBOL_GPL(vermeer_wifi_monitor_stop)/p' drivers/platform/xiaomi/vermeer/wifi.c
+cat <<'C'
+static void test_router_monitor(void)
+{
+        struct wiphy w = {};
+        struct wireless_dev wd = { &w };
+        struct net_device dev = { &wd }, other = {};
+        struct neigh_table tbl = { AF_INET6 };
+        struct neighbour n = { &other, &tbl, NTF_ROUTER, NUD_FAILED };
+        struct wiphy_work work = {};
+        struct vermeer_wifi_monitor mon = {};
+
+        registration = -1;
+        vermeer_wifi_monitor_start(&mon, &dev, &work);
+        assert(!mon.netdev && !registered);
+        registration = 0;
+        jiffies = ~0UL - HZ;
+        vermeer_wifi_monitor_start(&mon, &dev, &work);
+        assert(registered);
+#define update() mon.nb.notifier_call(&mon.nb, NETEVENT_NEIGH_UPDATE, &n)
+        assert(!mon.nb.notifier_call(&mon.nb, 0, NULL));
+        assert(!update());
+        n.dev = &dev;
+        tbl.family = 0;
+        assert(!update());
+        tbl.family = AF_INET6;
+        n.flags = 0;
+        assert(!update());
+        n.flags = NTF_ROUTER;
+        n.nud_state = 0;
+        assert(!update() && !w.queued);
+        n.nud_state = NUD_FAILED;
+        n.dead = 1;
+        assert(!update());
+        n.dead = 0;
+        radio.wake = true;
+        assert(update() && w.queued == 1 && radio.hold == 1000);
+        radio.wake = false;
+        radio.hold = 0;
+        jiffies += 60 * HZ - 1;
+        assert(!update());
+        jiffies++;
+        assert(update() && w.queued == 2 && !radio.hold);
+        vermeer_wifi_monitor_stop(&mon);
+        assert(!registered && !work.pending && !mon.netdev);
+        vermeer_wifi_monitor_start(&mon, &dev, &work);
+        assert(update());
+        vermeer_wifi_monitor_stop(&mon);
+#undef update
+}
+
+#define WOW_REASON_CSA_EVENT 1
+#define rcu_read_lock() ((void)0)
+#define rcu_read_unlock() ((void)0)
+struct mock_vif { struct ieee80211_vif *vif; };
+struct mock_link { bool is_created, is_up; struct mock_vif *ahvif; };
+struct mock_base { struct device *dev; struct mock_link *link; };
+#define ath12k_mac_get_arvif_by_vdev_id(ab, id) ((ab)->link)
+static void csa_event(struct mock_base *ab, unsigned int id)
+{
+        struct { unsigned int vdev_id; } arg = {id};
+        struct mock_link *arvif;
+
+        switch (WOW_REASON_CSA_EVENT) {
+C
+sed -n '/case WOW_REASON_CSA_EVENT:/,/case WOW_REASON_AP_ASSOC_LOST:/{ /case WOW_REASON_AP_ASSOC_LOST:/!p; }' drivers/net/wireless/ath/ath12k/wmi.c
+cat <<'C'
+        }
+}
+static void test_csa(void)
+{
+        struct ieee80211_vif sta = { .type = NL80211_IFTYPE_STATION };
+        struct mock_vif vif = { &sta };
+        struct mock_link link = { true, false, &vif };
+        struct device dev = { true, true };
+        struct mock_base ab = { &dev, &link };
+
+        csa_event(&ab, 0);
+        link.is_up = true;
+        csa_event(&ab, 64);
+        sta.p2p = true;
+        csa_event(&ab, 0);
+        assert(!dev.hold);
+        sta.p2p = false;
+        csa_event(&ab, 0);
+        assert(dev.hold == 4500);
+}
+
+struct ath12k { struct base *ab; };
+struct ath12k_hw { struct ath12k *ar; };
+struct ieee80211_hw { struct ath12k_hw *ah; };
+#define ath12k_hw_to_ah(hw) ((hw)->ah)
+#define ath12k_ah_to_ar(ah, i) ((ah)->ar)
+#define ath12k_warn(...) ((void)0)
+#define test_bit(...) 0
+#define test_and_set_bit(...) 0
+#define queue_work(...) (resets++)
+static int resets, pos;
+static char fail_at, undo_fail, calls[32];
+static int step(char c)
+{
+        calls[pos++] = c;
+        calls[pos] = 0;
+        return c == fail_at ? -EBUSY : c == undo_fail ? -EIO : 0;
+}
+#define ath12k_wow_cleanup(ar) step('c')
+#define ath12k_wow_set_wakeups(ar, wow) step('W')
+#define ath12k_wow_protocol_offload(ar, enable) step((enable) ? 'P' : 'p')
+#define ath12k_mac_wait_tx_complete(ar) step('T')
+#define ath12k_wow_set_hw_filter(ar) step('F')
+#define ath12k_wow_clear_hw_filter(ar) step('f')
+#define WMI_STA_KEEPALIVE_INTERVAL_DEFAULT 30
+#define WMI_STA_KEEPALIVE_INTERVAL_DISABLE 0
+#define ath12k_wow_set_keepalive(ar, method, interval) step((interval) ? 'K' : 'k')
+#define ath12k_wow_enable(ar) step('E')
+#define ath12k_hif_irq_disable(ar) ((void)0)
+#define ath12k_hif_ce_irq_disable(ar) ((void)0)
+#define ath12k_hif_irq_enable(ar) ((void)0)
+#define ath12k_hif_ce_irq_enable(ar) ((void)0)
+#define ath12k_hif_suspend(ar) step('S')
+#define ath12k_wow_wakeup(ar) step('A')
+#define ath12k_wow_nlo_cleanup(ar) step('n')
+C
+sed -n '/^int ath12k_wow_op_suspend(/,/^}/p' drivers/net/wireless/ath/ath12k/wow.c
+cat <<'C'
+static void test_rollback(void)
+{
+        struct base ab = {1};
+        struct ath12k ar = {&ab};
+        struct ath12k_hw ah = {&ar};
+        struct ieee80211_hw hw = {&ah};
+        const char *cases[] = {"cWnc", "cWPpnc", "cWPTpnc", "cWPTFfpnc",
+                               "cWPTFKkfpnc", "cWPTFKEkfpnc", "cWPTFKESAkfpnc"};
+
+        board = true;
+        for (int i = 0; i < ARRAY_SIZE(cases); i++) {
+                pos = 0;
+                fail_at = "WPTFKES"[i];
+                assert(ath12k_wow_op_suspend(&hw, NULL) == -EBUSY);
+                assert(!strcmp(calls, cases[i]) && !resets);
+        }
+        pos = 0;
+        fail_at = 'K';
+        undo_fail = 'f';
+        assert(ath12k_wow_op_suspend(&hw, NULL) == -EIO);
+        assert(!strcmp(calls, cases[4]) && resets == 1);
+        board = false;
+        pos = 0;
+        assert(ath12k_wow_op_suspend(&hw, NULL) == 1);
+        assert(!strcmp(calls, "cWPTFKfpc") && resets == 1);
+}
+
 int main(void)
 {
         struct ieee80211_vif vif = { .cfg.assoc = true, .addr = {2,1,2,3,4,5} };
@@ -142,6 +316,9 @@ int main(void)
         struct ath12k_pci ap = {&ctrl, &ab};
 
         test_handshake_retry();
+        test_router_monitor();
+        test_csa();
+        test_rollback();
         assert(vermeer_wifi_sta_patterns(&vif, &wow, p, frames, 1) == 0);
 #define filters() vermeer_wifi_sta_patterns(&vif, &wow, p, frames, 2)
         assert(filters() == 2);
