@@ -12,6 +12,11 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## guest10 分段固件回归检查
+
+- `69762843cf4e` 用合成的 OS4 分段固件运行实际 MDT 解析、加载及固定来宾的预留区写入代码。逐字节检查 4 MiB 区域，覆盖非零初始内容、分段间隙和尾部填充，并验证第 2 段截断或清零区越过元数据边界 1 字节时拒绝加载。主机 129 项测试和专项检查、11 项 ASan 和 UBSan 测试、8 项 QEMU ARM64 测试通过。同版 OTA 的独立布局对照在主机及 QEMU ARM64 下均一致。
+- 再次只读核对 A 槽启动计数 191，认证状态未变。当前内核日志中认证时段的记录已被覆盖，SCM 跟踪事件未开启。未确认已有的持久化启动日志来自这次启动。上述检查只验证交接前的内容，不能确定 RM 拒绝原因。未修改内核或重新刷机。
+
 ## guest10 实机复测
 
 - 国行 OS4.0.2.0.XNKCNXM、A 槽启动计数 191，运行内核 Build ID 与 guest10 Debug 一致。qcrosvm 使用 run_backend_v2。固件由 ueventd 回退加载，交接前回读匹配，未发生写入超时。开机约 4.644 秒时 RM 拒绝 VM_AUTH_IMAGE，返回校验错误 8。认证阶段的通知与后续状态查询均确认来宾初始化失败。复位和 GET_LOG 请求仍未实现，保留 VMID。qcrosvm 在设置固件名阶段退出，qvirtmgr 仍运行。
