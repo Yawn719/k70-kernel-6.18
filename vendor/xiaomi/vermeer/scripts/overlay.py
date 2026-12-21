@@ -7,6 +7,7 @@ import os
 from functools import partial
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -20,6 +21,34 @@ BOARD = Path(__file__).resolve().parents[1]
 ASSETS = BOARD.parents[2] / "vermeer-assets"
 COMPOSER3_SHA256 = "576ea1d57b2bee12dc0613430e56d8a53fbb12036517b71d7b85c3f5d4607049"
 DISPLAYFEATURE_SHA256 = "6a03f2c06d4a653a0740f8f240bb90e841a623eb14bb97282a91fec325545cf4"
+NATIVE_DISPLAY_SHA256 = "b7ad33342b4e885fa94dd1567e76504ebed9643d42e4ef7ebe9df0d4d4f4d241"
+NATIVE_DISPLAY_FIXED_SHA256 = "0e6ed4967f4f9f5e3d19dcbbc37af7a3046d8d7e7d80dd55d07db4cc22ba5d14"
+
+
+def split_frame_history_lock(data):
+    """Keep ANGLE queuePresent out of the updateTexImage critical section."""
+    if hashlib.sha256(data).hexdigest() != NATIVE_DISPLAY_SHA256:
+        raise ValueError("Unexpected Route-B libnativedisplay.so")
+    # LegacySurfaceTexture inherits ConsumerBase at offset zero. Its listener
+    # mutex (+0x30) is released before dispatching callbacks. Unlike the main
+    # mutex (+0x80) it is never held across GL calls. Move the entire history
+    # and disconnect bookkeeping together. The shared frame number at +0x128
+    # is a standalone aligned 64-bit LDR/STR on both paths in this arm64 ELF.
+    result = bytearray(data)
+    for lock, unlock in (
+        (0x1ae28, 0x1afe0),  # onDisconnect
+        (0x1b27c, 0x1b2c4),  # addAndGetFrameTimestamps
+        (0x1b304, 0x1b4a0),  # updateFrameTimestamps
+    ):
+        # ADD X0, Xn, #mutex_offset. Preserve X0 (entry) / X19 (exit).
+        for site, reg in ((lock, 0), (unlock, 19)):
+            add = 0x91000000 | (reg << 5)
+            if struct.unpack_from("<I", data, site)[0] != (add | (0x80 << 10)):
+                raise ValueError("Unexpected LegacySurfaceTexture mutex address")
+            struct.pack_into("<I", result, site, add | (0x30 << 10))
+    if hashlib.sha256(result).hexdigest() != NATIVE_DISPLAY_FIXED_SHA256:
+        raise ValueError("Unexpected frame history patch output")
+    return bytes(result)
 
 
 def install_prebuilt_service(root, source, target_name, marker, bundled_rel, expected_digest, label):
@@ -564,6 +593,8 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
         snpe = root / "lib64" / SNPE_LIB
         snpe.write_bytes(disable_snpe_spin(snpe.read_bytes()))
         if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
+            display = root / "libnativedisplay.so"
+            display.write_bytes(split_frame_history_lock(display.read_bytes()))
             install_aod(root, aod)
             allocator = root / 'allocator-service'
             allocator.write_bytes(allow_hdr_video(allocator.read_bytes()))

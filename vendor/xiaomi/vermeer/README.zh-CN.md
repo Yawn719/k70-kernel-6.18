@@ -110,6 +110,12 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 `before_bind_ms` 包含启动请求到应用绑定前的全部时间，`bind_ms` 是绑定耗时。`main_cpu_ms` 是主线程实际执行时间，其中 `little_cpu_ms` 是在 CPU 0–2 执行的部分。`ready_ms` 是主线程可运行但尚未获得 CPU 的时间。调度统计会跨越多个启动阶段，不能和阶段耗时相加。对照时保持应用编译状态、温度和前台条件一致。
 
+### 短视频切换与 SurfaceTexture
+
+OS4.0.2.0.XNKCNXM 的 DDK 构建在打包时处理现有覆盖层中的 `/libnativedisplay.so`，沿用原有的 `/system/lib64/libnativedisplay.so` 绑定挂载与标签。只有匹配输入 SHA-256 的 ARM64 库可用。构建与 `verify-boot` 都核对结果。更换 ROM 或图形库后需重新检查 ConsumerBase 的锁布局和回调顺序。
+
+在已授权设备上用 `adb shell sha256sum /system/lib64/libnativedisplay.so` 对照 [overlay.py](scripts/overlay.py) 的 `NATIVE_DISPLAY_FIXED_SHA256`。检查多次线程快照中是否同时出现输出线程从 `QueuePresentKHR` 进入 `addAndGetFrameTimestamps` 等锁，以及渲染线程从 `updateTexImage` 进入 `GL_EGLImageTargetTexture2DOES` 等 ANGLE 全局锁。复测还需覆盖相机预览、TextureView、视频切换与断开重连。安装 `qemu-aarch64` 和带静态 libc 的 `aarch64-linux-gnu-gcc` 后，`check-vermeer` 会运行双线程测试，模拟 ANGLE 与纹理锁的竞争。
+
 ### 显示合成和滑动诊断
 
 当 EGL 为 ANGLE、Vulkan 为 Freedreno 且 HWUI 启用 Vulkan 时，init 保留显式的 `debug.renderengine.backend`。系统与 vendor 版本同时为 `OS4.0.2.0.XNKCNXM` 时，默认设置 `debug.renderengine.graphite_desktop_optin=true`，用 `backend=default` 让该版 SurfaceFlinger 选择 Vulkan Graphite。其他版本继续使用 `skiavkthreaded`，避免切换到曾在纹理预热时退出的 GL 后端。要明确选回 Vulkan Ganesh，在 init 选择后端之前指定 `debug.renderengine.backend=skiavkthreaded`。

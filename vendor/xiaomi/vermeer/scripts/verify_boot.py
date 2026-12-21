@@ -12,7 +12,7 @@ from camera_compat import (P010_SHA256, WIDE_FIXED, EIS_SHA256, LIBRARIES, OPENC
                            SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
-from overlay import migt_init, charger_monitor, perf_ready_action, read_vendor_file
+from overlay import NATIVE_DISPLAY_FIXED_SHA256, migt_init, charger_monitor, perf_ready_action, read_vendor_file
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                ota_fstab, parse_cpio, read_init_boot, require_init, same_ksu_kmi)
@@ -77,7 +77,7 @@ def verify_slotselect(data):
         raise ValueError(f"Missing A/B entries: {sorted(required - seen)}")
 
 
-def verify_camera_compat(overlay, out, vendor_image=None):
+def verify_overlay_compat(overlay, out, vendor_image=None):
     if overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
         snpe = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + SNPE_LIB, overlay])
         if hashlib.sha256(snpe).hexdigest() != SNPE_FIXED_SHA256:
@@ -86,6 +86,9 @@ def verify_camera_compat(overlay, out, vendor_image=None):
     if OS402.encode() not in props.splitlines():
         return
     if vendor_image and overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
+        display = read_vendor_file(overlay, "/libnativedisplay.so")
+        if hashlib.sha256(display).hexdigest() != NATIVE_DISPLAY_FIXED_SHA256:
+            raise ValueError("Unexpected OS4 LegacySurfaceTexture frame history lock")
         if read_vendor_file(overlay, "/os402-minidump.rc") != charger_monitor(
                 read_vendor_file(vendor_image, "/etc/init/minidump.rc")):
             raise ValueError("Unexpected OS4 minidump.rc overlay")
@@ -250,7 +253,7 @@ def main():
     dtb, overlay = boot_dtb(args.dtb, bool(args.stock_init)), args.overlay.read_bytes()
     config = read([args.out / ".config"])
     verify_overlay_capacity(config, len(overlay))
-    verify_camera_compat(args.overlay, args.out, args.vendor_image)
+    verify_overlay_compat(args.overlay, args.out, args.vendor_image)
     if (config.get("CONFIG_LOGO", "n") != "n" or config.get("CONFIG_FONT_8x16") != "y" or
             b"VERMEER   /   KERNEL BOOT LOG\0" not in kernel):
         raise ValueError("Missing Vermeer boot log or unexpected kernel logo")
