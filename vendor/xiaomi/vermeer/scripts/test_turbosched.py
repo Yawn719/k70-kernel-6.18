@@ -186,13 +186,15 @@ static struct device mock_device;
 #define atomic_cmpxchg(p,a,b) __sync_val_compare_and_swap(p,a,b)
 #define gunyah_rm_get_hyp_resources(r,v,p) (scenario == RESOURCES ? -EBADMSG : 0)
 #define kfree free
+#define cpusys_wait_run() 0
+#define cpusys_boot_complete(r) ((void)0)
 #define set_time_base() do { if (scenario == CANCEL) requested = ABANDONED; if (scenario == RESET) guest_state = GUEST_FAILED; } while (0)
 #define gunyah_rm_vm_start(r,v) (++starts, scenario == START ? -EIO : 0)
 #define qcom_scm_pas_shutdown(p) (assert(!legacy), ++stops, scenario == SHUTDOWN)
 #define pr_err(...) ((void)0)
 #define pr_info(...) ((void)0)
 #define complete(c) (++finished)
-''' + extract('cpusys_vm.c', 'static int start_guest(', 'static ssize_t boot_guestvm_store(')
+''' + extract('cpusys_vm.c', 'static int start_guest(', 'void cpusys_abandon(')
         run_c(code + r'''
 int main(void)
 {
@@ -202,7 +204,8 @@ int main(void)
         requested = PREPARING;
         starts = stops = frees = finished = 0;
         start_guest(NULL);
-        assert(!registered && finished == 1);
+        assert(registered == (legacy && scenario == OK) && finished == 1);
+        registered = 0;
         assert((scenario == OK) == (result == 0));
         assert(starts == (scenario == OK || scenario == START));
         assert(stops == (scenario >= AUTH));
@@ -912,6 +915,142 @@ int main(void)
 }
 ''')
 
+    def test_cpusys_device(self):
+        run_c(r'''
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <string.h>
+#include <sys/ioctl.h>
+struct file {};
+struct inode {};
+struct file_operations {
+    long (*unlocked_ioctl)(struct file *, unsigned, unsigned long);
+    int (*release)(struct inode *, struct file *);
+};
+struct miscdevice { int minor; char *name; const struct file_operations *fops; int mode; };
+#define MISC_DYNAMIC_MINOR 255
+#define misc_register(m) (assert((m)->mode == 0600 && !strcmp((m)->name,"gunyah")),0)
+#define __user
+#define copy_from_user(dst,src,n) ((src) ? (memcpy(dst,src,n),0) : 1)
+static int uid, mock_fd, abandon, error, interrupted, launch;
+#define uid_eq(a,b) (uid == 0)
+#define anon_inode_getfd(n,ops,p,f) (assert((f) == (O_RDWR | O_CLOEXEC) && (ops)->unlocked_ioctl),mock_fd)
+typedef int atomic_t;
+#define ATOMIC_INIT(x) x
+#define atomic_read(p) (*(p))
+#define atomic_set(p,x) (*(p) = (x))
+#define atomic_cmpxchg(p,a,b) __sync_val_compare_and_swap(p,a,b)
+#define DECLARE_COMPLETION(c) int c
+#define complete(c) (++*(c))
+#define complete_all(c) (++*(c))
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x,v) ((x) = (v))
+#define cpusys_abandon() (++abandon)
+#define wait_for_completion_timeout(p,t) wait_mock(p)
+#define wait_for_completion_interruptible(p) (interrupted ? -EINTR : (assert(*(p)),0))
+static int wait_mock(int *);
+static int cpusys_prepare(void);
+''' + (BOARD / 'cpusys_device.c').read_text().split('#include "cpusys_device.h"')[1] + r'''
+#define VM(cmd,arg) vm_ioctl(NULL,cmd,(unsigned long)(arg))
+#define RUN() vcpu_ioctl(NULL,GH_VCPU_RUN,0)
+static char fw[16] = "cpusys_vm";
+static int cpusys_prepare(void)
+{
+    if (error) cpusys_boot_complete(error);
+    return 0;
+}
+static int wait_mock(int *gate)
+{
+    if (gate == &prepared && !error && !abandon) {
+        assert(!transition(CREATED,LOADING));
+        assert(transition(LOADING,PREPARED));
+        complete(&prepared);
+    }
+    if (gate == &run && launch) {
+        assert(VM(GH_GET_VCPUS,0) == 1);
+        assert(VM(GH_CREATE_VCPU,1) == -EINVAL);
+        mock_fd = -EMFILE;
+        assert(VM(GH_CREATE_VCPU,0) == -EMFILE);
+        mock_fd = 7;
+        assert(VM(GH_CREATE_VCPU,0) == 7);
+        assert(VM(GH_CREATE_VCPU,0) == -EAGAIN);
+        vm_release(NULL,NULL);
+        if (launch == 2) vcpu_release(NULL,NULL);
+        else {
+            interrupted = 1;
+            assert(RUN() == -EINTR);
+            interrupted = 0;
+        }
+    }
+    return *gate;
+}
+int main(void)
+{
+    assert(!cpusys_device_register());
+    assert(GH_CREATE_VM == 0xb201 && GH_SET_FW_NAME == 0x4010b241 &&
+           GH_GET_VCPUS == 0xb243 && GH_CREATE_VCPU == 0xb240 && GH_VCPU_RUN == 0xb280);
+    uid = 1;
+    assert(control_ioctl(NULL,GH_CREATE_VM,0) == -EPERM);
+    assert(VM(GH_SET_FW_NAME,fw) == -EPERM && RUN() == -EPERM);
+    uid = 0;
+    assert(control_ioctl(NULL,0,0) == -ENOTTY && VM(0,0) == -ENOTTY);
+    mock_fd = -EMFILE;
+    assert(control_ioctl(NULL,GH_CREATE_VM,0) == -EMFILE && state == FREE);
+    mock_fd = 6;
+    assert(control_ioctl(NULL,GH_CREATE_VM,0) == 6);
+    assert(control_ioctl(NULL,GH_CREATE_VM,0) == -EBUSY);
+    assert(VM(GH_GET_VCPUS,0) == -EAGAIN && VM(GH_CREATE_VCPU,0) == -EAGAIN);
+    assert(VM(GH_SET_FW_NAME,0) == -EFAULT);
+    fw[9] = 'x';
+    assert(VM(GH_SET_FW_NAME,fw) == -EINVAL);
+    fw[9] = 0;
+    vm_release(NULL,NULL);
+    assert(state == FREE);
+    state = CREATED;
+    error = -EINVAL;
+    assert(VM(GH_SET_FW_NAME,fw) == -EINVAL && state == FAILED);
+    assert(VM(GH_SET_FW_NAME,fw) == -EALREADY);
+    state = CREATED;
+    error = prepared = 0;
+    abandon = 1;
+    assert(VM(GH_SET_FW_NAME,fw) == -ETIMEDOUT && abandon == 2);
+    assert(cpusys_wait_run() == -ECANCELED);
+    abandon = 0;
+    state = CREATED;
+    assert(!VM(GH_SET_FW_NAME,fw));
+    vm_release(NULL,NULL);
+    assert(state == FAILED && run);
+    for (launch = 0; launch <= 4; launch++) {
+        state = LOADING;
+        boot_error = prepared = run = stopped = 0;
+        int rc = cpusys_wait_run();
+        if (!launch || launch == 2) {
+            assert(rc == -ECANCELED && state == FAILED);
+            continue;
+        }
+        assert(!rc && state == RUN_REQUESTED && run == 1 && !stopped);
+        if (launch >= 3) {
+            cpusys_guest_exited();
+            assert(state == EXIT_PENDING && !stopped);
+        }
+        cpusys_boot_complete(launch == 3 ? -EIO : 0);
+        if (launch == 4) {
+            assert(state == EXITED && stopped && !RUN());
+            continue;
+        }
+        if (launch == 3) {
+            assert(RUN() == -EIO && stopped);
+            continue;
+        }
+        assert(state == RUNNING && !stopped);
+        cpusys_guest_exited();
+        assert(state == EXITED && stopped && !RUN() && run == 1);
+    }
+}
+''')
+
     def test_guest_loader_registration(self):
         code = r'''
 #include <assert.h>
@@ -925,7 +1064,9 @@ struct auxiliary_device_id {};
 struct kobject {};
 struct resource {};
 static struct kobject dir_obj;
-static int board, scm, valid, create_error, puts_count, files;
+static int board, scm, valid, create_error, puts_count, files, legacy, misc;
+#define vermeer_legacy_rm() legacy
+#define cpusys_device_register() (misc++, create_error)
 static void *rm, *platform_data;
 #define of_machine_is_compatible(s) (board && !strcmp(s, "xiaomi,vermeer"))
 #define qcom_scm_is_available() scm
@@ -953,6 +1094,11 @@ int main(void)
     assert(cpusys_probe(&dev, NULL) == -ENOMEM && puts_count == 1);
     create_error = 0;
     assert(!cpusys_probe(&dev, NULL) && rm == &dev && files == 2 && puts_count == 1);
+    legacy = 1;
+    create_error = -EBUSY;
+    assert(cpusys_probe(&dev, NULL) == -EBUSY && misc == 1 && files == 2 && puts_count == 2);
+    create_error = 0;
+    assert(!cpusys_probe(&dev, NULL) && misc == 2 && files == 2);
 }
 ''')
 
@@ -1120,11 +1266,14 @@ typedef int atomic_t;
 #define CPUSYS_VMID 50
 #define NOTIFY_DONE 0
 #define GUNYAH_RM_NOTIFICATION_VM_STATUS 1
+#define GUNYAH_RM_NOTIFICATION_VM_EXITED 2
+#define cpusys_guest_exited() ((void)0)
 enum { GUNYAH_RM_VM_STATUS_READY = 2, GUNYAH_RM_VM_STATUS_INIT_FAILED = 8,
        GUNYAH_RM_VM_STATUS_EXITED, GUNYAH_RM_VM_STATUS_RESETTING,
        GUNYAH_RM_VM_STATUS_RESET, GUNYAH_RM_VM_STATUS_RESET_FAILED };
 struct notifier_block {};
 struct gunyah_rm_vm_status_payload { int vmid, vm_status, os_status, app_status; };
+struct gunyah_rm_vm_exited_payload { int vmid; };
 #include <stdlib.h>
 #define smp_store_release(p,v) (*(p) = (v))
 typedef unsigned char u8;
@@ -1243,5 +1392,13 @@ int main(void)
         vm_event(NULL, 1, &msg);
         assert(guest_state == GUEST_FAILED && vm_status == i);
     }
+    struct gunyah_rm_vm_exited_payload exit_msg = {49};
+    guest_state = GUEST_READY;
+    vm_event(NULL, GUNYAH_RM_NOTIFICATION_VM_EXITED, &exit_msg);
+    assert(guest_state == GUEST_READY);
+    exit_msg.vmid = 50;
+    vm_event(NULL, GUNYAH_RM_NOTIFICATION_VM_EXITED, &exit_msg);
+    assert(guest_state == GUEST_FAILED && vm_status == GUNYAH_RM_VM_STATUS_EXITED);
+    assert(!os_status && !app_status);
 }
 ''')
