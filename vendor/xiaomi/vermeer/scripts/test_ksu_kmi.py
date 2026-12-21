@@ -49,7 +49,7 @@ class RecoveryKernelSuTest(unittest.TestCase):
         cls.patcher = Path(tmp.name) / 'patch-boot'
         fdt = BOARD.parents[2] / 'scripts/dtc/libfdt'
         sources = [fdt / f'{name}.c' for name in ('fdt', 'fdt_ro', 'fdt_rw', 'fdt_wip')]
-        subprocess.run(['cc', '-I', fdt, BOARD / 'scripts/patch_boot.c', *sources, '-o', cls.patcher], check=True)
+        subprocess.run(['cc', '-I', fdt, BOARD / 'scripts/native/patch_boot.c', *sources, '-o', cls.patcher], check=True)
 
     def make_module(self, path, release):
         # The matching decoy precedes the real entry to catch whole-file scans.

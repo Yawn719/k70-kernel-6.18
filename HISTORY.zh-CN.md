@@ -20,6 +20,9 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 
 ## 日常调度、图形和录像（尚未提交）
 
+- 将 `camera_compat.py` 中五类二进制/配置补丁迁移到 `camera_patch.c`。C helper 按指令或文本模式定位分配器、QNN 清理分支、SNPE 超时写入、相机 HAL 路由和 Sat `FeatureMask`，再计算相对分支距离，避免依赖固定文件偏移。Python 仍校验原始和结果 SHA-256，构建依赖已加入该 C 源文件。`make -f build.mk check-vermeer` 通过 138 项主机测试和规则检查，未进行实机录像或性能回归。
+- 将需要编译的补丁工具集中到 `vendor/xiaomi/vermeer/scripts/native/`，保留 Python 构建入口和原有测试发现路径。同步更新镜像构建依赖及 KernelSU KMI 测试的编译路径。
+
 - OS4.0.2.0.XNKCNXM 的后置 HDR10+ 4K/30 原厂分配器拒绝 P010 `usage=0x10000040430322`，导致编码视频流无帧。覆盖层只对白名单 usage 放行线性 P010，恢复 `enablePreviewFusion`，并关闭 DXG、CMS 传感器模式切换阈值。LDC 增加输入快照和大帧三 stripe 并行处理。此前只读复现还观察到跨镜头后 SOF 停止，当前修改已完成主机验证，尚未刷机复测，因此录像连续性和实际停帧修复仍未实机确认。
 
 - 对照 OS4.0.2.0.XNKCNXM 的 Kalama 启动脚本，`b26bf6b20894` 的启动投票接口未提供脚本做除法所需的两个迁移节点。补齐双边界百分比读写，将其用于 `c3285778e392` 的 WALT 唤醒容量判断，保留早期 cpuset 和启动信号兜底。`4d58a4d48f6a` 的 Metis 在提频前发布提示，带宽请求失败时可能仍保留需显式撤销的提示。改为成功后再发布。

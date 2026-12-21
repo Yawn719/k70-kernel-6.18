@@ -32,25 +32,28 @@ WIDE_FIXED = 'wideBinningModeSwitchThre=0:3.5:2.5:360:420|0:420:360:485:525'
 
 ALLOCATOR_SHA256 = '5773564d1d211ff34d1f668f10324fad894a55cdd54846e3ffcba224998d5f1e'
 P010_SHA256 = '0c562be8a555f6fbd9219f737c9f48b4b974c60a1e40680e30b34835b72f51f5'
-HDR_VIDEO_USAGE = 0x10000040430322
+PATCHER = Path(__file__).with_name('native') / 'camera_patch.c'
+
+
+def _binary_patch(data, mode):
+    """Run the C patcher, which locates ARM64 instructions instead of file offsets."""
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = root / 'input.bin'
+        output = root / 'output.bin'
+        executable = root / 'camera-patch'
+        source.write_bytes(data)
+        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Werror',
+                        str(PATCHER), '-o', str(executable)], check=True)
+        subprocess.run([executable, mode, source, output], check=True)
+        return output.read_bytes()
 
 
 def allow_hdr_video(data):
     """Route only the observed OS4 HDR recording usage to linear P010."""
     if hashlib.sha256(data).hexdigest() != ALLOCATOR_SHA256:
         raise ValueError('Unexpected Route-B allocator')
-    result = bytearray(data)
-    # Text VA = file offset + 0x1000. Reuse the informational logging
-    # block for two comparisons. Protected requests retain their layout.
-    result[0x18684:0x18688] = bytes.fromhex('3b057037')  # tbnz w27, #14, 0x19728
-    # Only redirect the format == 0x36 branches. Leave NV21 unchanged.
-    result[0x18698:0x1869c] = bytes.fromhex('40030054')  # allocate -> 0x19700
-    result[0x1906c:0x19070] = bytes.fromhex('20b5ff54')  # isSupported -> 0x19710
-    # ldr x9, 0x19720; cmp usage, x9; b.ne reject; b layout
-    result[0x18700:0x18720] = bytes.fromhex(
-        '09010058 7f0309eb e1fcff54 07000014 '  # x27, reject 0x196a4, layout 0x19728
-        '89000058 bf0009eb 014b0054 59020014')  # x5, reject 0x1a078, layout 0x1a080
-    result[0x18720:0x18728] = HDR_VIDEO_USAGE.to_bytes(8, 'little')
+    result = _binary_patch(data, 'allocator')
     if hashlib.sha256(result).hexdigest() != P010_SHA256:
         raise ValueError('Unexpected HDR video allocator output')
     return bytes(result)
@@ -64,10 +67,12 @@ YUV_HDR_SHA256 = '36af97efb3e5be93e17dc3cfce08ecd988d0fc634dc082c02e394c86605a49
 def use_sat_yuv_hdr(config):
     # Only the stock MIUI Sat entry (0x8001) has 0x1f6. Clear RAW HDR
     # (bit 7), keeping YUV HDR (bit 4), HDR-SR and the stream list intact.
-    raw = b'"FeatureMask" : 502,'
-    if hashlib.sha256(config).hexdigest() != STREAM_SHA256 or config.count(raw) != 1:
+    if hashlib.sha256(config).hexdigest() != STREAM_SHA256:
         raise ValueError('Unexpected OS4 camera stream configuration')
-    result = config.replace(raw, b'"FeatureMask" : 374,')
+    try:
+        result = _binary_patch(config, 'sat-hdr')
+    except subprocess.CalledProcessError as exc:
+        raise ValueError('Unexpected OS4 camera stream configuration') from exc
     if hashlib.sha256(result).hexdigest() != YUV_HDR_SHA256:
         raise ValueError('Unexpected OS4 Sat YUV HDR configuration')
     return result
@@ -106,15 +111,16 @@ def qnn_input(vendor_image):
 
 
 def fix_hdr_cleanup(library):
-    # OS4.0.2.0 RAW HDR: the final release already owns the lock at 0x5510.
+    # OS4.0.2.0 RAW HDR: the final release already owns the lock.
     # If the CDSP handle is -1, skip reopening it and taking the same lock
-    # again. Branch to the common release at 0x55b4. Valid handles still
-    # follow the original b.ne at 0x5564 to the remote cleanup at 0x55ac.
-    offset = 0x5568
-    if (hashlib.sha256(library).hexdigest() != QNN_SHA256 or
-            library[offset:offset + 4] != bytes.fromhex('e8030032')):
+    # again. Branch to the common release. Valid handles still follow the
+    # original conditional branch to remote cleanup.
+    if hashlib.sha256(library).hexdigest() != QNN_SHA256:
         raise ValueError('Unexpected OS4 ArcSoft QNN library')
-    result = library[:offset] + bytes.fromhex('13000014') + library[offset + 4:]
+    try:
+        result = _binary_patch(library, 'qnn')
+    except subprocess.CalledProcessError as exc:
+        raise ValueError('Unexpected OS4 ArcSoft QNN library') from exc
     if hashlib.sha256(result).hexdigest() != QNN_FIXED_SHA256:
         raise ValueError('Unexpected OS4 RAW HDR cleanup branch')
     return result
@@ -134,16 +140,12 @@ def disable_snpe_spin(library):
     # causing 8 inherited nice -19 workers to busy-spin on sched_yield() across
     # all cores. Store xzr (0.0 ms) so idle workers sleep on the condvar and
     # both dispatchers always notify under the mutex.
-    store_x8 = bytes.fromhex('082001f9')   # str x8, [x0, #0x240]
-    store_xzr = bytes.fromhex('1f2001f9')  # str xzr, [x0, #0x240]
     if hashlib.sha256(library).hexdigest() != SNPE_SHA256:
         raise ValueError('Unexpected Vermeer SNPE runtime library')
-    result = bytearray(library)
-    for offset in SNPE_SPIN_STORES:
-        if result[offset:offset + 4] != store_x8:
-            raise ValueError(f'Unexpected SNPE spin timeout store at {offset:#x}')
-        result[offset:offset + 4] = store_xzr
-    fixed = bytes(result)
+    try:
+        fixed = _binary_patch(library, 'snpe')
+    except subprocess.CalledProcessError as exc:
+        raise ValueError('Unexpected Vermeer SNPE runtime library') from exc
     if hashlib.sha256(fixed).hexdigest() != SNPE_FIXED_SHA256:
         raise ValueError('Unexpected patched SNPE runtime library')
     return fixed
@@ -156,14 +158,10 @@ def preserve_video_stabilization(camera):
     # x22 owns the session clone, w23 holds the FPS-based fallback mode.
     if hashlib.sha256(camera).hexdigest() != CAMERA_SHA256:
         raise ValueError('Unexpected Vermeer camera HAL for video stabilization')
-    route = bytes.fromhex(
-        'c1008052 e133b072 '  # w1 = com.xiaomi.sessionparams.EnableVideoHDR (int32)
-        'e2430091 e00316aa '  # x2 = sp + 16 (entry), x0 = x22
-        '87feff97 e0000035 '  # find_camera_metadata_entry; keep fallback if absent
-        'e81740f9 a80000b4 '  # x8 = entry.data.i32; skip if null
-        '080140b9 68000034 '  # skip if disabled
-        '97009052 1f2003d5')  # mov w23, #0x8004; nop
-    result = camera[:0x19de8c] + route + camera[0x19debc:]
+    try:
+        result = _binary_patch(camera, 'camera')
+    except subprocess.CalledProcessError as exc:
+        raise ValueError('Unexpected Vermeer camera HAL for video stabilization') from exc
     if hashlib.sha256(result).hexdigest() != EIS_SHA256:
         raise ValueError('Unexpected stabilized camera HAL')
     return result

@@ -78,17 +78,17 @@ $(qc2_lib): $(board)/hal/video/qc2.cpp $(board)/scripts/build_qc2.py $(board)/sc
 $(aod_client): $(board)/hal/display/aod.c $(board)/scripts/build_aod.py $(board)/scripts/build_bt_hal.py | toolchain
 	python3 "$(board)/scripts/build_aod.py" "$<" "$@"
 
-$(ldc_libs): $(board)/hal/camera/ldc.c $(board)/scripts/camera_compat.py $(board)/scripts/build_bt_hal.py | toolchain
+$(ldc_libs): $(board)/hal/camera/ldc.c $(board)/scripts/camera_compat.py $(board)/scripts/native/camera_patch.c $(board)/scripts/build_bt_hal.py | toolchain
 	python3 "$(board)/scripts/camera_compat.py" "$<" "$@"
 
-$(opencl_lib): $(board)/hal/camera/opencl_mfsr.c $(board)/scripts/camera_compat.py $(board)/scripts/build_bt_hal.py | toolchain
+$(opencl_lib): $(board)/hal/camera/opencl_mfsr.c $(board)/scripts/camera_compat.py $(board)/scripts/native/camera_patch.c $(board)/scripts/build_bt_hal.py | toolchain
 	python3 "$(board)/scripts/camera_compat.py" "$<" "$@"
 
 overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
 $(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(aod_client) $(ldc_libs) $(opencl_lib) $(VENDOR_IMAGE) \
 		$(if $(VENDOR_IMAGE),$(wildcard $(dir $(VENDOR_IMAGE))odm.img $(dir $(VENDOR_IMAGE))libarcsoft_qnnhtp.so $(dir $(VENDOR_IMAGE))mivivendorstreamconfig.json)) \
-		$(board)/scripts/overlay.py $(board)/scripts/camera_compat.py $(board)/build/modules.mk $(board)/build/images.mk \
+		$(board)/scripts/overlay.py $(board)/scripts/camera_compat.py $(board)/scripts/native/camera_patch.c $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools
@@ -147,7 +147,7 @@ ifeq ($(split),1)
 anykernel_mode := $(if $(filter 1,$(VERMEER_DEBUG) $(VERMEER_BOOT_LOG)),debug,release)
 AK3_CC ?= aarch64-linux-gnu-gcc
 ak3_fdt := $(root)/scripts/dtc/libfdt
-$(out)/patch-boot: $(board)/scripts/patch_boot.c $(addprefix $(ak3_fdt)/,fdt.c fdt_ro.c fdt_rw.c fdt_wip.c) $(wildcard $(ak3_fdt)/*.h)
+$(out)/patch-boot: $(board)/scripts/native/patch_boot.c $(addprefix $(ak3_fdt)/,fdt.c fdt_ro.c fdt_rw.c fdt_wip.c) $(wildcard $(ak3_fdt)/*.h)
 	@mkdir -p "$(out)"
 	$(AK3_CC) -static -O2 -Wall -s -I$(ak3_fdt) $(filter %.c,$^) -o "$@"
 
