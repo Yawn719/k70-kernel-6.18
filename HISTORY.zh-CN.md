@@ -16,7 +16,8 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 
 - 国行 OS4.0.2.0.XNKCNXM、A 槽、启动计数 176，运行内核 Build ID 与 `wifi2` 调试版一致。SukiSU 管理器渲染线程在释放 GEM 句柄时阻塞，随后 SystemUI 导入 PRIME 缓冲区受阻，手势输入超时，系统重启了 SystemUI。此次未见此前的 GMU GPU_SET 超时、GPU 地址转换故障或抢占超时。
 - 再次滑动并切换任务时，27 组相距不到 200 毫秒的配对采样同时出现 PRIME 导入在 `dma_buf_map_attachment` 等待 KERNEL fence、VM_BIND 工作线程经 `drm_gem_object_free` 进入 `dma_buf_unmap_attachment_unlocked` 等待预留锁。另有 13 条 GEM 创建或导入等待栈。已据对应内核核对调用点，采样无法直接比对锁对象地址。
-- `dcc79fe73a19` 对 Vermeer 上导入对象的 VM_BIND 页表更新使用 `DMA_RESV_USAGE_BOOKKEEP`。ACK 原实现标为 KERNEL，导入可能持有预留锁等待同一串行队列内的任务，阻塞其他客户端获取设备的对象名称锁。保留显式同步、实际数据读写的 fence 和回收器等待。`02fa49139fa9` 增加主机模拟及关闭板级配置的编译覆盖。尚待 `vmbind1` 实机复测。
+- `dcc79fe73a19` 对 Vermeer 上导入对象的 VM_BIND 页表更新使用 `DMA_RESV_USAGE_BOOKKEEP`。ACK 原实现标为 KERNEL，导入可能持有预留锁等待同一串行队列内的任务，阻塞其他客户端获取设备的对象名称锁。保留显式同步、实际数据读写的 fence 和回收器等待。`02fa49139fa9` 增加主机模拟及关闭板级配置的编译覆盖。
+- 同版 ROM、A 槽、启动计数 177，实机 Build ID 与 `vmbind1` 调试版匹配，KernelSU 模块已加载。用户重复滑动管理器、切换多任务和下拉通知栏，反馈一直流畅。开机后第 151 至 216 秒共采样 100 次，未见前述 PRIME 导入与 VM_BIND 解除映射相互等待，未见 GEM 句柄阻塞。复查时 SystemUI、SurfaceFlinger 和管理器进程未更换，本次启动未见新增 ANR 或 GPU 超时。仅覆盖短时复测，随机卡死仍需长期观察。
 
 ## Wi-Fi 待机断流与恢复
 
