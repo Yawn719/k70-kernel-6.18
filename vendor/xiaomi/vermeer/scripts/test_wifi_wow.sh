@@ -46,7 +46,7 @@ enum { IEEE80211_CONN_MODE_HE, IEEE80211_CONN_MODE_EHT };
 #define IEEE80211_CONN_BW_LIMIT_80 80
 struct ieee80211_conn_settings { int mode, bw_limit; };
 struct cfg80211_bss { struct channel *channel; u8 bssid[6]; };
-struct device { bool matched, wake; int hold; };
+struct device { bool matched, wake; int hold; bool pci; struct { bool wakeirq; } power; };
 #define NL80211_IFTYPE_STATION 2
 #define IEEE80211_OFFLOAD_ENCAP_ENABLED 1
 #define vermeer_wifi_is_wcn7850(dev) ((dev)->matched)
@@ -117,19 +117,28 @@ static bool matches(struct cfg80211_pkt_pattern *p, struct ethhdr *packet)
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x, v) ((x) = (v))
 #define ATH12K_HW_WCN7850_HW20 1
-enum ath12k_mhi_state { SUSPEND, RESUME };
+enum ath12k_mhi_state { SUSPEND, RESUME, ATH12K_MHI_INIT,
+                        ATH12K_MHI_POWER_ON, ATH12K_MHI_DEINIT };
+#define MHI_TIMEOUT_DEFAULT_MS 90000
+static int boot_fail, deinits;
 struct mhi_controller { u32 timeout_ms; };
-struct base { int hw_rev; };
+struct base { int hw_rev; struct device *dev; };
 struct ath12k_pci { struct mhi_controller *mhi_ctrl; struct base *ab; };
 static struct mhi_controller ath12k_mhi_config_wcn7850 = {2000};
 static bool board;
 #define of_machine_is_compatible(x) board
 static int ath12k_mhi_set_state(struct ath12k_pci *ap, enum ath12k_mhi_state state)
 {
+        if (state >= ATH12K_MHI_INIT) {
+                assert(ap->mhi_ctrl->timeout_ms == 90000);
+                deinits += state == ATH12K_MHI_DEINIT;
+                return state == boot_fail ? -5 : 0;
+        }
         assert(ap->mhi_ctrl->timeout_ms == (board && ap->ab->hw_rev ? 2000 : 90000));
         return state == SUSPEND ? -5 : 0;
 }
 C
+sed -n '/^int ath12k_mhi_start(/,/^}/p' drivers/net/wireless/ath/ath12k/mhi.c
 sed -n '/^static int ath12k_mhi_pm(/,/^}/p' drivers/net/wireless/ath/ath12k/mhi.c
 cat <<'C'
 #include <stddef.h>
@@ -242,8 +251,91 @@ static void test_csa(void)
         assert(dev.hold == 4500);
 }
 
+#define CONFIG_PCI 1
+#define CONFIG_PM_SLEEP 1
+#define PM_SUSPEND_TO_IDLE 1
+static int pm_suspend_target_state;
+struct pci_dev { int domain, current_state; bool present; };
+static struct pci_dev endpoint;
+#define PCI_D0 0
+#define dev_is_pci(dev) ((dev)->pci)
+#define to_pci_dev(dev) (&endpoint)
+#define pci_domain_nr(bus) endpoint.domain
+#define pci_device_is_present(p) ((p)->present)
+static int saves, save_ret;
+#define pci_save_state(p) (saves++,save_ret)
+#define dev_info_once(...) ((void)0)
+C
+sed -n '/^int vermeer_wifi_save_pci_state(/,/^}/p' drivers/platform/xiaomi/vermeer/wifi.c
+cat <<'C'
+static void test_retained_wow(void)
+{
+        for (int i = 0; i < 256; i++) {
+                struct device dev = { .matched = i & 1, .wake = i & 2, .pci = i & 4,
+                                      .power.wakeirq = i & 8 };
+                pm_suspend_target_state = !!(i & 16);
+                endpoint.domain = !(i & 32);
+                endpoint.current_state = !(i & 64);
+                endpoint.present = i & 128;
+                saves = 0;
+                save_ret = -EIO;
+                assert(vermeer_wifi_save_pci_state(&dev) ==
+                       (i == 255 ? -EIO : i == 127 ? -ENOLINK : 0));
+                assert(saves == (i == 255));
+                if (i == 255) {
+                        save_ret = 0;
+                        assert(!vermeer_wifi_save_pci_state(&dev) && saves == 2);
+                }
+        }
+}
+
+#define __iomem
+#define U16_MAX 0xffff
+#define U32_MAX 0xffffffff
+#define PCI_EXP_LNKSTA_DLLLA 0x2000
+#define PCI_EXP_LNKSTA_LT 0x800
+#define PARF_LTSSM 0x1b0
+#define LTSSM_EN 0x100
+#define guard(type) (void)
+static int drv_lock;
+#define dev_warn_ratelimited(...)
+#define dev_err_ratelimited(...)
+#define usleep_range(a,b) ((void)0)
+static bool fault;
+static u16 link_status, after;
+static volatile u32 control;
+static int writes, polls;
+#define readw(reg) link_status
+#define readl(reg) control
+#define writel(v,reg) do { control = (v); writes++; } while (0)
+#define readw_poll_timeout(addr,val,cond,delay,timeout) ({ \
+        assert((timeout) == (polls ? 100000 : 20000)); \
+        (val) = polls++ ? after : link_status; (cond) ? 0 : -ETIMEDOUT; })
+C
+sed -n '/^int vermeer_pcie_check_link(/,/^}/p' drivers/platform/xiaomi/vermeer/pcie-qcom-vermeer.c
+cat <<'C'
+static void test_link(void)
+{
+        for (int i = 0; i < 7; i++) {
+                fault = false;
+                polls = writes = 0;
+                control = i == 6 ? U32_MAX : 0x514;
+                link_status = i == 0 ? PCI_EXP_LNKSTA_DLLLA : i == 1 ? U16_MAX :
+                              i == 2 || i == 3 ? PCI_EXP_LNKSTA_LT : 0;
+                after = i == 2 || i == 4 ? PCI_EXP_LNKSTA_DLLLA : 0;
+                int ret = vermeer_pcie_check_link(NULL, NULL, NULL);
+                assert(ret == (i == 1 || i == 6 ? -ENODEV :
+                               i == 3 || i == 5 ? -ETIMEDOUT : 0));
+                assert(fault == (i != 0));
+                assert(writes == (i == 4 || i == 5 ? 2 : 0));
+                assert(control == (i == 6 ? U32_MAX : 0x514));
+        }
+}
+
+static bool resetting;
+#define work_busy(w) resetting
 struct ath12k { struct base *ab; };
-struct ath12k_hw { struct ath12k *ar; };
+struct ath12k_hw { struct ath12k *ar; int state; };
 struct ieee80211_hw { struct ath12k_hw *ah; };
 #define ath12k_hw_to_ah(hw) ((hw)->ah)
 #define ath12k_ah_to_ar(ah, i) ((ah)->ar)
@@ -289,6 +381,9 @@ static void test_rollback(void)
                                "cWPTFKkfpnc", "cWPTFKEkfpnc", "cWPTFKESAkfpnc"};
 
         board = true;
+        resetting = true;
+        assert(ath12k_wow_op_suspend(&hw, NULL) == -EBUSY && !pos && !resets);
+        resetting = false;
         for (int i = 0; i < ARRAY_SIZE(cases); i++) {
                 pos = 0;
                 fail_at = "WPTFKES"[i];
@@ -306,6 +401,61 @@ static void test_rollback(void)
         assert(!strcmp(calls, "cWPTFKfpc") && resets == 1);
 }
 
+#define ath12k_base base
+#define ath12k_hif_resume(ab) step('R')
+enum { ATH12K_HW_STATE_ON, ATH12K_HW_STATE_OFF, ATH12K_HW_STATE_RESTARTING,
+       ATH12K_HW_STATE_RESTARTED, ATH12K_HW_STATE_WEDGED, ATH12K_HW_STATE_TM };
+C
+sed -n '/^int ath12k_wow_op_resume(/,/^}/p' drivers/net/wireless/ath/ath12k/wow.c
+cat <<'C'
+static void test_recovery_window(void)
+{
+        struct device dev = {};
+        struct base ab = { .dev = &dev };
+        struct ath12k ar = { &ab };
+        struct ath12k_hw ah = { &ar };
+        struct ieee80211_hw hw = { &ah };
+
+        for (int i = 0; i < 8; i++) {
+                dev.matched = i & 1;
+                ab.hw_rev = !!(i & 2);
+                dev.hold = pos = resets = undo_fail = 0;
+                fail_at = i & 4 ? 'R' : 0;
+                assert(!ath12k_wow_op_resume(&hw));
+                assert(!strcmp(calls, fail_at ? "R" : "RAnfpk"));
+                assert(resets == !!fail_at);
+                assert(dev.hold == (i == 7 ? 10000 : 0));
+        }
+}
+
+#undef test_bit
+#define __maybe_unused
+enum { ATH12K_PCI_FLAG_IDLE_M3, ATH12K_PCI_FLAG_WOW_M3, ATH12K_MHI_SUSPEND };
+static struct base late_base;
+static unsigned int bits, checks;
+#define test_bit(b, ignored) (bits & (1U << (b)))
+#define dev_get_drvdata(d) (&late_base)
+#define ath12k_core_suspend_late(ab) 0
+#define ath12k_pci_check_mc_m3(ab) (++checks)
+C
+sed -n '/^static __maybe_unused int ath12k_pci_pm_suspend_late(/,/^}/p' drivers/net/wireless/ath/ath12k/pci.c
+cat <<'C'
+static void test_late_suspend(void)
+{
+        struct device dev = { .matched = true, .wake = true, .pci = true,
+                              .power.wakeirq = true };
+        pm_suspend_target_state = 1;
+        endpoint = (struct pci_dev){ .present = true };
+        for (int i = 0; i < 8; i++) {
+                bits = (i & 3) << 1;
+                late_base.hw_rev = !!(i & 4);
+                save_ret = -EIO;
+                checks = saves = 0;
+                assert(ath12k_pci_pm_suspend_late(&dev) == (i == 7 ? -EIO : 0));
+                assert(saves == (i == 7) && checks == (i != 7));
+        }
+}
+
 int main(void)
 {
         struct ieee80211_vif vif = { .cfg.assoc = true, .addr = {2,1,2,3,4,5} };
@@ -320,6 +470,10 @@ int main(void)
         test_router_monitor();
         test_csa();
         test_rollback();
+        test_retained_wow();
+        test_link();
+        test_recovery_window();
+        test_late_suspend();
         assert(vermeer_wifi_sta_patterns(&vif, &wow, p, frames, 1) == 0);
 #define filters() vermeer_wifi_sta_patterns(&vif, &wow, p, frames, 2)
         assert(filters() == 2);
@@ -366,8 +520,20 @@ int main(void)
         for (int i = 0; i < 4; i++) {
                 board = i & 1;
                 ab.hw_rev = i >> 1;
+                ctrl.timeout_ms = 90000;
                 assert(ath12k_mhi_pm(&ap, SUSPEND) == -5 && ctrl.timeout_ms == 90000);
                 assert(!ath12k_mhi_pm(&ap, RESUME) && ctrl.timeout_ms == 90000);
+                for (boot_fail = ATH12K_MHI_INIT; boot_fail <= ATH12K_MHI_POWER_ON; boot_fail++) {
+                        ctrl.timeout_ms = 2000;
+                        deinits = 0;
+                        assert(ath12k_mhi_start(&ap) == -5 && ctrl.timeout_ms == 90000);
+                        assert(deinits == (boot_fail == ATH12K_MHI_POWER_ON));
+                }
+                boot_fail = -1;
+                assert(!ath12k_mhi_start(&ap));
+                assert(ctrl.timeout_ms == (i == 3 ? 2000 : 90000));
+                assert(!ath12k_mhi_pm(&ap, RESUME));
+                assert(ctrl.timeout_ms == (i == 3 ? 2000 : 90000));
         }
 }
 C
