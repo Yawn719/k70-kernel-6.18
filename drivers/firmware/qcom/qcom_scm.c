@@ -1163,6 +1163,10 @@ int qcom_scm_assign_mem(phys_addr_t mem_addr, size_t mem_sz,
 		destvm->perm = cpu_to_le32(newvm->perm);
 		destvm->ctx = 0;
 		destvm->ctx_size = 0;
+#ifdef CONFIG_XIAOMI_VERMEER
+		/* TZ reads the full 24-byte descriptor from a reused pool. */
+		destvm->unused = 0;
+#endif
 		next_vm |= BIT(newvm->vmid);
 	}
 
