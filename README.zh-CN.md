@@ -139,6 +139,8 @@ make -f build.mk debug-report ADB=adb.exe
 
 `debug-status` 显示系统类型、`ro.debuggable`、ADB UID 和 `su` 位置。`debug-report` 读取内核版本、槽位、完成标记、可见挂载点和部分固件/GPU 消息。权限受限或没有诊断节点时，挂载信息来自 `/proc/mounts`。
 
+排查 qcrosvm 时，分别核对管理服务 `qvirtmgr`、当前权限下的进程可见性 `qcrosvm` 和本次启动的 `guest_boot`。调试版在权限允许时读取一次 `/sys/kernel/load_guestvm_cpusys_vm/boot_status`。没有节点或无权读取时显示 `unavailable`，不会主动提权。管理服务运行不代表来宾已启动，`start_accepted` 仅表示启动请求已获接受。若显示 `auth_validation_failed`，说明 RM 在镜像认证时返回校验错误 8。用 `rpc`、`rm_error` 核对启动失败，用 `cleanup_rpc`、`cleanup_error` 单独核对清理结果。交接前的 `readback=match` 不能证明认证通过。
+
 ### 原生 su 与 adb root
 
 [调试脚本](vendor/xiaomi/vermeer/scripts/android_debug.py) 检查 Vermeer 设备、序列号、`userdebug` 或 `eng` 系统及 `ro.debuggable=1`，不依赖 KernelSU。`su` 需要系统自带 `/system/xbin/su` 或 `/system/bin/su`。`adb-root` 和 `adb-unroot` 请求 Android 重启 adbd，重连同一序列号并核对 UID。连接会短暂中断。
