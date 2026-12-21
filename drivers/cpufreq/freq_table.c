@@ -9,7 +9,13 @@
 
 #include <linux/cpufreq.h>
 #include <linux/module.h>
+
+/* vendor_hooks.h omits the tracepoint macros needed to parse these
+ * declarations under genksyms. They are not part of the exported ABI.
+ */
+#if !defined(CONFIG_XIAOMI_VERMEER) || !defined(__GENKSYMS__)
 #include <trace/hooks/cpufreq.h>
+#endif
 
 /*********************************************************************
  *                     FREQUENCY TABLE HELPERS                       *
