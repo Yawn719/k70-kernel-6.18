@@ -24,7 +24,13 @@
 #include <net/mptcp.h>
 #include <net/sock_reuseport.h>
 #include <net/addrconf.h>
+
+/* vendor_hooks.h omits the tracepoint macros needed to parse these
+ * declarations under genksyms. They are not part of the exported ABI.
+ */
+#if !defined(CONFIG_XIAOMI_VERMEER) || !defined(__GENKSYMS__)
 #include <trace/hooks/net.h>
+#endif
 
 #if IS_ENABLED(CONFIG_IPV6)
 /* match_sk*_wildcard == true:  IPV6_ADDR_ANY equals to any IPv6 addresses
