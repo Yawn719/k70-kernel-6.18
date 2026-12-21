@@ -4,6 +4,9 @@
 #include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
+#include <linux/pci_regs.h>
+#include <linux/soc/qcom/vermeer_pcie.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -11,6 +14,8 @@
 #include <linux/suspend.h>
 #include <linux/vermeer_diag.h>
 
+#define PARF_LTSSM		0x1b0
+#define LTSSM_EN		BIT(8)
 #define PARF_PM_STTS		0x24
 #define PARF_IN_L1SS		BIT(8)
 #define PARF_CLKREQ_OVERRIDE	0x2b0
@@ -292,5 +297,48 @@ int vermeer_pcie_resume(struct device *dev, void __iomem *parf)
 	if (ret)
 		fault = true;
 	dev_dbg(dev, "DRV RC0 reclaim: %d\n", ret);
+	return ret;
+}
+
+/* RC0 clocks are back, but QRTR must not see a half-trained link. */
+int vermeer_pcie_check_link(struct device *dev, void __iomem *parf, void __iomem *status)
+{
+	u32 ctl;
+	u16 val;
+	int ret;
+
+	ret = readw_poll_timeout(status, val, val != U16_MAX &&
+				 (val & PCI_EXP_LNKSTA_DLLLA), 1000, 20000);
+	if (!ret)
+		return 0;
+
+	/* Keep local clock votes on subsequent sleeps after a link fault. */
+	guard(mutex)(&drv_lock);
+	fault = true;
+	val = readw(status);
+	if (val == U16_MAX)
+		return -ENODEV;
+
+	if (val & PCI_EXP_LNKSTA_DLLLA)
+		return 0;
+
+	/* Give ongoing training time to finish. Restart a stalled LTSSM
+	 * once without asserting PERST or removing the radio's supplies.
+	 */
+	if (!(val & PCI_EXP_LNKSTA_LT)) {
+		ctl = readl(parf + PARF_LTSSM);
+		if (ctl == U32_MAX)
+			return -ENODEV;
+		writel(ctl & ~LTSSM_EN, parf + PARF_LTSSM);
+		readl(parf + PARF_LTSSM);
+		usleep_range(100, 200);
+		writel(ctl | LTSSM_EN, parf + PARF_LTSSM);
+	}
+	ret = readw_poll_timeout(status, val, val != U16_MAX &&
+				 (val & PCI_EXP_LNKSTA_DLLLA), 1000, 100000);
+	if (ret)
+		dev_err_ratelimited(dev, "WLAN link still down after M3 (status %#x)\n", val);
+	else
+		dev_warn_ratelimited(dev, "WLAN link recovered after M3, disabling DRV handoff\n");
 	return ret;
 }

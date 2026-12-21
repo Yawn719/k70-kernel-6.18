@@ -8,6 +8,10 @@ struct device;
 struct pci_host_bridge;
 struct pci_dev;
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+int vermeer_pcie_check_link(struct device *dev, void __iomem *parf, void __iomem *status);
+#endif
+
 #ifdef CONFIG_XIAOMI_VERMEER_PCIE
 bool qcom_pcie_host_ready(struct device *controller, struct pci_host_bridge *bridge);
 bool vermeer_pcie_defer_power(struct device *dev);
