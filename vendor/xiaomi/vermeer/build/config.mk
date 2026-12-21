@@ -2,7 +2,8 @@
 # Explicit inputs keep unrelated arm64 fragments out of the board build.
 config_dir := $(root)/arch/arm64/configs
 fragments := $(addprefix $(config_dir)/vermeer/,board.config soc.config power.config \
-	storage.config connectivity.config usb.config input.config audio.config media.config)
+	storage.config connectivity.config usb.config input.config audio.config media.config \
+	droidspace.config)
 config := $(out)/.config
 configure := $(root)/scripts/config --file $(config)
 

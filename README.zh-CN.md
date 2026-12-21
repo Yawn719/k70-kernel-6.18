@@ -170,6 +170,12 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 
 ## 5. 配置与板级代码如何组织
 
+### Droidspaces 6.18
+
+默认 Vermeer 配置包含 Droidspaces 在 GKI 6.18 上所需的 IPC、PID 命名空间、IPv6 NAT、macvlan、用户命名空间、iptables 集合和 tmpfs ACL 选项，见 `arch/arm64/configs/vermeer/droidspace.config`。`CONFIG_CFS_BANDWIDTH` 与 `CONFIG_CGROUP_PIDS` 已由 GKI 基线提供，因此保留 CPU 和进程限制能力。`include/linux/sched.h` 将 SysV IPC 任务字段放入 Android kABI 预留区，避免启用 `CONFIG_SYSVIPC` 与 `CONFIG_POSIX_MQUEUE` 后改变厂商模块布局。
+
+此支持只覆盖内核能力和 ABI 兼容性。完整镜像仍需按本指南使用同一 ROM 构建并运行 `verify-boot`、`verify-modules`。刷入后在 Droidspaces 的「设置 → 要求 → 检查要求」确认运行时探测结果。未进行实机刷写或容器启动回归，不能据此证明网络隔离、挂载和发行版用户空间均已工作。
+
 [基线检查](vendor/xiaomi/vermeer/scripts/check_tree.py) 接受 ACK 6.18.68 原始提交或本仓库的压缩根提交。两者必须匹配同一个固定源码树，所选提交必须是当前分支的祖先。浅克隆缺少基线时先补全当前分支历史。发布分支可直接使用以下命令查看差异，包含本地修改。
 
 ```bash

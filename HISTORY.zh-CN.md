@@ -4,6 +4,12 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## Droidspaces 6.18 支持
+
+- 增加 `droidspace.config`，启用 Droidspaces GKI 指南要求的 SysV IPC、POSIX 消息队列、IPC/PID 命名空间、IPv6 NAT、macvlan、用户命名空间、iptables 集合和 tmpfs ACL。GKI 已有的 `CONFIG_CFS_BANDWIDTH` 与 `CONFIG_CGROUP_PIDS` 保持开启。
+- 将 `task_struct` 的 SysV IPC 字段放入末尾已有的 Android kABI reserve 槽位，保持调度字段和厂商模块使用的前部偏移不变。此前把字段插入 `sched_entity` 前会改变大量偏移，已修正，旧镜像不要继续使用。
+- `make -f build.mk check-vermeer` 通过 138 项测试及 ACK 树检查。配置合并和 `GKI_DDK_COMPAT=0` 的全内核编译通过，尚未完成实机刷写、`verify-boot`、`verify-modules` 或容器运行回归。
+
 ```bash
 # 查找文档变动、对照源码、追踪后续修改
 git log --oneline -- README.zh-CN.md
