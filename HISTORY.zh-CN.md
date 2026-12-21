@@ -12,6 +12,13 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## qcrosvm 认证阶段的失败通知与 guest8
+
+- 国行 OS4.0.2.0.XNKCNXM、A 槽启动计数 187，运行内核与 link1 调试版一致。固件回退加载成功，交接前回读一致。RM 在认证阶段返回校验错误 8，同时通知来宾初始化失败，清理后的状态查询也返回来宾状态 8。两个 8 分属不同字段。主机尚未调用 VM_INIT，复位请求未实现，启动树缺少 RM 日志描述。qvirtmgr 服务仍在运行，qcrosvm 已退出。
+- `51accb922ca0` 为 Vermeer 旧版 RM 校验借出、配置、回收和日志回复。借出结果不明时保留 VMID 和预留区，配置结果不明时先复位。调试版在上述失败条件下尝试一次只读 GET_LOG，限制回复等待时间和映射范围，只记录最近一次目标来宾认证的日志分类。未改变 PAS ID、来宾签名校验或启动顺序。
+- `3fc11012b73a` 补充异常回复、保留内存、查询条件和环形日志测试。126 项主机测试及专项检查通过，关闭板级配置编译 46 个公共对象通过。6 项来宾模拟测试通过 ASan 和 UBSan 检查。
+- guest8 的 ThinLTO Debug 与 Release 均通过启动镜像、15 个模块和 1935 项符号 CRC 校验。两版各 8 份设备树、四个 AK3 包的清单与 XZ 载荷回读一致。modpost 仍有 4 个导出符号未生成版本。沿用 guest2 包中的 KG6 模块，仍有 66 项导入不在导出表中，缺少 CRC 记录。未实刷 guest8，尚未确认旧版 RM 支持 GET_LOG，也未确认认证失败的原因。
+
 ## WCN7850 待机唤醒时 PCIe 掉链与 link1
 
 - OS4.0.2.0.XNKCNXM、A 槽，pno1 启动计数 186。约 827 秒时 RTC 触发唤醒，WCN7850 从 D3hot 返回 D0 已不可访问，随后 QRTR 准备失败，MHI 报 SYS ERROR。WoW 恢复请求复位，约半秒后新一轮休眠再次向失效固件下发命令，触发本地断开。约 90 秒后 IPCR 通道复位失败。共记录 39 次 MHI 启动失败，故障后出现 35 次 WLAN WAKE# 唤醒。读取时 RC0 在 D0，数据链路未激活且未训练，端点停在 D3cold，wlan0 已关闭。不能确定最初掉链的电气原因，也不能用唤醒数估算耗电。
