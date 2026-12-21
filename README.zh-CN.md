@@ -60,7 +60,7 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 
 `--sukisu`（兼容 `--ksu`）只生成带模块的包，默认目录为 `out/release-sukisu` 或 `out/debug-sukisu`。`--no-ksu` 只生成无模块包。`OUT_DIR` 可覆盖输出目录。双包和带模块的构建需要 `ksu/ksuinit` 与 `ksu/kernelsu.ko`，也可指定 `KSU_INIT` 与 `KSU_MODULE`。缺少文件时可用 `--no-ksu`。直接调用 `make -f build.mk` 时，`VERMEER_DEBUG_SU=both`、`1`、`0` 分别对应双包、仅带模块、仅无模块。
 
-构建检查模块所需符号及可用 CRC。对本地指定的 Android 17 KG6 预编译文件对，按 SHA-256 识别，未导出符号会显示警告并允许打包。该模块无 CRC 记录，打包成功不能证明模块可以加载。校验时沿用原有开关，例如 `./build.sh --release --sukisu verify-boot verify-modules ROM_ZIP="$ROM"`。
+构建保留模块文件、架构、版本系列和载荷校验。SukiSU 预编译模块的导入符号与 CRC 审计默认跳过，打包成功不能证明模块可以加载，必须在目标内核上验证。校验时沿用原有开关，例如 `./build.sh --release --sukisu verify-boot verify-modules ROM_ZIP="$ROM"`。
 
 构建 ZIP 需要 `aarch64-linux-gnu-gcc` 和静态 libc，可通过 `AK3_CC` 选择交叉编译器。ZIP 以 XZ 最高预设（`-9e`）分别压缩 `Image`、`overlay.lz4` 和 `vermeer.dtb`，直接存放三份 XZ 文件，并携带两份 fstab 和修补工具，不携带完整分区镜像。`images` 目标仍可单独生成裸镜像。
 

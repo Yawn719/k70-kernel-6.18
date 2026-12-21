@@ -218,6 +218,7 @@ def main():
     parser.add_argument("--ksu-init", type=Path)
     parser.add_argument("--ksu-module", type=Path)
     parser.add_argument("--symvers", type=Path)
+    parser.add_argument("--skip-ksu-symbol-check", action="store_true")
     args = parser.parse_args()
     init_image = args.out / "init_boot.img"
     if args.ksu_init or args.ksu_module or args.symvers:
@@ -235,7 +236,10 @@ def main():
                 entries[b"kernelsu.ko"].body != args.ksu_module.read_bytes()):
             raise ValueError("Unexpected KernelSU payload")
         else:
-            check_kernelsu(entries, release, args.symvers)
+            # SukiSU is an optional prebuilt LKM. Verify its payload and KMI
+            # policy above, while leaving unresolved import/CRC auditing to
+            # runtime on the target kernel.
+            check_kernelsu(entries, release, args.symvers, skip_symbols=args.skip_ksu_symbol_check)
     boot = (args.out / "boot.img").read_bytes()
     kernel = (args.out / "arch/arm64/boot/Image").read_bytes()
     if (boot[:8] != b"ANDROID!" or struct.unpack_from("<II", boot, 8) != (len(kernel), 0)

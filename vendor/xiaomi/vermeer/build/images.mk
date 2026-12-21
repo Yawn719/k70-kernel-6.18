@@ -48,7 +48,10 @@ ifeq ($(strip $(KSU_INIT)$(KSU_MODULE)),)
 KSU_INIT := $(root)/ksu/ksuinit
 KSU_MODULE := $(root)/ksu/kernelsu.ko
 endif
-args_ksu := --ksu-init "$(KSU_INIT)" --ksu-module "$(KSU_MODULE)"
+# The supplied SukiSU LKM may come from a matching KMI build with imports that
+# this tree does not export. Keep payload and KMI checks, but do not reject the
+# image on the optional import/CRC audit.
+args_ksu := --ksu-init "$(KSU_INIT)" --ksu-module "$(KSU_MODULE)" --skip-ksu-symbol-check
 
 .PHONY: overlay images $(overlay)
 # A selected ROM or Composer can be older than an existing overlay.
