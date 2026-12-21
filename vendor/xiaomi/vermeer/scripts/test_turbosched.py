@@ -649,6 +649,38 @@ int main(void)
 }
 ''')
 
+    def test_legacy_guest_replies(self):
+        mgr = ROOT / 'drivers/virt/gunyah'
+        source = (mgr / 'rsc_mgr.c').read_text()
+        start = source.index('static bool gunyah_rm_legacy_reply_valid(')
+        ids = '\n'.join(line for line in (mgr / 'rsc_mgr.h').read_text().splitlines()
+                        if line.startswith('#define GUNYAH_RM_RPC_'))
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+typedef unsigned int u32, __le32;
+typedef unsigned long long __le64;
+#define GUNYAH_MEM_HANDLE_INVAL 0xffffffffu
+#define get_unaligned_le32(p) (*(const u32 *)(p))
+''' + ids + '\n' + source[start:source.index('/* Only read-only', start)] + r'''
+int main(void)
+{
+    u32 handle = 123;
+    for (size_t n = 0; n <= 20; n++) {
+        assert(gunyah_rm_legacy_reply_valid(0x51000012, &handle, n) == (n == 4));
+        assert(!gunyah_rm_legacy_reply_valid(0x51000012, NULL, n));
+        assert(gunyah_rm_legacy_reply_valid(0x56000009, &handle, n) == !n);
+        assert(gunyah_rm_legacy_reply_valid(0x51000015, &handle, n) == !n);
+        assert(gunyah_rm_legacy_reply_valid(5, &handle, n) == (n == 16));
+        assert(!gunyah_rm_legacy_reply_valid(5, NULL, n));
+        assert(gunyah_rm_legacy_reply_valid(0x56000017, &handle, n));
+    }
+    handle = GUNYAH_MEM_HANDLE_INVAL;
+    assert(!gunyah_rm_legacy_reply_valid(0x51000012, &handle, 4));
+}
+''')
+
     def test_guest_status_timeout(self):
         source = (ROOT / 'drivers/virt/gunyah/rsc_mgr.c').read_text()
         start = source.index('static int gunyah_rm_wait_status(')
@@ -726,7 +758,7 @@ struct gunyah_rm_vm_authenticate_param_entry { int param_type, param; };
 #define GUNYAH_VM_AUTH_PARAM_PAS_ID 0
 enum { PREPARING, WAIT_AUTH, WAIT_READY, WAIT_RESET, RESET_OK, GUEST_FAILED };
 #define atomic_cmpxchg(p,a,b) __sync_val_compare_and_swap(p,a,b)
-enum { OK, METADATA, ZERO, HUGE, OVERLAP, ASSIGN, LEND, LATE_LEND, CONFIGURE, LATE_CONFIG, CONFIG_FAIL_EVENT, AUTH, AUTH_FAIL_EVENT, INIT,
+enum { OK, METADATA, ZERO, HUGE, OVERLAP, ASSIGN, LEND, BAD_LEND, LATE_LEND, CONFIGURE, BAD_CONFIG, LATE_CONFIG, CONFIG_FAIL_EVENT, AUTH, AUTH_FAIL_EVENT, INIT,
        RESET, TIMEOUT, FAILED, RECLAIM, RESTORE };
 static int step, requested, guest_state, assigned, lent, configured, authenticated, mapped;
 static unsigned char region[SZ_4M];
@@ -773,13 +805,14 @@ static int lend(struct gunyah_rm_mem_parcel *p)
     if (step == LEND) return -EIO;
     if (step == LATE_LEND) requested = 1;
     lent = 1;
+    if (step == BAD_LEND) return -EPROTO;
     p->mem_handle = 123;
     return 0;
 }
 #define gunyah_rm_mem_share(r,p) lend(p)
 #define gunyah_rm_vm_configure(r,v,a,h,o,l,x,y) (assert(lent && (h)==123 && (v)==50 && (a)==1 && \
     (o)==0x3fb000 && (l)==16500 && !(x) && !(y)), step==CONFIGURE ? -EIO : (configured=1,requested=step==LATE_CONFIG, \
-    guest_state=step==CONFIG_FAIL_EVENT ? GUEST_FAILED : guest_state,0))
+    guest_state=step==CONFIG_FAIL_EVENT ? GUEST_FAILED : guest_state,step==BAD_CONFIG ? -EPROTO : 0))
 #define gunyah_rm_vm_authenticate(r,v,n,a) (assert(configured && (n)==1 && (a)->param==35 && \
     !(a)->param_type), step==AUTH ? -EACCES : (authenticated=1, \
     guest_state=step==AUTH_FAIL_EVENT ? GUEST_FAILED : guest_state,0))
@@ -804,7 +837,12 @@ int main(void)
         assert(authenticated == (step == OK || step >= AUTH_FAIL_EVENT));
         if (step == CONFIG_FAIL_EVENT || step == AUTH_FAIL_EVENT)
             assert(rc == -EIO && guest_state == GUEST_FAILED);
+        if (step == BAD_LEND || step == BAD_CONFIG) assert(rc == -EPROTO);
         rc = release_rm_guest(&image);
+        if (step == BAD_LEND) {
+            assert(rc == -EPROTO && assigned && lent && !configured && !authenticated);
+            continue;
+        }
         assert((rc != 0) == (step >= RESET));
         assert(assigned == (step >= RESET));
         if (image.assigned) assert(image.owners == BIT_ULL(assigned ? 50 : 3));
@@ -874,6 +912,18 @@ typedef uint32_t u32;
 #define min_t(t,a,b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
 #define kmalloc(n,f) malloc(n)
 #define kfree_sensitive free
+#include <errno.h>
+typedef uint64_t u64;
+struct gunyah_rm {};
+static int log_ret;
+static u64 reply_addr = 0x809ff000, reply_size = 4096;
+static int gunyah_rm_get_log(struct gunyah_rm *rm, int id, u64 *addr, u64 *size)
+{
+    assert(!id);
+    *addr = reply_addr;
+    *size = reply_size;
+    return log_ret;
+}
 static u32 data[1024];
 static int mapped;
 #define ioremap(a,n) (assert((a) == 0x809ff000 && (n) == sizeof(data)), mapped++, data)
@@ -940,6 +990,42 @@ int main(void)
     assert(!strcmp(vermeer_guest_log_end(), "header") && !mapped);
     char msg[] = "abc\0Error: invalid dtb header at index 1";
     assert(!strcmp(classify_log(msg, sizeof(msg)-1), "dtb"));
+#define QUERY(x) assert(!strcmp(vermeer_guest_log_query(NULL),x) && !mapped)
+    hyp_reserved = false;
+    QUERY("outside");
+    hyp_reserved = true;
+    log_ret = -EOPNOTSUPP;
+    QUERY("unsupported");
+    log_ret = -ETIMEDOUT;
+    QUERY("timeout");
+    log_ret = -EPROTO;
+    QUERY("invalid");
+    log_ret = 0;
+    reply_addr += 1ULL << 32;
+    QUERY("outside");
+    reply_addr = 0x809ff000;
+    reply_size = 8192;
+    QUERY("outside");
+    reply_size = 4096;
+    QUERY("header");
+    memset(data, 0, sizeof(data));
+    data[1] = 256;
+    data[0] = 256;
+    QUERY("header");
+    data[0] = 12;
+    QUERY("unrelated");
+    const char *line = "VM_AUTH_IMAGE: from:3 vmid:50 pil_auth failed: 1";
+    size_t len = strlen(line);
+    for (int pos = 0; pos < 256; pos++) {
+        memset(payload, 0, 256);
+        for (size_t i = 0; i < len; i++) payload[(pos+i)%256] = line[i];
+        data[0] = (pos+len)%256;
+        QUERY("pil");
+    }
+    char other[] = "VM_AUTH_IMAGE: from:3 vmid:500 pil_auth failed";
+    assert(!strcmp(classify_ring(other, sizeof(other)-1), "unrelated"));
+    char stale[] = "VM_AUTH_IMAGE: from:3 vmid:50 pil_auth failed VM_AUTH_IMAGE: from:3 vmid:49";
+    assert(!strcmp(classify_ring(stale, sizeof(stale)-1), "unrelated"));
 }
 ''', fdt=True)
 
@@ -986,6 +1072,8 @@ typedef u32 __le32;
 #define get_unaligned_le16(p) ((p)[0] | ((p)[1] << 8))
 #define kfree free
 #define VERMEER_VM_GET_STATUS 0x56000017
+static int log_calls;
+#define vermeer_guest_log_query(r) (log_calls++, "unsupported")
 #define rm NULL
 static int mode;
 static int gunyah_rm_call(void *bus, u32 id, u32 *req, size_t len, void **reply, size_t *size)
@@ -994,6 +1082,7 @@ static int gunyah_rm_call(void *bus, u32 id, u32 *req, size_t len, void **reply,
     if (mode < 0) return mode;
     *size = mode;
     *reply = mode ? memcpy(malloc(mode), "\006\002\064\022\000", mode) : NULL;
+    if (mode == 4 && log_calls) *(u8 *)*reply = 8;
     return 0;
 }
 ''' + extract('cpusys_vm.c', 'enum guest_state', 'static struct notifier_block vm_nb')
@@ -1034,6 +1123,14 @@ int main(void)
             assert(strstr(buf, "query_rc=0 query_vm=6 query_os=2 query_app=4660"));
         }
     }
+    assert(!log_calls);
+    mode = 4;
+    log_calls = 1;
+    query_guest_status();
+    assert(log_calls == 1 && query_vm == 8);
+    auth_log = "absent";
+    query_guest_status();
+    assert(log_calls == 2 && !strcmp(rm_log, "unsupported"));
     mode = -EOPNOTSUPP;
     query_guest_status();
     assert(query_rc == mode && boot_reply.error == 8 && cleanup_reply.error == 0xffffffff);
