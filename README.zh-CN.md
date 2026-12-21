@@ -270,6 +270,10 @@ Vermeer 的普通 STA 使用原生 802.11 发送封装，保留接收卸载、�
 
 WCN7850 关联路由器后，若系统启用魔术包唤醒且未提供自定义包过滤器，内核为当前 STA 地址添加 IPv4 和 IPv6 单播唤醒。广播、多播和 ARP 不匹配这两条规则。单播流量频繁时唤醒次数可能增加。应用通知仍受 Android 后台策略和推送连接状态影响。
 
+普通单链路 STA 的 IPv6 路由器邻居进入 `NUD_FAILED` 时，每次关联最多每 60 秒请求一次 mac80211 链路探测。允许设备唤醒时，探测保护 1 秒，收到固件信道切换通知时保护 4.5 秒。仅靠邻居失败不会强制断开 Wi-Fi。若接入点仍确认无线帧，但路由器、DNS 或上游网络不可用，链路探测无法修复这些故障。WoWLAN 设置失败会撤销已尝试的配置，撤销失败可能触发固件恢复并短暂影响其他接口。
+
+出现「无法访问互联网」时，先保留连接状态，核对 `cmd wifi status`、`dumpsys wifi`、`dumpsys network_stack` 和 `dumpsys connectivity`。按时间区分网关邻居失败、DNS 超时、失去关联和重连拒绝。调试版可在有权读取的内核日志里查找 `IPv6 router unreachable, scheduling AP probe`。复测时可在路由器端切换 5 GHz 主信道，观察手机恢复联网的时间。
+
 测试时关闭热点，拔掉 USB，分别在 WPA2 和 WPA3 网络上熄屏待机。先测无流量时的休眠次数与耗电，再从另一台设备通过已建立的连接发送消息，记录到达时间。唤醒后对比 `/proc/interrupts` 中的 `vermeer-wlan-wake`、`/sys/power/suspend_stats/` 和启动 ID。若出现 `PCIe WAKE# unavailable`，检查 RC0 的 GPIO96 和中断占用。若发生重启，先保存 `/sys/fs/pstore/` 和启动原因，核对首次 MHI、PCIe 或看门狗异常。
 
 ### WALT 调频与选核

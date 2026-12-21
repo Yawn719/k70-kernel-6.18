@@ -12,6 +12,13 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## Wi-Fi 待机断流与恢复
+
+- OS4.0.2.0.XNKCNXM、A 槽、启动计数 175 的 guest6b 在联网验证通过并息屏后出现 IPv6 路由器邻居探测失败，随后 DNS 超时。系统持续显示关联，数小时后本地以原因 4 断开。重连时同一 BSSID 的频率由 5240 MHz 变为 5220 MHz，接入点返回状态 53，supplicant 清除了 PMKSA 缓存。缺少内核日志，无法确定换信道时间、固件是否上报 CSA 或 WoWLAN 设置是否失败。
+- `773fe899f4f1` 在 Vermeer 上回滚部分成功的 WoWLAN 协议卸载、硬件过滤、保活和 PNO 设置，回滚失败时请求固件恢复。固件报告 CSA 时为关联的普通 STA 预留接收后续信标的时间。
+- `6fb8075079e8` 在普通单链路 STA 的 IPv6 路由器邻居失败时请求 mac80211 复查接入点，按关联限频。断开时注销回调并撤销排队任务。保留固件节电、s2idle 和用户空间的认证缓存管理。
+- `4f5bebfccd17` 增加邻居类型与接口筛选、计时回绕、断开取消、CSA 和 WoWLAN 部分失败注入测试。wifi2 尚待拔线长待机、路由器换信道、重连与耗电实测。
+
 ## Wi-Fi 开机连接与扫描恢复
 
 - 在 `29c6e69220bb` 的基础上修正普通硬件扫描优先级未写入 WMI 命令的问题。启动超时后先检查迟到的启动事件，再带原请求编号和 vdev 进入取消流程。此前 STARTING 状态无法匹配 CANCELLED 回复，可能额外等待 3 秒。仅在取消命令提交成功且再次超时时请求固件恢复。
