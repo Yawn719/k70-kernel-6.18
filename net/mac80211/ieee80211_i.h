@@ -521,6 +521,7 @@ DECLARE_EWMA(beacon_signal, 4, 4)
 struct ieee80211_if_managed {
 #ifdef CONFIG_XIAOMI_VERMEER
 	struct vermeer_wifi_retry vermeer_retry;
+	struct vermeer_wifi_monitor vermeer_monitor;
 #endif
 	struct timer_list timer;
 	struct timer_list conn_mon_timer;

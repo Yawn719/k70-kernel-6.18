@@ -4,6 +4,7 @@
 
 #include <linux/if_ether.h>
 #include <linux/kconfig.h>
+#include <linux/notifier.h>
 #include <linux/types.h>
 
 struct cfg80211_pkt_pattern;
@@ -18,6 +19,20 @@ struct ieee80211_vif;
 struct ieee80211_mutable_offsets;
 
 #if defined(CONFIG_XIAOMI_VERMEER) && IS_ENABLED(CONFIG_CFG80211)
+struct wiphy_work;
+
+struct vermeer_wifi_monitor {
+	struct notifier_block nb;
+	struct net_device *netdev;
+	struct wiphy *wiphy;
+	struct wiphy_work *work;
+	unsigned long next_probe;
+};
+
+void vermeer_wifi_monitor_start(struct vermeer_wifi_monitor *mon,
+				struct net_device *netdev, struct wiphy_work *work);
+void vermeer_wifi_monitor_stop(struct vermeer_wifi_monitor *mon);
+
 struct vermeer_wifi_retry {
 	u8 bssid[ETH_ALEN];
 	unsigned long expires;

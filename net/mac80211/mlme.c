@@ -3993,6 +3993,11 @@ static void ieee80211_set_associated(struct ieee80211_sub_if_data *sdata,
 		ieee80211_recalc_smps(sdata, &sdata->deflink);
 	ieee80211_recalc_ps_vif(sdata);
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (!sdata->vif.p2p && !ieee80211_vif_is_mld(&sdata->vif))
+		vermeer_wifi_monitor_start(&sdata->u.mgd.vermeer_monitor,
+					   sdata->dev, &sdata->u.mgd.monitor_work);
+#endif
 	netif_carrier_on(sdata->dev);
 }
 
@@ -4059,6 +4064,9 @@ static void ieee80211_set_disassoc(struct ieee80211_sub_if_data *sdata,
 
 	ieee80211_stop_poll(sdata);
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	vermeer_wifi_monitor_stop(&ifmgd->vermeer_monitor);
+#endif
 	ifmgd->associated = false;
 
 	if (tx) {
@@ -8772,6 +8780,10 @@ static void ieee80211_sta_monitor_work(struct wiphy *wiphy,
 		container_of(work, struct ieee80211_sub_if_data,
 			     u.mgd.monitor_work);
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (sdata->u.mgd.vermeer_monitor.netdev && ieee80211_is_csa_in_progress(sdata))
+		return;
+#endif
 	ieee80211_mgd_probe_ap(sdata, false);
 }
 

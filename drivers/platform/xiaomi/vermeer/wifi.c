@@ -14,6 +14,8 @@
 #include <linux/vermeer_wifi.h>
 #include <net/cfg80211.h>
 #include <net/mac80211.h>
+#include <net/neighbour.h>
+#include <net/netevent.h>
 
 #define VERMEER_WIFI_MAX_STA_IFACES	2
 #define VERMEER_WIFI_MAX_VIF_ADDRS	4
@@ -91,6 +93,68 @@ void vermeer_wifi_assoc_wake(struct device *dev, struct ieee80211_vif *vif)
 		pm_wakeup_event(dev, 4500);
 }
 EXPORT_SYMBOL_GPL(vermeer_wifi_assoc_wake);
+
+/* Firmware may still report association when the router stops answering.
+ * Ask mac80211 to check the AP. Only its normal probe failure can disconnect
+ * the station, so an IPv6 outage alone need not disrupt IPv4.
+ */
+static int vermeer_wifi_neigh_event(struct notifier_block *nb,
+				    unsigned long event, void *data)
+{
+	struct vermeer_wifi_monitor *mon = container_of(nb, struct vermeer_wifi_monitor, nb);
+	struct neighbour *neigh = data;
+	unsigned long next, now = jiffies;
+
+	if (event != NETEVENT_NEIGH_UPDATE || neigh->dev != mon->netdev ||
+	    neigh->tbl->family != AF_INET6 || !(READ_ONCE(neigh->flags) & NTF_ROUTER) ||
+	    READ_ONCE(neigh->dead) || READ_ONCE(neigh->nud_state) != NUD_FAILED)
+		return NOTIFY_DONE;
+
+	next = READ_ONCE(mon->next_probe);
+	if (time_before(now, next) ||
+	    cmpxchg(&mon->next_probe, next, now + 60 * HZ) != next)
+		return NOTIFY_DONE;
+
+	/* Cover both default 500 ms nullfunc attempts across autosuspend. */
+	if (device_may_wakeup(wiphy_dev(mon->wiphy)))
+		pm_wakeup_event(wiphy_dev(mon->wiphy), 1000);
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
+		netdev_info(mon->netdev, "IPv6 router unreachable, scheduling AP probe\n");
+	wiphy_work_queue(mon->wiphy, mon->work);
+	return NOTIFY_OK;
+}
+
+void vermeer_wifi_monitor_start(struct vermeer_wifi_monitor *mon,
+				struct net_device *netdev, struct wiphy_work *work)
+{
+	struct wiphy *wiphy = netdev->ieee80211_ptr->wiphy;
+
+	lockdep_assert_wiphy(wiphy);
+	if (!vermeer_wifi_is_wcn7850(wiphy_dev(wiphy)) || mon->netdev)
+		return;
+
+	mon->wiphy = wiphy;
+	mon->work = work;
+	mon->netdev = netdev;
+	mon->next_probe = jiffies;
+	mon->nb.notifier_call = vermeer_wifi_neigh_event;
+	if (register_netevent_notifier(&mon->nb))
+		mon->netdev = NULL;
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_monitor_start);
+
+void vermeer_wifi_monitor_stop(struct vermeer_wifi_monitor *mon)
+{
+	if (!mon->netdev)
+		return;
+
+	lockdep_assert_wiphy(mon->wiphy);
+	/* Drain atomic callbacks before cancelling work for this association. */
+	unregister_netevent_notifier(&mon->nb);
+	wiphy_work_cancel(mon->wiphy, mon->work);
+	mon->netdev = NULL;
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_monitor_stop);
 
 /* The wiphy lock serializes this record with the next connection attempt. */
 void vermeer_wifi_handshake_timeout(struct device *dev, struct ieee80211_vif *vif,
