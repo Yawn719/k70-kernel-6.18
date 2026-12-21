@@ -1117,7 +1117,12 @@ int qcom_scm_assign_mem(phys_addr_t mem_addr, size_t mem_sz,
 	size_t dest_sz;
 	size_t src_sz;
 	size_t ptr_sz;
+#ifdef CONFIG_XIAOMI_VERMEER
+	/* The CPU subsystem guest uses VMID 50 in the returned owner mask. */
+	u64 next_vm;
+#else
 	int next_vm;
+#endif
 	__le32 *src;
 	int ret, i, b;
 	u64 srcvm_bits = *srcvm;

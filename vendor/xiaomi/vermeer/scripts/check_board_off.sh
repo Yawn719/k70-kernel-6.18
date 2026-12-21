@@ -20,7 +20,7 @@ fi
 objects=(
     arch/arm64/gunyah/gunyah_hypercall.o drivers/virt/gunyah/rsc_mgr.o
     arch/arm64/kernel/setup.o fs/namespace.o kernel/sys.o
-    drivers/thermal/thermal_core.o
+    drivers/thermal/thermal_core.o drivers/firmware/qcom/qcom_scm.o
     drivers/interconnect/debugfs-client.o
     drivers/clk/qcom/{dispcc,gpucc}-sm8550.o
     drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_ringbuffer,msm_gem_submit,msm_gem_vma}.o
