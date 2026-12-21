@@ -12,6 +12,13 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## guest9 固定来宾的 OS4 设备接口
+
+- 对照同版 qcrosvm 与 gunyah.ko，创建 VM 后由设置固件名的请求完成加载、认证、初始化和资源发现。原厂运行树所用的固定来宾采用绑定调度，用户空间创建一个控制 vCPU，在运行请求中启动 VM 并等待退出。
+- `1fb2b6b43a35` 在 Vermeer 的旧版 RM 上注册仅支持 cpusys_vm 的 /dev/gunyah，保留调试状态并移除并行的 sysfs 启动入口。仅处理原厂的五个必要 ioctl。提前关闭、准备超时和启动失败进入清理流程，运行后的退出通知由常驻通知回调接收。未改变固件内容、内存交接参数或认证条件。
+- `222cb1367b44` 增加接口、权限、调用次序、取消和提前退出测试。128 项主机测试及专项检查通过，关闭板级配置编译 46 个公共对象通过。9 项来宾模拟测试通过 ASan 和 UBSan 检查，另以主机线程和信号量模拟 1200 次工作线程与 ioctl 交互。
+- OS4.0.2.0.XNKCNXM 的 guest9 ThinLTO Debug 和 Release 均通过启动镜像、15 个模块及 1935 项符号 CRC 校验。两版各 8 份设备树和四个 AK3 的清单、XZ 载荷回读一致。modpost 仍有 4 个导出符号未生成版本，沿用的 KG6 模块有 66 项导入不在内核导出表中，缺少符号 CRC。未实刷，待核对 qcrosvm 选择的接口、认证错误 8 和实际运行状态。
+
 ## qcrosvm 原厂 5.15.197 实机对照
 
 - 国行 OS4.0.2.0.XNKCNXM、A 槽启动计数 189。运行内核及 gunyah、gh_rm_drv、mdt_loader、secure_buffer、qcom_scm 五个模块的 Build ID 均匹配同版 OTA。开机约 3.763 秒时 VM 50 就绪，约 3.767 秒时内核确认来宾开始运行。开机超过 115 秒后 qcrosvm 仍持有 /dev/gunyah、VM 和 vCPU 0 的文件描述符，来宾线程位于 gh_vcpu_ioctl。
