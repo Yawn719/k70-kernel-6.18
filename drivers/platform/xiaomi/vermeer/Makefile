@@ -50,7 +50,7 @@ ifeq ($(CONFIG_SCSI_UFSHCD)$(CONFIG_ANDROID_VENDOR_HOOKS),yy)
 obj-y += mi_memory.o
 endif
 ifeq ($(CONFIG_GUNYAH)$(CONFIG_QCOM_SCM)$(CONFIG_QCOM_MDT_LOADER),yyy)
-obj-y += cpusys_vm.o
+obj-y += cpusys_vm.o cpusys_device.o
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += guest_log.o
 endif
 ifeq ($(CONFIG_GUNYAH),y)

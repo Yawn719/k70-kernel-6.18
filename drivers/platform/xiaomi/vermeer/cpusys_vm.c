@@ -19,6 +19,7 @@
 
 #include "../../../virt/gunyah/rsc_mgr.h"
 #include "guest_log.h"
+#include "cpusys_device.h"
 
 #define CPUSYS_BASE	0x80a00000
 #define CPUSYS_VMID	0x32
@@ -152,10 +153,19 @@ static inline void guest_metadata(size_t offset, size_t length) { }
 static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 {
 	const struct gunyah_rm_vm_status_payload *msg = data;
+	struct gunyah_rm_vm_status_payload exit = {};
 	int state;
 
-	if (event != GUNYAH_RM_NOTIFICATION_VM_STATUS || !msg ||
-	    le16_to_cpu(msg->vmid) != CPUSYS_VMID)
+	if (event == GUNYAH_RM_NOTIFICATION_VM_EXITED && data) {
+		const struct gunyah_rm_vm_exited_payload *payload = data;
+
+		exit.vmid = payload->vmid;
+		exit.vm_status = GUNYAH_RM_VM_STATUS_EXITED;
+		msg = &exit;
+	} else if (event != GUNYAH_RM_NOTIFICATION_VM_STATUS) {
+		return NOTIFY_DONE;
+	}
+	if (!msg || le16_to_cpu(msg->vmid) != CPUSYS_VMID)
 		return NOTIFY_DONE;
 
 	/* Cleanup notifications must not overwrite the original failure. */
@@ -188,6 +198,7 @@ static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 	case GUNYAH_RM_VM_STATUS_RESETTING:
 	case GUNYAH_RM_VM_STATUS_RESET:
 	case GUNYAH_RM_VM_STATUS_RESET_FAILED:
+		cpusys_guest_exited();
 		/* Authentication may finish concurrently with this notification. */
 		if (state == WAIT_AUTH) {
 			state = atomic_cmpxchg(&guest_state, WAIT_AUTH, GUEST_FAILED);
@@ -576,6 +587,12 @@ static int start_guest(void *unused)
 	if (ret)
 		goto shutdown;
 	kfree(resources);
+	if (use_rm) {
+		guest_phase("vcpu");
+		ret = cpusys_wait_run();
+		if (ret)
+			goto shutdown;
+	}
 	guest_phase("time_base");
 	set_time_base();
 	/* Never initiate a late start after the caller abandoned preparation. */
@@ -616,7 +633,9 @@ dealloc:
 	if (cleanup)
 		pr_err("cpusys_vm: VMID deallocation failed (%d)\n", cleanup);
 unregister:
-	gunyah_rm_notifier_unregister(rm, &vm_nb);
+	/* The pinned guest's control vCPU waits on the exit notification. */
+	if (ret || !use_rm)
+		gunyah_rm_notifier_unregister(rm, &vm_nb);
 out:
 	if (ret)
 		pr_err("cpusys_vm: secure start failed (%d)\n", ret);
@@ -630,6 +649,8 @@ out:
 		WRITE_ONCE(query_rc, -EINPROGRESS);
 	smp_store_release(&finished, true);
 #endif
+	if (use_rm)
+		cpusys_boot_complete(ret);
 	complete(&done);
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	if (READ_ONCE(query_rc) == -EINPROGRESS)
@@ -639,16 +660,18 @@ out:
 	return 0;
 }
 
-static ssize_t boot_guestvm_store(struct kobject *kobj, struct kobj_attribute *attr,
-				  const char *buf, size_t count)
+void cpusys_abandon(void)
+{
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(writer_timeout, true);
+#endif
+	atomic_cmpxchg(&requested, PREPARING, ABANDONED);
+}
+
+int cpusys_prepare(void)
 {
 	struct task_struct *task;
-	bool boot;
 
-	if (!uid_eq(current_euid(), GLOBAL_ROOT_UID))
-		return -EPERM;
-	if (memchr(buf, 0, count) || kstrtobool(buf, &boot) || !boot)
-		return -EINVAL;
 	if (atomic_cmpxchg(&requested, IDLE, PREPARING))
 		return -EALREADY;
 	task = kthread_run(start_guest, NULL, "cpusys_vm");
@@ -656,11 +679,24 @@ static ssize_t boot_guestvm_store(struct kobject *kobj, struct kobj_attribute *a
 		atomic_set(&requested, IDLE);
 		return PTR_ERR(task);
 	}
+	return 0;
+}
+
+static ssize_t boot_guestvm_store(struct kobject *kobj, struct kobj_attribute *attr,
+				  const char *buf, size_t count)
+{
+	int ret;
+	bool boot;
+
+	if (!uid_eq(current_euid(), GLOBAL_ROOT_UID))
+		return -EPERM;
+	if (memchr(buf, 0, count) || kstrtobool(buf, &boot) || !boot)
+		return -EINVAL;
+	ret = cpusys_prepare();
+	if (ret)
+		return ret;
 	if (!wait_for_completion_timeout(&done, msecs_to_jiffies(5000))) {
-#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-		WRITE_ONCE(writer_timeout, true);
-#endif
-		atomic_cmpxchg(&requested, PREPARING, ABANDONED);
+		cpusys_abandon();
 		return -ETIMEDOUT;
 	}
 	return result ? result : count;
@@ -692,10 +728,14 @@ static int cpusys_probe(struct auxiliary_device *adev, const struct auxiliary_de
 	dir = kobject_create_and_add("load_guestvm_cpusys_vm", kernel_kobj);
 	if (!dir)
 		return -ENOMEM;
-	ret = sysfs_create_file(dir, &boot_guestvm.attr);
+	/* Never expose two launch paths for the same reserved memory. */
+	if (vermeer_legacy_rm())
+		ret = cpusys_device_register();
+	else
+		ret = sysfs_create_file(dir, &boot_guestvm.attr);
 	if (ret) {
 		kobject_put(dir);
-		return dev_err_probe(&adev->dev, ret, "cpusys_vm sysfs registration failed\n");
+		return dev_err_probe(&adev->dev, ret, "cpusys_vm registration failed\n");
 	}
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	if (sysfs_create_file(dir, &boot_status.attr))

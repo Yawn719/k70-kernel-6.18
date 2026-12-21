@@ -346,9 +346,12 @@ static inline void gunyah_rm_try_complete_message(struct gunyah_rm *rm)
 		gunyah_rm_complete_reply(rm, message);
 		break;
 	case RM_RPC_TYPE_NOTIF:
-		if (rm->legacy_dev && message->msg_id == GUNYAH_RM_NOTIFICATION_VM_STATUS &&
-		    message->size < sizeof(struct gunyah_rm_vm_status_payload))
-			pr_warn_ratelimited("Short legacy VM status notification\n");
+		if (rm->legacy_dev &&
+		    ((message->msg_id == GUNYAH_RM_NOTIFICATION_VM_STATUS &&
+		      message->size < sizeof(struct gunyah_rm_vm_status_payload)) ||
+		     (message->msg_id == GUNYAH_RM_NOTIFICATION_VM_EXITED &&
+		      message->size < sizeof(struct gunyah_rm_vm_exited_payload))))
+			pr_warn_ratelimited("Short legacy VM notification\n");
 		else
 			blocking_notifier_call_chain(&rm->nh, message->msg_id,
 						     message->payload);
