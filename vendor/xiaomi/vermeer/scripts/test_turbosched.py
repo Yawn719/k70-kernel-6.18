@@ -504,7 +504,7 @@ int main(void)
 ''')
 
     def test_guest_image_rpc_layout(self):
-        # OS4 gh_rm_drv.ko, gh_rm_vm_config_image and gh_rm_vm_auth_image.
+        # OS4 gh_rm_drv.ko memory lend, image configuration and authentication.
         # Check the serialized bytes, independently of the loader's mock calls.
         header = ROOT / 'drivers/virt/gunyah/rsc_mgr.h'
         rpc = header.with_name('rsc_mgr_rpc.c')
@@ -512,11 +512,23 @@ int main(void)
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+typedef uint8_t u8;
 typedef uint16_t u16, __le16;
 typedef uint32_t u32, __le32;
 typedef uint64_t u64, __le64;
+#define U32_MAX UINT32_MAX
+#define U8_MAX UINT8_MAX
+#define BIT(n) (1U << (n))
+#define le32_to_cpu(x) (x)
+#define flex_array_size(p,m,n) (sizeof((p)->m[0]) * (n))
+#define struct_size(p,m,n) (sizeof(*(p)) + flex_array_size(p,m,n))
+#define gunyah_rm_platform_pre_mem_share(r,p) 0
+#define gunyah_rm_platform_post_mem_reclaim(r,p) abort()
+#define gunyah_rm_mem_append(...) (abort(),-EINVAL)
+#define gunyah_rm_mem_reclaim(...) abort()
 #define __packed __attribute__((packed))
 #define cpu_to_le16(x) (x)
 #define cpu_to_le32(x) (x)
@@ -524,21 +536,36 @@ typedef uint64_t u64, __le64;
 #define kzalloc(n,f) calloc(1,n)
 #define kfree free
 #define pr_err(...) ((void)0)
-''' + extract(header, '#define GUNYAH_RM_RPC_VM_CONFIG_IMAGE', 'int gunyah_rm_notifier_register')
+''' + extract(ROOT / 'include/linux/gunyah.h', '#define GUNYAH_RM_ACL_X', 'enum gunyah_pagetable_access')
+    + extract(rpc, '#define GUNYAH_RM_RPC_MEM_SHARE', '/* Message IDs: VM Management */')
+    + extract(rpc, '/* Call: MEM_LEND, MEM_SHARE */', '/* Call: MEM_RELEASE */')
+    + extract(header, '#define GUNYAH_MEM_HANDLE_INVAL', 'int gunyah_rm_notifier_register')
     + extract(header, 'enum gunyah_rm_vm_auth_mechanism {', 'int gunyah_rm_vm_authenticate(')
     + extract(rpc, '#define GUNYAH_RM_RPC_VM_AUTH_IMAGE', '#define GUNYAH_RM_RPC_VM_INIT')
     + extract(rpc, '/* Call: VM_AUTH_IMAGE */', '/* Call: VM_SET_BOOT_CONTEXT */')
-    + extract('cpusys_vm.c', '#define CPUSYS_VMID', '#define CPUSYS_MDT') + r'''
+    + extract('cpusys_vm.c', '#define CPUSYS_BASE', '#define CPUSYS_MDT') + r'''
 static int calls;
 static int gunyah_rm_call(struct gunyah_rm *rm, u32 id, const void *data, size_t len,
                           void **resp, size_t *size)
 {
+    static const unsigned char lend[40] = {
+        [8] = 1, [12] = 50,0,7,0, [16] = 1,
+        [20] = 0,0,0xa0,0x80, [28] = 0,0,0x40,0
+    };
     static const unsigned char config[40] = {
         50,0, 1,0, 0x78,0x56,0x34,0x12, 0,0xb0,0x3f,0,
         [16] = 0x74,0x40
     };
     static const unsigned char auth[12] = {50,0, 1,0, 0,0,0,0, 35,0,0,0};
-    if (!calls++) {
+    if (++calls == 1) {
+        assert(id == 0x51000012 && len == sizeof(lend));
+        assert(!memcmp(data, lend, len));
+        *size = sizeof(u32);
+        *resp = malloc(*size);
+        *(u32 *)*resp = 0x12345678;
+        return 0;
+    }
+    if (calls == 2) {
         assert(id == 0x56000009 && len == sizeof(config));
         assert(!memcmp(data, config, len));
         return 0;
@@ -547,20 +574,30 @@ static int gunyah_rm_call(struct gunyah_rm *rm, u32 id, const void *data, size_t
     assert(!memcmp(data, auth, len));
     *size = 0;
     *resp = NULL;
-    return calls == 2 ? -EINVAL : 0;
+    return calls == 3 ? -EINVAL : 0;
 }
-''' + extract(rpc, 'int gunyah_rm_vm_configure(', 'ALLOW_ERROR_INJECTION(gunyah_rm_vm_configure')
+''' + extract(rpc, 'int gunyah_rm_mem_share(', 'ALLOW_ERROR_INJECTION(gunyah_rm_mem_share')
+    + extract(rpc, 'int gunyah_rm_vm_configure(', 'ALLOW_ERROR_INJECTION(gunyah_rm_vm_configure')
     + extract(rpc, 'int gunyah_rm_vm_authenticate(', 'ALLOW_ERROR_INJECTION(gunyah_rm_vm_authenticate') + r'''
 int main(void)
 {
     struct gunyah_rm_vm_authenticate_param_entry param = {
         .param_type = GUNYAH_VM_AUTH_PARAM_PAS_ID, .param = CPUSYS_PAS,
     };
+    struct gunyah_rm_mem_acl_entry acl = {
+        .vmid = CPUSYS_VMID, .perms = GUNYAH_RM_ACL_R | GUNYAH_RM_ACL_W | GUNYAH_RM_ACL_X,
+    };
+    struct gunyah_rm_mem_entry mem = { .phys_addr = CPUSYS_BASE, .size = 0x400000 };
+    struct gunyah_rm_mem_parcel parcel = {
+        .mem_type = GUNYAH_RM_MEM_TYPE_NORMAL, .mem_handle = GUNYAH_MEM_HANDLE_INVAL,
+        .n_acl_entries = 1, .acl_entries = &acl, .n_mem_entries = 1, .mem_entries = &mem,
+    };
+    assert(!gunyah_rm_mem_share(NULL, &parcel));
     assert(!gunyah_rm_vm_configure(NULL, CPUSYS_VMID, GUNYAH_RM_VM_AUTH_QCOM_TRUSTED_VM,
-                                   0x12345678, 0x3fb000, 16500, 0, 0));
+                                   parcel.mem_handle, 0x3fb000, 16500, 0, 0));
     assert(gunyah_rm_vm_authenticate(NULL, CPUSYS_VMID, 1, &param) == -EINVAL);
     assert(!gunyah_rm_vm_authenticate(NULL, CPUSYS_VMID, 1, &param));
-    assert(calls == 3);
+    assert(calls == 4);
 }
 ''')
 
@@ -673,18 +710,20 @@ int main(void)
         run_c(r'''
 #include <assert.h>
 #include <stddef.h>
+#include <string.h>
 #include <stdlib.h>
 #define CONFIG_XIAOMI_VERMEER 1
 typedef unsigned long long u64, phys_addr_t;
 typedef unsigned int __le32;
-struct qcom_scm_current_perm_info { int vmid, perm, ctx, ctx_size; };
-struct qcom_scm_mem_map_info { u64 mem_addr, mem_size; };
+typedef u64 __le64;
+''' + extract(ROOT / 'drivers/firmware/qcom/qcom_scm.c',
+              'struct qcom_scm_current_perm_info {', '/**') + r'''
 struct qcom_scm_vmperm { int vmid, perm; };
 #define hweight64 __builtin_popcountll
 #define SZ_64 64
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define __free(x)
-#define qcom_tzmem_alloc(pool,n,gfp) calloc(1,n)
+#define qcom_tzmem_alloc(pool,n,gfp) memset(malloc(n), 0xa5, n)
 #define qcom_tzmem_to_phys(p) ((size_t)(p))
 #define BITS_PER_TYPE(t) (sizeof(t)*8)
 #define BIT(x) (1UL << (x))
@@ -692,24 +731,41 @@ struct qcom_scm_vmperm { int vmid, perm; };
 #define cpu_to_le64(v) (v)
 #define ENOMEM 12
 #define dev_err(...)
-static int error, source;
-#define __qcom_scm_assign_mem(d,m,ms,p,ps,t,ts) \
-    (assert((m) && (ms) && (t) && (ts) && (ps)==4 && *(int *)(p)==source), free((void *)(p)), error)
+static int error, source, destinations;
+static int assign(size_t m, size_t ms, size_t p, size_t ps, size_t t, size_t ts)
+{
+    const struct qcom_scm_mem_map_info *map = (void *)m;
+    const struct qcom_scm_current_perm_info *dst = (void *)t;
+    assert(ms == 16 && map->mem_addr == 0x80a00000 && map->mem_size == 0x400000);
+    assert(ps == 4 && *(__le32 *)p == source);
+    assert(sizeof(*dst) == 24 && ts == destinations * sizeof(*dst));
+    for (size_t i = 0; i < ts / sizeof(*dst); i++) {
+        assert(dst[i].vmid == (i ? 31 : source == 3 ? 50 : 3) && dst[i].perm == 7);
+        assert(!dst[i].ctx && !dst[i].ctx_size && !dst[i].unused);
+    }
+    free((void *)p);
+    return error;
+}
+#define __qcom_scm_assign_mem(d,m,ms,p,ps,t,ts) assign(m,ms,p,ps,t,ts)
 ''' + source[start:source.index('EXPORT_SYMBOL_GPL(qcom_scm_assign_mem)', start)] + r'''
 int main(void)
 {
     struct qcom_scm_vmperm dest[] = {{50,7},{31,7}};
     u64 owners = BIT(3);
     source = 3;
+    destinations = 2;
     error = -5;
-    assert(qcom_scm_assign_mem(0, 4096, &owners, dest, 2) == -5 && owners == BIT(3));
+    assert(qcom_scm_assign_mem(0x80a00000, 0x400000, &owners, dest, 2) == -5 && owners == BIT(3));
     error = 0;
-    assert(!qcom_scm_assign_mem(0, 4096, &owners, dest, 2));
+    assert(!qcom_scm_assign_mem(0x80a00000, 0x400000, &owners, dest, 2));
     assert(owners == (BIT(50) | BIT(31)));
-    owners = BIT(50);
+    owners = BIT(3);
+    destinations = 1;
+    assert(!qcom_scm_assign_mem(0x80a00000, 0x400000, &owners, dest, 1));
+    assert(owners == BIT(50));
     source = 50;
     dest[0].vmid = 3;
-    assert(!qcom_scm_assign_mem(0, 4096, &owners, dest, 1) && owners == BIT(3));
+    assert(!qcom_scm_assign_mem(0x80a00000, 0x400000, &owners, dest, 1) && owners == BIT(3));
 }
 ''')
 
