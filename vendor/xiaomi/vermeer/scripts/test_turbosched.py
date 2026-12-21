@@ -211,6 +211,41 @@ int main(void)
 }
 ''')
 
+        # Exercise the one-shot diagnostic after completion, with a retained VMID.
+        run_c(r'''
+#define CONFIG_XIAOMI_VERMEER_DEBUG 1
+#define WRITE_ONCE(v,x) ((v) = (x))
+#define smp_store_release(p,v) (*(p) = (v))
+static int queries, query_rc, shutdown_rc, dealloc_rc, signaled, reset_rc;
+static void *guest_worker;
+#define current ((void *)1)
+static struct { unsigned id, error; } boot_reply, cleanup_reply;
+#define query_guest_status() do { \
+    assert(finished && signaled && !registered && !guest_worker && !frees); \
+    assert(result == -EACCES && query_rc == -EINPROGRESS); \
+    queries++; \
+} while (0)
+''' + code.replace('++finished', '++signaled').replace('++stops, scenario == SHUTDOWN',
+                                                      '++stops, reset_rc') + r'''
+int main(void)
+{
+    scenario = AUTH;
+    for (int i = 0; i < 6; i++) {
+        legacy = i != 0;
+        requested = PREPARING;
+        reset_rc = i == 1 ? 0 : -EOPNOTSUPP;
+        boot_reply.id = i == 2 ? 0x56000009 : 0x5600000a;
+        boot_reply.error = i == 3 ? 6 : 8;
+        cleanup_reply.id = i == 4 ? 0 : 0x56000006;
+        query_rc = shutdown_rc = -ENODATA;
+        queries = finished = signaled = frees = 0;
+        start_guest(NULL);
+        assert(signaled == 1 && finished && result == -EACCES && !starts);
+        assert(queries == (i == 5));
+    }
+}
+''')
+
     def test_ioctl_abi(self):
         code = r'''
 #include <assert.h>
@@ -568,6 +603,89 @@ int main(void)
 }
 ''')
 
+    def test_guest_scm_owner_mask(self):
+        source = (ROOT / 'drivers/firmware/qcom/qcom_scm.c').read_text()
+        start = source.index('int qcom_scm_assign_mem(')
+        run_c(r'''
+#include <assert.h>
+#include <stddef.h>
+#include <stdlib.h>
+#define CONFIG_XIAOMI_VERMEER 1
+typedef unsigned long long u64, phys_addr_t;
+typedef unsigned int __le32;
+struct qcom_scm_current_perm_info { int vmid, perm, ctx, ctx_size; };
+struct qcom_scm_mem_map_info { u64 mem_addr, mem_size; };
+struct qcom_scm_vmperm { int vmid, perm; };
+#define hweight64 __builtin_popcountll
+#define SZ_64 64
+#define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
+#define __free(x)
+#define qcom_tzmem_alloc(pool,n,gfp) calloc(1,n)
+#define qcom_tzmem_to_phys(p) ((size_t)(p))
+#define BITS_PER_TYPE(t) (sizeof(t)*8)
+#define BIT(x) (1UL << (x))
+#define cpu_to_le32(v) (v)
+#define cpu_to_le64(v) (v)
+#define ENOMEM 12
+#define dev_err(...)
+static int error, source;
+#define __qcom_scm_assign_mem(d,m,ms,p,ps,t,ts) \
+    (assert((m) && (ms) && (t) && (ts) && (ps)==4 && *(int *)(p)==source), free((void *)(p)), error)
+''' + source[start:source.index('EXPORT_SYMBOL_GPL(qcom_scm_assign_mem)', start)] + r'''
+int main(void)
+{
+    struct qcom_scm_vmperm dest[] = {{50,7},{31,7}};
+    u64 owners = BIT(3);
+    source = 3;
+    error = -5;
+    assert(qcom_scm_assign_mem(0, 4096, &owners, dest, 2) == -5 && owners == BIT(3));
+    error = 0;
+    assert(!qcom_scm_assign_mem(0, 4096, &owners, dest, 2));
+    assert(owners == (BIT(50) | BIT(31)));
+    owners = BIT(50);
+    source = 50;
+    dest[0].vmid = 3;
+    assert(!qcom_scm_assign_mem(0, 4096, &owners, dest, 1) && owners == BIT(3));
+}
+''')
+
+    def test_guest_status_timeout(self):
+        source = (ROOT / 'drivers/virt/gunyah/rsc_mgr.c').read_text()
+        start = source.index('static int gunyah_rm_wait_status(')
+        run_c(r'''
+#include <assert.h>
+#include <errno.h>
+#include <stddef.h>
+struct gunyah_rm_message { struct { int seq; } reply; void *payload; };
+struct gunyah_rm { struct gunyah_rm_message *active_rx_message; };
+static int completed, disabled, pending, freed;
+#define msecs_to_jiffies(t) (t)
+#define wait_for_completion_timeout(c,t) (assert((t)==500), completed)
+#define disable_irq(irq) (disabled++)
+#define enable_irq(irq) (assert(disabled==1), disabled--)
+#define xa_erase(x,s) (assert(disabled && (s)==7), __sync_lock_test_and_set(&pending,0))
+#define kfree(p) (assert(disabled), freed++)
+''' + source[start:source.index('/**', start)] + r'''
+int main(void)
+{
+    struct gunyah_rm_message query = {{7}}, other = {{8}};
+    struct gunyah_rm bus = {&query};
+    completed = 1;
+    assert(!gunyah_rm_wait_status(&bus,&query) && !disabled && !freed);
+    completed = 0;
+    bus.active_rx_message = NULL;
+    assert(!gunyah_rm_wait_status(&bus,&query) && !disabled && !freed);
+    pending = 1;
+    bus.active_rx_message = &query;
+    assert(gunyah_rm_wait_status(&bus,&query) == -ETIMEDOUT);
+    assert(!disabled && !pending && !bus.active_rx_message && freed==1);
+    pending = 1;
+    bus.active_rx_message = &other;
+    assert(gunyah_rm_wait_status(&bus,&query) == -ETIMEDOUT);
+    assert(!disabled && !pending && bus.active_rx_message==&other && freed==2);
+}
+''')
+
     def test_rm_signed_guest(self):
         code = r'''
 #include <assert.h>
@@ -606,8 +724,9 @@ struct gunyah_rm_vm_authenticate_param_entry { int param_type, param; };
 #define GUNYAH_MEM_HANDLE_INVAL -1
 #define GUNYAH_RM_VM_AUTH_QCOM_TRUSTED_VM 1
 #define GUNYAH_VM_AUTH_PARAM_PAS_ID 0
-enum { PREPARING, WAIT_READY, WAIT_RESET, RESET_OK };
-enum { OK, METADATA, ZERO, HUGE, OVERLAP, ASSIGN, LEND, LATE_LEND, CONFIGURE, LATE_CONFIG, AUTH, INIT,
+enum { PREPARING, WAIT_AUTH, WAIT_READY, WAIT_RESET, RESET_OK, GUEST_FAILED };
+#define atomic_cmpxchg(p,a,b) __sync_val_compare_and_swap(p,a,b)
+enum { OK, METADATA, ZERO, HUGE, OVERLAP, ASSIGN, LEND, LATE_LEND, CONFIGURE, LATE_CONFIG, CONFIG_FAIL_EVENT, AUTH, AUTH_FAIL_EVENT, INIT,
        RESET, TIMEOUT, FAILED, RECLAIM, RESTORE };
 static int step, requested, guest_state, assigned, lent, configured, authenticated, mapped;
 static unsigned char region[SZ_4M];
@@ -641,6 +760,7 @@ static int qcom_scm_assign_mem(u64 addr, size_t size, u64 *src, struct qcom_scm_
     assert(dst->perm == 7 && dst->vmid == (assigned ? 3 : 50));
     assert(*src == BIT_ULL(assigned ? 50 : 3));
     if (step == (assigned ? RESTORE : ASSIGN)) return -EIO;
+    *src = BIT_ULL(dst->vmid);
     assigned = !assigned;
     return 0;
 }
@@ -658,9 +778,11 @@ static int lend(struct gunyah_rm_mem_parcel *p)
 }
 #define gunyah_rm_mem_share(r,p) lend(p)
 #define gunyah_rm_vm_configure(r,v,a,h,o,l,x,y) (assert(lent && (h)==123 && (v)==50 && (a)==1 && \
-    (o)==0x3fb000 && (l)==16500 && !(x) && !(y)), step==CONFIGURE ? -EIO : (configured=1,requested=step==LATE_CONFIG,0))
+    (o)==0x3fb000 && (l)==16500 && !(x) && !(y)), step==CONFIGURE ? -EIO : (configured=1,requested=step==LATE_CONFIG, \
+    guest_state=step==CONFIG_FAIL_EVENT ? GUEST_FAILED : guest_state,0))
 #define gunyah_rm_vm_authenticate(r,v,n,a) (assert(configured && (n)==1 && (a)->param==35 && \
-    !(a)->param_type), step==AUTH ? -EACCES : (authenticated=1,0))
+    !(a)->param_type), step==AUTH ? -EACCES : (authenticated=1, \
+    guest_state=step==AUTH_FAIL_EVENT ? GUEST_FAILED : guest_state,0))
 #define gunyah_rm_vm_init(r,v) (assert(authenticated && guest_state == WAIT_READY), step==INIT ? -EIO : 0)
 #define gunyah_rm_vm_reset(r,v) (assert(configured && guest_state == WAIT_RESET), step==RESET ? -EIO : 0)
 #define wait_for_completion_timeout(c,t) (guest_state=step==FAILED ? WAIT_RESET : RESET_OK, step!=TIMEOUT)
@@ -679,10 +801,13 @@ int main(void)
         if (step == LATE_LEND || step == LATE_CONFIG)
             assert(rc == -ECANCELED && configured == (step == LATE_CONFIG));
         assert(!mapped && (!rc == (step == OK || step >= RESET)));
-        assert(authenticated == (step == OK || step >= INIT));
+        assert(authenticated == (step == OK || step >= AUTH_FAIL_EVENT));
+        if (step == CONFIG_FAIL_EVENT || step == AUTH_FAIL_EVENT)
+            assert(rc == -EIO && guest_state == GUEST_FAILED);
         rc = release_rm_guest(&image);
         assert((rc != 0) == (step >= RESET));
         assert(assigned == (step >= RESET));
+        if (image.assigned) assert(image.owners == BIT_ULL(assigned ? 50 : 3));
         assert(lent == (step >= RESET && step < RESTORE));
     }
 }
@@ -853,6 +978,24 @@ enum { GUNYAH_RM_VM_STATUS_READY = 2, GUNYAH_RM_VM_STATUS_INIT_FAILED = 8,
        GUNYAH_RM_VM_STATUS_RESET, GUNYAH_RM_VM_STATUS_RESET_FAILED };
 struct notifier_block {};
 struct gunyah_rm_vm_status_payload { int vmid, vm_status, os_status, app_status; };
+#include <stdlib.h>
+#define smp_store_release(p,v) (*(p) = (v))
+typedef unsigned char u8;
+typedef u32 __le32;
+#define cpu_to_le32(x) (x)
+#define get_unaligned_le16(p) ((p)[0] | ((p)[1] << 8))
+#define kfree free
+#define VERMEER_VM_GET_STATUS 0x56000017
+#define rm NULL
+static int mode;
+static int gunyah_rm_call(void *bus, u32 id, u32 *req, size_t len, void **reply, size_t *size)
+{
+    assert(id == 0x56000017 && len == 4 && *req == 50);
+    if (mode < 0) return mode;
+    *size = mode;
+    *reply = mode ? memcpy(malloc(mode), "\006\002\064\022\000", mode) : NULL;
+    return 0;
+}
 ''' + extract('cpusys_vm.c', 'enum guest_state', 'static struct notifier_block vm_nb')
         run_c(code + r'''
 int main(void)
@@ -883,6 +1026,25 @@ int main(void)
     assert(strstr(buf, "cleanup=reset cleanup_rpc=56000006 cleanup_error=ffffffff cleanup_size=0 readback=match"));
     vm_event(NULL, 1, &msg);
     assert(!completions && vm_status == -1);
+    for (mode = 0; mode <= 5; mode++) {
+        query_guest_status();
+        assert(query_rc == (mode == 4 ? 0 : -EPROTO));
+        if (mode == 4) {
+            boot_status_show(NULL, NULL, buf);
+            assert(strstr(buf, "query_rc=0 query_vm=6 query_os=2 query_app=4660"));
+        }
+    }
+    mode = -EOPNOTSUPP;
+    query_guest_status();
+    assert(query_rc == mode && boot_reply.error == 8 && cleanup_reply.error == 0xffffffff);
+    guest_state = WAIT_AUTH;
+    vm_event(NULL, 1, &msg);
+    assert(!completions && guest_state == WAIT_AUTH && vm_status == 2);
+    msg.vm_status = 8;
+    vm_event(NULL, 1, &msg);
+    msg.vm_status = 2;
+    vm_event(NULL, 1, &msg);
+    assert(!completions && guest_state == GUEST_FAILED && vm_status == 8);
     guest_state = WAIT_READY;
     msg.vmid++;
     vm_event(NULL, 1, &msg);

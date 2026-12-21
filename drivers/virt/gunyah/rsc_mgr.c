@@ -630,6 +630,30 @@ static int gunyah_rm_send_request(struct gunyah_rm *rm, u32 message_id,
 	return ret;
 }
 
+/* Only the read-only legacy status query may be abandoned. */
+static int gunyah_rm_wait_status(struct gunyah_rm *rm, struct gunyah_rm_message *message)
+{
+	int ret = 0;
+
+	if (wait_for_completion_timeout(&message->reply.seq_done, msecs_to_jiffies(500)))
+		return 0;
+
+	/*
+	 * Drain the threaded receiver before detaching the stack message.
+	 * If the receiver already erased the sequence, it completed or
+	 * aborted the reply while we were waiting for the IRQ to drain.
+	 */
+	disable_irq(rm->rx_ghrsc.irq);
+	if (xa_erase(&rm->call_xarray, message->reply.seq)) {
+		if (rm->active_rx_message == message)
+			rm->active_rx_message = NULL;
+		kfree(message->payload);
+		ret = -ETIMEDOUT;
+	}
+	enable_irq(rm->rx_ghrsc.irq);
+	return ret;
+}
+
 /**
  * gunyah_rm_call: Achieve request-response type communication with RPC
  * @rm: Pointer to Gunyah resource manager internal data
@@ -694,7 +718,14 @@ int gunyah_rm_call(struct gunyah_rm *rm, u32 message_id, const void *req_buf,
 	 * Wait for response. Uninterruptible because rollback based on what RM did to VM
 	 * requires us to know how RM handled the call.
 	 */
-	wait_for_completion(&message.reply.seq_done);
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && rm->legacy_dev &&
+	    message_id == VERMEER_VM_GET_STATUS) {
+		ret = gunyah_rm_wait_status(rm, &message);
+		if (ret)
+			goto out;
+	} else {
+		wait_for_completion(&message.reply.seq_done);
+	}
 
 	/* Check for internal (kernel) error waiting for the response */
 	if (message.reply.ret) {

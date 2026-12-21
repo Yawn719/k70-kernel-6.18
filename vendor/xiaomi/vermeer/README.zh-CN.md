@@ -170,6 +170,8 @@ OS4.0.2.0.XNKCNXM 原厂相机后置普通拍照（Sat，`0x8001`）通过同版
    - `none` 表示未执行，`absent` 表示缺少日志描述，`invalid` 表示描述无效，`outside` 表示预留区范围校验失败，`unmapped` 表示映射失败，`header` 表示日志头的长度超出映射边界。
    - `quiet` 表示可读长度没有增长，`busy` 表示复制过程中可读长度变化，`nomem` 表示分配失败，`other` 表示新增内容未命中已知类别。
 4. `cleanup` 指示最后执行的清理步骤。`cleanup_rpc`、`cleanup_error` 和 `cleanup_size` 单独记录清理期间最后一份完整回复。清理时的 `ffffffff` 表示该请求未实现。清理错误不会覆盖启动结果。
+5. `event_stage` 标识目标来宾最后一次启动通知到达的阶段。`configure` 和 `auth` 期间收到失败通知会阻止初始化，提前收到 READY 不会放行。`vm_status=-1` 表示观察窗口内未记录到通知。
+6. 仅当认证返回校验失败且复位未实现、VMID 仍保留时，调试版在通知写入方后查询一次原厂 VM_GET_STATUS。`query_rc=-61` 表示未执行，`-115` 表示仍在查询，可稍后重读。`-110` 表示超时，`-71` 表示回复格式错误。只有 `query_rc=0` 时，`query_vm`、`query_os`、`query_app` 才有效。这是清理尝试后的快照，不能据此断定认证失败原因。
 
 
 调试版的 `boot_status` 只保存本次开机的状态，权限为 0400。`done=1` 时 `rc` 才是工作线程的最终结果。`writer_timeout=1` 表示调用方等待超时，后台操作可能仍在进行。`stage` 显示当前或最后执行的步骤，包括请求固件（`firmware`）、加载分段（`mdt`）、PAS 认证（`auth`）、等待来宾就绪（`ready`）、查询资源（`resources`）和请求启动（`start`）。`vm_status` 是收到的最后一条来宾状态，-1 表示尚未收到，2 为就绪，3 为运行，8 为初始化失败，9 为退出。

@@ -37,7 +37,7 @@ static DECLARE_COMPLETION(reset_done);
 enum boot_state { IDLE, PREPARING, STARTING, ABANDONED };
 static atomic_t requested = ATOMIC_INIT(IDLE);
 static int result;
-enum guest_state { DISARMED, WAIT_READY, GUEST_READY, GUEST_FAILED, WAIT_RESET, RESET_OK };
+enum guest_state { DISARMED, WAIT_AUTH, WAIT_READY, GUEST_READY, GUEST_FAILED, WAIT_RESET, RESET_OK };
 static atomic_t guest_state = ATOMIC_INIT(DISARMED);
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
@@ -52,6 +52,7 @@ static const char *cleanup_phase;
 static size_t metadata_offset, metadata_size;
 static const char *readback = "none";
 static const char *auth_log = "none";
+static int query_rc = -ENODATA, query_vm = -1, query_os = -1, query_app = -1;
 
 struct guest_reply {
 	u32 id, error;
@@ -91,15 +92,40 @@ static void guest_phase(const char *name)
 	WRITE_ONCE(phase, name);
 }
 
+/* OS4 VM_GET_STATUS returns a four-byte status without a VMID prefix. */
+static void query_guest_status(void)
+{
+	__le32 req = cpu_to_le32(CPUSYS_VMID);
+	u8 *reply = NULL;
+	size_t size;
+	int ret;
+
+	ret = gunyah_rm_call(rm, VERMEER_VM_GET_STATUS, &req, sizeof(req),
+			     (void **)&reply, &size);
+	if (!ret) {
+		if (size != 4 || !reply) {
+			ret = -EPROTO;
+		} else {
+			WRITE_ONCE(query_vm, reply[0]);
+			WRITE_ONCE(query_os, reply[1]);
+			WRITE_ONCE(query_app, get_unaligned_le16(reply + 2));
+		}
+		kfree(reply);
+	}
+	smp_store_release(&query_rc, ret);
+}
+
 static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	bool ended = smp_load_acquire(&finished);
+	int status = smp_load_acquire(&query_rc);
 	const char *cleanup = READ_ONCE(cleanup_phase);
 
 	return sysfs_emit(buf, "stage=%s done=%d rc=%d vm_status=%d writer_timeout=%d "
 			  "event_stage=%s os_status=%d app_status=%d shutdown_rc=%d dealloc_rc=%d "
 			  "mdt_offset=%zx mdt_size=%zu rpc=%08x rm_error=%08x reply_size=%zu "
-			  "cleanup=%s cleanup_rpc=%08x cleanup_error=%08x cleanup_size=%zu readback=%s auth_log=%s\n",
+			  "cleanup=%s cleanup_rpc=%08x cleanup_error=%08x cleanup_size=%zu readback=%s auth_log=%s "
+			  "query_rc=%d query_vm=%d query_os=%d query_app=%d\n",
 			  READ_ONCE(phase), ended, ended ? result : -EINPROGRESS,
 			  READ_ONCE(vm_status), READ_ONCE(writer_timeout),
 			  READ_ONCE(event_phase), READ_ONCE(os_status), READ_ONCE(app_status),
@@ -109,7 +135,8 @@ static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *att
 			  READ_ONCE(boot_reply.size), cleanup ?: "none",
 			  READ_ONCE(cleanup_reply.id), READ_ONCE(cleanup_reply.error),
 			  READ_ONCE(cleanup_reply.size), READ_ONCE(readback),
-			  READ_ONCE(auth_log));
+			  READ_ONCE(auth_log), status, READ_ONCE(query_vm),
+			  READ_ONCE(query_os), READ_ONCE(query_app));
 }
 static struct kobj_attribute boot_status = __ATTR(boot_status, 0400, boot_status_show, NULL);
 #else
@@ -138,7 +165,7 @@ static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 		}
 		return NOTIFY_DONE;
 	}
-	if (state != WAIT_READY && state != GUEST_READY)
+	if (state != WAIT_AUTH && state != WAIT_READY && state != GUEST_READY)
 		return NOTIFY_DONE;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	WRITE_ONCE(event_phase, READ_ONCE(phase));
@@ -148,7 +175,8 @@ static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 #endif
 	switch (msg->vm_status) {
 	case GUNYAH_RM_VM_STATUS_READY:
-		if (atomic_cmpxchg(&guest_state, WAIT_READY, GUEST_READY) == WAIT_READY)
+		if (state == WAIT_READY &&
+		    atomic_cmpxchg(&guest_state, WAIT_READY, GUEST_READY) == WAIT_READY)
 			complete(&ready);
 		break;
 	case GUNYAH_RM_VM_STATUS_INIT_FAILED:
@@ -156,6 +184,12 @@ static int vm_event(struct notifier_block *nb, unsigned long event, void *data)
 	case GUNYAH_RM_VM_STATUS_RESETTING:
 	case GUNYAH_RM_VM_STATUS_RESET:
 	case GUNYAH_RM_VM_STATUS_RESET_FAILED:
+		/* Authentication may finish concurrently with this notification. */
+		if (state == WAIT_AUTH) {
+			state = atomic_cmpxchg(&guest_state, WAIT_AUTH, GUEST_FAILED);
+			if (state != WAIT_READY)
+				break;
+		}
 		if (atomic_cmpxchg(&guest_state, state, GUEST_FAILED) == state)
 			complete(&ready);
 		break;
@@ -258,6 +292,7 @@ struct guest_image {
 	struct gunyah_rm_mem_parcel parcel;
 	struct gunyah_rm_mem_acl_entry acl;
 	struct gunyah_rm_mem_entry mem;
+	u64 owners;
 	bool assigned, lent, configured;
 };
 
@@ -352,15 +387,16 @@ release:
 	return ret;
 }
 
-static int assign_image(bool to_guest)
+static int assign_image(struct guest_image *image, bool to_guest)
 {
 	struct qcom_scm_vmperm dst = {
 		.vmid = to_guest ? CPUSYS_VMID : QCOM_SCM_VMID_HLOS,
 		.perm = QCOM_SCM_PERM_RWX,
 	};
-	u64 src = BIT_ULL(to_guest ? QCOM_SCM_VMID_HLOS : CPUSYS_VMID);
 
-	return qcom_scm_assign_mem(CPUSYS_BASE, SZ_4M, &src, &dst, 1);
+	if (to_guest)
+		image->owners = BIT_ULL(QCOM_SCM_VMID_HLOS);
+	return qcom_scm_assign_mem(CPUSYS_BASE, SZ_4M, &image->owners, &dst, 1);
 }
 
 static int load_rm_guest(struct device *dev, struct guest_image *image)
@@ -398,7 +434,7 @@ static int load_rm_guest(struct device *dev, struct guest_image *image)
 	parcel->mem_entries = &image->mem;
 
 	guest_phase("assign");
-	ret = assign_image(true);
+	ret = assign_image(image, true);
 	if (ret)
 		return ret;
 	image->assigned = true;
@@ -410,6 +446,7 @@ static int load_rm_guest(struct device *dev, struct guest_image *image)
 	if (atomic_read(&requested) != PREPARING)
 		return -ECANCELED;
 	guest_phase("configure");
+	atomic_set(&guest_state, WAIT_AUTH);
 	ret = gunyah_rm_vm_configure(rm, CPUSYS_VMID, GUNYAH_RM_VM_AUTH_QCOM_TRUSTED_VM,
 				     parcel->mem_handle, offset, length, 0, 0);
 	if (ret)
@@ -417,6 +454,8 @@ static int load_rm_guest(struct device *dev, struct guest_image *image)
 	image->configured = true;
 	if (atomic_read(&requested) != PREPARING)
 		return -ECANCELED;
+	if (atomic_read(&guest_state) != WAIT_AUTH)
+		return -EIO;
 	guest_phase("auth");
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	vermeer_guest_log_begin();
@@ -429,8 +468,9 @@ static int load_rm_guest(struct device *dev, struct guest_image *image)
 		return ret;
 	if (atomic_read(&requested) != PREPARING)
 		return -ECANCELED;
+	if (atomic_cmpxchg(&guest_state, WAIT_AUTH, WAIT_READY) != WAIT_AUTH)
+		return -EIO;
 	guest_phase("init");
-	atomic_set(&guest_state, WAIT_READY);
 	return gunyah_rm_vm_init(rm, CPUSYS_VMID);
 }
 
@@ -459,7 +499,7 @@ static int release_rm_guest(struct guest_image *image)
 	if (!image->assigned)
 		return 0;
 	guest_cleanup("restore");
-	return assign_image(false);
+	return assign_image(image, false);
 }
 
 /* OS4 can acknowledge a reservation with no payload or return a VMID.
@@ -566,7 +606,6 @@ dealloc:
 unregister:
 	gunyah_rm_notifier_unregister(rm, &vm_nb);
 out:
-	gunyah_rm_put(rm);
 	if (ret)
 		pr_err("cpusys_vm: secure start failed (%d)\n", ret);
 	else
@@ -574,9 +613,17 @@ out:
 	result = ret;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	WRITE_ONCE(guest_worker, NULL);
+	if (use_rm && boot_reply.id == 0x5600000a && boot_reply.error == 8 &&
+	    shutdown_rc == -EOPNOTSUPP && cleanup_reply.id == 0x56000006)
+		WRITE_ONCE(query_rc, -EINPROGRESS);
 	smp_store_release(&finished, true);
 #endif
 	complete(&done);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (READ_ONCE(query_rc) == -EINPROGRESS)
+		query_guest_status();
+#endif
+	gunyah_rm_put(rm);
 	return 0;
 }
 

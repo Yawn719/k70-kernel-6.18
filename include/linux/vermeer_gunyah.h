@@ -3,6 +3,8 @@
 #define _LINUX_VERMEER_GUNYAH_H
 #include <linux/of.h>
 
+#define VERMEER_VM_GET_STATUS 0x56000017
+
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && IS_BUILTIN(CONFIG_GUNYAH) && \
 	IS_BUILTIN(CONFIG_QCOM_SCM) && IS_BUILTIN(CONFIG_QCOM_MDT_LOADER)
 void vermeer_guest_reply(u32 id, u32 error, size_t size);
