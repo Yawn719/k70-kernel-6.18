@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Host tests for the Vermeer GKI configuration overlay."""
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -21,6 +23,23 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(self.output.read_text(), 'CONFIG_SAMPLE=y\nCONFIG_KEEP=y\n'
                          '# CONFIG_DROP is not set\n')
         verify(self.output, self.output, [self.board])
+
+    def test_lto_modes(self):
+        root = Path(__file__).resolve().parents[4]
+        # Exercise the real merge and mode switches without invoking Kbuild.
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.output.parent)}
+        command = ['make', '-f', 'build.mk', 'config', f'OUT_DIR={self.output.parent}',
+                   '-o', 'prepare-config', 'kbuild=true', 'GKI_DDK_COMPAT=0']
+        for args, thin in (([], True), (['LTO=thin'], True), (['LTO=none'], False)):
+            with self.subTest(args=args):
+                subprocess.run(command + args, cwd=root, env=env, check=True, capture_output=True)
+                config = (self.output.parent / 'vermeer.requested').read_text().splitlines()
+                self.assertEqual('CONFIG_LTO_CLANG_THIN=y' in config, thin)
+                self.assertEqual('CONFIG_LTO_NONE=y' in config, not thin)
+        result = subprocess.run(command + ['LTO=invalid'], cwd=root, env=env,
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('LTO must be thin or none', result.stderr)
 
     def test_duplicate(self):
         with self.assertRaisesRegex(ValueError, 'already in'):

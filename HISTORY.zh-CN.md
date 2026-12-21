@@ -12,6 +12,12 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## ThinLTO 默认配置（尚未提交）
+
+- 基于 `4eb5a888d72c`，Vermeer 从 Kconfig 默认的 `LTO_NONE` 改用 Clang ThinLTO，并提供 `LTO=none` 对照构建。此前用户反馈启用 ThinLTO 后画面停在 Redmi 标志，缺少对应镜像和启动日志，无法确定阻塞阶段。
+- 使用 OS4.0.2.0.XNKCNXM 全量 OTA、Android Clang 22.0.2 和默认 DDK 模式构建普通版 `thin1` 与 `none1`。两版均通过 `verify-boot` 和 `verify-modules`，各校验 15 个模块和 1935 项符号 CRC。反汇编确认两版均在扫描设备树前调用板级 `arm64_override_fdt()`，按函数名比对的 1206 个初始化回调顺序一致。未做实机验证。
+- 两版内核导出的 18959 个符号名称相同，CRC 全部不同。`GENDWARFKSYMS` 依赖 `!LTO`，ThinLTO 使用 `GENKSYMS`。`thin1` 的 `cpufreq_frequency_table_verify`、`inet_rcv_saddr_equal`、`inet_sk_get_local_port_range` 和 `inet_csk_get_port` 未能生成版本，所构建的外部模块没有导入这四个符号。两版预编译 SukiSU 模块均缺少 CRC 记录，另有 66 个导入不在内核导出表中，未验证加载。
+
 ## 图形缓冲区导入与 VM_BIND 相互等待
 
 - 国行 OS4.0.2.0.XNKCNXM、A 槽、启动计数 176，运行内核 Build ID 与 `wifi2` 调试版一致。SukiSU 管理器渲染线程在释放 GEM 句柄时阻塞，随后 SystemUI 导入 PRIME 缓冲区受阻，手势输入超时，系统重启了 SystemUI。此次未见此前的 GMU GPU_SET 超时、GPU 地址转换故障或抢占超时。

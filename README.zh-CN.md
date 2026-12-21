@@ -29,6 +29,8 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 
 [build.mk](build.mk) 是设备入口。根 `Makefile` 保持 ACK 的 Kbuild 行为。`./build.sh "${args[@]}"` 可替代完整构建命令，默认把日志写入 `build.log`，可设置 `BUILD_LOG` 和 `JOBS`。
 
+普通版和调试版默认使用 Clang ThinLTO（`LTO=thin`），实机启动待验证。需要关闭时使用 `./build.sh --release LTO=none OUT_DIR=out/release-none ROM_ZIP="$ROM"`，校验时沿用这些参数。两种模式使用独立输出目录，分别重建内核、模块和三份启动镜像。ThinLTO 会让模块符号版本工具从 `gendwarfksyms` 切换为 `genksyms`，不要混用两轮的模块或覆盖层。
+
 在终端执行 `./build.sh` 或 `./build.sh ROM_ZIP="$ROM"`，回车或输入 `1` 选择普通版（`out/release`），输入 `2` 选择调试版（`out/debug`），这两项默认各生成无模块和带 SukiSU 的两个 AK3 包。输入 `3` 或 `4` 分别只构建带 SukiSU 的普通版和调试版，输入 `q` 取消。普通版关闭两项诊断，调试版开启 `VERMEER_DEBUG`，拆分模式还开启 `VERMEER_BOOT_LOG`。显式指定的 `OUT_DIR` 和调试开关优先。
 
 可把 `--release` 或 `--debug` 放在第一个参数直接选版，例如 `./build.sh --debug config ROM_ZIP="$ROM"`。非交互运行、已指定调试开关或仅执行帮助、检查和校验时跳过菜单，未选版时沿用 `build.mk` 默认值。校验时使用相同版本和输入，例如 `./build.sh --debug verify-boot verify-modules ROM_ZIP="$ROM"`。
@@ -161,6 +163,7 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 
 - `VERMEER_DEBUG=1` 提供 `/sys/kernel/vermeer_debug/`。`mounts` 记录预设挂载点的尝试次数、失败次数、最后返回码和时间，重启即丢失。`firmware` 显示就绪标志。`capture` 默认开启，有 `CAP_SYS_ADMIN` 和系统授权时可暂停或继续统计。
 - `VERMEER_BOOT_LOG=1` 仅适用于拆分版。PID 1 成功读写挂载 F2FS `/metadata` 后，尝试以 `0600` 独占创建 `/metadata/vermeer-boot-v3.log`，已有文件不覆盖。筛选记录最长约 60 秒、最多 1 MiB。前 60 秒对 PID 1 的 `/dev/kmsg` 默认限流有诊断例外，显式禁用仍生效。
+- 停在 Redmi 标志时，滚动日志尚未显示，无法仅凭画面确定内核是否已启动。对比同一 ROM、源码和调试选项下的 `LTO=thin` 与 `LTO=none`，优先保留可读取的 `/sys/fs/pstore/console-ramoops-*` 和 `dmesg-ramoops-*`。
 - 首屏重启时先核对三份镜像来源、启动间隔和可见的 pstore 记录，再检查日志中的 init、fstab、AVB、F2FS 和固件错误。只有在具备读取权限时才收集受限日志，分享前脱敏。失败早于 `/metadata` 挂载或突然掉电时，文件可能缺失或不完整。
 
 ## 5. 配置与板级代码如何组织
@@ -177,7 +180,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 
 | 片段 | 负责的配置 |
 | --- | --- |
-| `board.config` | 平台总开关、命令行、GENI 串口、故障处理和版本基础值 |
+| `board.config` | 平台总开关、LTO、命令行、GENI 串口、故障处理和版本基础值 |
 | `soc.config` | SM8550 时钟、SMMU、互连、远端处理器和 GLINK |
 | `power.config` | PMIC、电池、充电、热控、Mi Thermal、RPMh、WALT |
 | `storage.config` | UFS、Boot Control 所需的 SCSI 通用字符设备、HWKM、SMCInvoke、MiMD 所用的内存 cgroup v1、zram 和承载 EROFS 的 32 MiB RAM 盘 |

@@ -6,8 +6,18 @@ fragments := $(addprefix $(config_dir)/vermeer/,board.config soc.config power.co
 config := $(out)/.config
 configure := $(root)/scripts/config --file $(config)
 
+LTO ?= thin
+ifneq ($(LTO),thin)
+ifneq ($(LTO),none)
+$(error LTO must be thin or none)
+endif
+endif
+
 config: prepare-config
 	@python3 "$(board)/scripts/config.py" merge "$(config)" "$(config_dir)/gki_defconfig" $(fragments)
+ifeq ($(LTO),none)
+	@$(configure) -d LTO_CLANG_THIN -e LTO_NONE
+endif
 ifeq ($(GKI_DDK_COMPAT),1)
 	@$(configure) -e KASAN -e KASAN_HW_TAGS -e CFI_ICALL_NORMALIZE_INTEGERS \
 		--set-val LOG_BUF_SHIFT $(LOG_BUF_SHIFT) --set-str LOCALVERSION "$(DDK_LOCALVERSION)"

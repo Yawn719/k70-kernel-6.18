@@ -105,7 +105,7 @@ help:
 	@echo "Standalone boot: ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone"
 	@echo "Device only: make -f build.mk repair-wqhd [ADB=adb.exe]"
 	@echo 'make -f build.mk [-jN] [all|config|kernel|vendor-modules|overlay|image|images|anykernel]'
-	@echo 'OUT_DIR=$(out) GKI_DDK_COMPAT=$(GKI_DDK_COMPAT) BUILD_MODULES=$(BUILD_MODULES)'
+	@echo 'OUT_DIR=$(out) LTO=$(LTO) [thin|none] GKI_DDK_COMPAT=$(GKI_DDK_COMPAT) BUILD_MODULES=$(BUILD_MODULES)'
 
 # Use the previous overlay for the first link when available. Changing
 # between DDK and legacy must invalidate .incbin even for older inputs.

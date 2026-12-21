@@ -21,6 +21,8 @@ make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
 
 Run `./build.sh ROM_ZIP="$ROM"` in a terminal and press Enter or `1` for release (`out/release`), `2` for debug (`out/debug`), or `q` to cancel. Debug enables diagnostics and, for split builds, boot logging. Pass `--release` or `--debug` first to select a mode directly. Reuse it for verification, e.g. `./build.sh --debug verify-boot verify-modules ROM_ZIP="$ROM"`. Explicit output paths and diagnostic settings take precedence. Noninteractive calls without a mode retain the Make defaults.
 
+Clang ThinLTO is the default for both release and debug builds. Device boot with ThinLTO remains unverified. To disable it, pass `LTO=none OUT_DIR=out/os402-none` to both build and verification commands. Rebuild all three images together. The symbol versioning tool changes with LTO, so keep the corresponding modules and overlay together.
+
 The build writes `boot.img`, `vendor_boot.img` and `init_boot.img` to `$OUT`. Use one build for one slot with matching system and firmware. The bootloader selects the slot. These targets do not contact the phone. Keep a separate output directory for each ROM and build mode. See the [Chinese guide](README.zh-CN.md) for extracted images, fastboot ZIPs, standalone builds and diagnostics.
 
 `verify-boot` inspects the packed images, including the full OTA's first-stage fstab and Boot Control layout. `verify-modules` compares the 15 packaged modules with local build outputs and checks their version strings and imported symbol CRCs. `check-board-off` compiles selected shared objects in an isolated directory with Vermeer disabled. These checks cannot establish that Android will boot or that a HAL works on hardware.
