@@ -1034,6 +1034,7 @@ struct ath12k_mem_profile_based_param {
 /* Master structure to hold the hw data which may be used in core module */
 struct ath12k_base {
 	enum ath12k_hw_rev hw_rev;
+	bool tx_align_in_place;
 	struct platform_device *pdev;
 	struct device *dev;
 	struct ath12k_qmi qmi;

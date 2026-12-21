@@ -1772,6 +1772,9 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 			ath12k_warn(ab, "failed to apply PCIe link defaults: %d\n", ret);
 	}
 
+	ab->tx_align_in_place = ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+				vermeer_wifi_is_wcn7850(ab->dev);
+
 	ret = ath12k_mhi_register(ab_pci);
 	if (ret) {
 		ath12k_err(ab, "failed to register mhi: %d\n", ret);
