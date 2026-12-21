@@ -9059,6 +9059,18 @@ static void ath12k_wmi_event_wow_wakeup_host(struct ath12k_base *ab, struct sk_b
 	complete(&ab->wow.wakeup_completed);
 
 	switch (arg.wake_reason) {
+	case WOW_REASON_CSA_EVENT:
+		if (!vermeer_wifi_is_wcn7850(ab->dev) || arg.vdev_id >= 64)
+			break;
+		/* The wake indication carries no target channel. Keep the host
+		 * awake for the following beacons and mac80211's CSA countdown.
+		 */
+		rcu_read_lock();
+		arvif = ath12k_mac_get_arvif_by_vdev_id(ab, arg.vdev_id);
+		if (arvif && arvif->is_created && arvif->is_up && arvif->ahvif)
+			vermeer_wifi_assoc_wake(ab->dev, arvif->ahvif->vif);
+		rcu_read_unlock();
+		break;
 	case WOW_REASON_AP_ASSOC_LOST:
 	case WOW_REASON_DEAUTH_RECVD:
 	case WOW_REASON_DISASSOC_RECVD:

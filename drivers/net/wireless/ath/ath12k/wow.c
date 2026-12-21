@@ -913,7 +913,7 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 	bool vermeer = IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
 		       ar->ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
 		       of_machine_is_compatible("xiaomi,vermeer");
-	int ret;
+	int ret, rollback = 0;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
@@ -935,6 +935,8 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to set wow protocol offload events: %d\n",
 			    ret);
+		if (vermeer)
+			goto unwind_protocol_offload;
 		goto cleanup;
 	}
 
@@ -948,6 +950,8 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to set hw filter: %d\n",
 			    ret);
+		if (vermeer)
+			goto unwind_hw_filter;
 		goto unwind_protocol_offload;
 	}
 
@@ -956,6 +960,8 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 				       WMI_STA_KEEPALIVE_INTERVAL_DEFAULT);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to enable wow keepalive: %d\n", ret);
+		if (vermeer)
+			goto unwind_keepalive;
 		goto unwind_hw_filter;
 	}
 
@@ -992,18 +998,27 @@ wakeup:
 	}
 
 unwind_keepalive:
-	ath12k_wow_set_keepalive(ar,
-				 WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
-				 WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
-
+	/* Each stage may have succeeded on a subset of the vdevs. Keep
+	 * unwinding even if one command fails, preserving the suspend error.
+	 */
+	rollback = ath12k_wow_set_keepalive(ar, WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
+					    WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
 unwind_hw_filter:
-	ath12k_wow_clear_hw_filter(ar);
-
+	rollback |= ath12k_wow_clear_hw_filter(ar);
 unwind_protocol_offload:
-	ath12k_wow_protocol_offload(ar, false);
-
+	rollback |= ath12k_wow_protocol_offload(ar, false);
 cleanup:
-	ath12k_wow_cleanup(ar);
+	if (vermeer)
+		rollback |= ath12k_wow_nlo_cleanup(ar);
+	rollback |= ath12k_wow_cleanup(ar);
+	if (vermeer && rollback) {
+		ath12k_warn(ar->ab, "wow rollback failed after suspend error %d, requesting recovery\n",
+			    ret);
+		if (!test_bit(ATH12K_FLAG_UNREGISTERING, &ar->ab->dev_flags) &&
+		    !test_and_set_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags))
+			queue_work(ar->ab->workqueue_aux, &ar->ab->reset_work);
+		return -EIO;
+	}
 
 exit:
 	/* A positive return makes cfg80211 disconnect all interfaces. */
