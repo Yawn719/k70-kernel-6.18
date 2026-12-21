@@ -45,3 +45,28 @@ class CameraTest(unittest.TestCase):
                         self.assertEqual(out_uv[row * 192:(row + 1) * 192], [34, 210] * 81 + [0] * 30)
                     self.assertEqual(deinit(1), 0)
                     self.assertNotEqual(run(*args), 0)
+
+    def test_parallel_uniform_frame(self):
+        """Exercise the three-stripe preview path used for larger frames."""
+        source = Path(__file__).resolve().parents[1] / 'hal/camera/ldc.c'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'libalLDC.so'
+            subprocess.run(['cc', '-shared', '-fPIC', '-O2', source, '-o', path], check=True)
+            lib = ctypes.CDLL(str(path))
+            init = lib.alLDC_Buffer_Init
+            run = lib.alLDC_Buffer_Run
+            deinit = lib.alLDC_Buffer_Deinit
+            width, height, stride, out_stride = 640, 480, 672, 704
+            self.assertEqual(init(1, width, height, width, height, stride, height,
+                                  out_stride, height, 0), 0)
+            y = (ctypes.c_uint8 * (stride * height))(*([96] * (stride * height)))
+            uv = (ctypes.c_uint8 * (stride * (height // 2)))(*([128] * (stride * (height // 2))))
+            out_y = (ctypes.c_uint8 * (out_stride * height))()
+            out_uv = (ctypes.c_uint8 * (out_stride * (height // 2)))()
+            crop = (ctypes.c_uint16 * 4)(0, 0, 3280, 2464)
+            self.assertEqual(run(1, y, uv, out_y, out_uv, 0, None, crop), 0)
+            for row in range(height):
+                self.assertEqual(bytes(out_y[row * out_stride:row * out_stride + width]), bytes([96]) * width)
+            for row in range(height // 2):
+                self.assertEqual(bytes(out_uv[row * out_stride:row * out_stride + width]), bytes([128]) * width)
+            self.assertEqual(deinit(1), 0)

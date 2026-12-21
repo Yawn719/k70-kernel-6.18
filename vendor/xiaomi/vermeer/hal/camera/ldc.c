@@ -6,6 +6,8 @@
 extern void *malloc(size_t size);
 extern void free(void *ptr);
 extern void *memcpy(void *dst, const void *src, size_t size);
+extern int pthread_create(long *thread, const void *attr, void *(*run)(void *), void *arg);
+extern int pthread_join(long thread, void **result);
 extern int pthread_mutex_lock(void *mutex);
 extern int pthread_mutex_unlock(void *mutex);
 
@@ -66,14 +68,15 @@ static inline int coordinate(int value, int length)
     return fixed < 0 ? 0 : fixed > limit ? limit : fixed;
 }
 
-static inline void warp(uint8_t *dst, const uint8_t *src, int channels, struct projection p)
+static inline void warp(uint8_t *dst, const uint8_t *src, int channels, struct projection p,
+                        int first, int last)
 {
     int width = frame.width / channels, height = frame.height / channels;
     int stride = frame.stride;
-    /* Camera buffers can be uncached. Copy once before random sampling.
-     * Both components of each interleaved chroma pair share the same map. */
-    memcpy(frame.scratch, src, (size_t)stride * (height - 1) + frame.width);
-    for (int row = 0; row < height; ++row) {
+    /* Keep byte stores in cached memory and write each camera row in bulk. */
+    uint8_t line[4096];
+    dst += first * frame.output_stride;
+    for (int row = first; row < last; ++row) {
         struct point end = source(p, 0, row);
         for (int col = 0; col < width; col += 16) {
             struct point pos = end;
@@ -82,18 +85,33 @@ static inline void warp(uint8_t *dst, const uint8_t *src, int channels, struct p
             int step_y = (end.y - pos.y + 8) >> 4;
             for (int i = col; i < col + 16 && i < width; ++i) {
                 int x = coordinate(pos.x, width), y = coordinate(pos.y, height);
-                const uint8_t *pixel = frame.scratch + (y >> 8) * stride + (x >> 8) * channels;
+                const uint8_t *pixel = src + (y >> 8) * stride + (x >> 8) * channels;
                 for (int c = 0; c < channels; ++c) {
                     int a = blend(pixel[c], pixel[c + channels], x & 255);
                     int b = blend(pixel[c + stride], pixel[c + stride + channels], x & 255);
-                    dst[i * channels + c] = (blend(a, b, y & 255) + 32768) >> 16;
+                    line[i * channels + c] = (blend(a, b, y & 255) + 32768) >> 16;
                 }
                 pos.x += step_x;
                 pos.y += step_y;
             }
         }
+        memcpy(dst, line, frame.width);
         dst += frame.output_stride;
     }
+}
+
+struct stripe {
+    uint8_t *y, *uv;
+    struct projection luma, chroma;
+    int first, last;
+};
+
+static void *warp_stripe(void *opaque)
+{
+    const struct stripe *s = opaque;
+    warp(s->y, frame.scratch, 1, s->luma, 2 * s->first, 2 * s->last);
+    warp(s->uv, frame.scratch + frame.stride * frame.height, 2, s->chroma, s->first, s->last);
+    return NULL;
 }
 
 #ifdef CAPTURE
@@ -129,7 +147,7 @@ int INIT(int id, int width, int height, int out_width, int out_height, int strid
         stride < width || stride > 4096 || out_stride < width || out_stride > 4096 ||
         rows < height || out_rows < height)
         return 1;
-    uint8_t *scratch = malloc((size_t)stride * height);
+    uint8_t *scratch = malloc((size_t)stride * (height + height / 2));
     if (!scratch)
         return 1;
     pthread_mutex_lock(mutex);
@@ -153,8 +171,31 @@ int RUN(int id, const uint8_t *y, const uint8_t *uv, uint8_t *out_y, uint8_t *ou
         pthread_mutex_unlock(mutex);
         return 1;
     }
-    warp(out_y, y, 1, projection(rect, frame.width, frame.height));
-    warp(out_uv, uv, 2, projection(rect, frame.width / 2, frame.height / 2));
+    /* Snapshot both planes before writing any stripe, including in-place runs.
+     * The session mutex pins scratch and dimensions until all workers join. */
+    const int h = frame.height, stride = frame.stride;
+    memcpy(frame.scratch, y, (size_t)stride * (h - 1) + frame.width);
+    memcpy(frame.scratch + stride * h, uv, (size_t)stride * (h / 2 - 1) + frame.width);
+    struct projection luma = projection(rect, frame.width, h);
+    struct projection chroma = projection(rect, frame.width / 2, h / 2);
+    int count = 1;
+#ifndef CAPTURE
+    if (frame.width * h >= 640 * 480)
+        count = 3;
+#endif
+    struct stripe stripes[3];
+    long threads[2];
+    int started = 0;
+    for (int i = 0; i < count; ++i) {
+        stripes[i] = (struct stripe){out_y, out_uv, luma, chroma,
+                                     i * (h / 2) / count, (i + 1) * (h / 2) / count};
+        if (i + 1 < count && !pthread_create(&threads[started], NULL, warp_stripe, &stripes[i]))
+            ++started;
+        else
+            warp_stripe(&stripes[i]);
+    }
+    for (int i = 0; i < started; ++i)
+        pthread_join(threads[i], NULL);
     pthread_mutex_unlock(mutex);
     return 0;
 }

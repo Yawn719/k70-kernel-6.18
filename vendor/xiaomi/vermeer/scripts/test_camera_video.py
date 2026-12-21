@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from overlay import configure_camera_preview
-from camera_compat import (OS402, QNN_LIB, SNPE_SPIN_STORES, STREAM_CONFIG, disable_snpe_spin,
+from camera_compat import (WIDE_FIXED, WIDE_MODES, allow_hdr_video, OS402, QNN_LIB, SNPE_SPIN_STORES, STREAM_CONFIG, disable_snpe_spin,
                            fix_hdr_cleanup, preserve_video_stabilization, qnn_input, stream_input,
                            use_sat_yuv_hdr)
 
@@ -30,19 +30,32 @@ class VideoTest(unittest.TestCase):
             front = "VideoHdrAvailableConfigurationsForFontCamera=001:1080P@30|001:1080P@60\n"
             base = ("isFrontVHdrSupported=TRUE\nVideoHdrAvailableConfigurations=001:4K@30\n"
                     "#Enable earlyPCR\nnumPCRsBeforeStreamOn=1\n"
-                    "enablePreviewFusion=TRUE\nmultiCameraEnable=TRUE\n") + front
+                    "enablePreviewFusion=TRUE\nmultiCameraEnable=TRUE\n") + WIDE_MODES + "\n" + front
             path.write_text(base)
             configure_camera_preview(path, OS402 + "\n")
-            self.assertEqual(path.read_text(), base.replace("Fusion=TRUE", "Fusion=FALSE").replace(front, ""))
+            self.assertEqual(path.read_text(), base.replace(WIDE_MODES, WIDE_FIXED).replace(front, ""))
             path.write_text(base)
             configure_camera_preview(path, OS402 + ".other\n")
-            self.assertEqual(path.read_text(), base.replace("=1", "=3"))
+            self.assertEqual(path.read_text(), base.replace("On=1", "On=3"))
             for invalid in ("", base * 2, base + front, base.replace(front, ""), base.replace("=1", "=3"),
                             base.replace("enablePreviewFusion=TRUE\n", ""),
+                            base.replace(WIDE_MODES, WIDE_FIXED), base + WIDE_MODES,
                             base + "enablePreviewFusion=FALSE\n"):
                 path.write_text(invalid)
                 with self.assertRaises(ValueError):
                     configure_camera_preview(path, OS402)
+
+    def test_hdr_allocator(self):
+        original = self.read_asset('allocator-service')
+        fixed = allow_hdr_video(original)
+        self.assertEqual(len(fixed), len(original))
+        self.assertEqual(int.from_bytes(fixed[0x18720:0x18728], 'little'), 0x10000040430322)
+        for bad in (fixed, original[:-1], original + b'x'):
+            with self.assertRaises(ValueError):
+                allow_hdr_video(bad)
+        with patch('camera_compat.P010_SHA256', 'invalid'):
+            with self.assertRaises(ValueError):
+                allow_hdr_video(original)
 
     def test_linear_camera_buffers(self):
         with tempfile.TemporaryDirectory() as tmp:

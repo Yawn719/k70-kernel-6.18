@@ -8,7 +8,7 @@ import re
 import struct
 import subprocess
 
-from camera_compat import (EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB,
+from camera_compat import (P010_SHA256, WIDE_FIXED, EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB,
                            SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
@@ -99,8 +99,13 @@ def verify_camera_compat(overlay, out, vendor_image=None):
     if starts != [b"numPCRsBeforeStreamOn=1"]:
         raise ValueError("Unexpected OS4 CamX stream start settings")
     fusion = [line for line in camx.splitlines() if line.startswith(b"enablePreviewFusion=")]
-    if fusion != [b"enablePreviewFusion=FALSE"]:
+    if fusion != [b"enablePreviewFusion=TRUE"] or b"multiCameraEnable=TRUE" not in camx.splitlines():
         raise ValueError("Unexpected OS4 CamX preview fusion settings")
+    wide = [line for line in camx.splitlines() if line.startswith(b"wideBinningModeSwitchThre=")]
+    if wide != [WIDE_FIXED.encode()]:
+        raise ValueError("Unexpected OS4 wide sensor thresholds")
+    if hashlib.sha256(read_vendor_file(overlay, "/allocator-service")).hexdigest() != P010_SHA256:
+        raise ValueError("Unexpected OS4 HDR video allocator")
     if (any(line.startswith(b"VideoHdrAvailableConfigurationsForFontCamera=")
             for line in camx.splitlines()) or
             b"isFrontVHdrSupported=TRUE" not in camx.splitlines() or

@@ -12,7 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 import uuid
 
-from camera_compat import (LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB, disable_snpe_spin,
+from camera_compat import (WIDE_FIXED, WIDE_MODES, allow_hdr_video, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB, disable_snpe_spin,
                            fix_hdr_cleanup, preserve_video_stabilization, qnn_input, STREAM_CONFIG,
                            stream_input, use_sat_yuv_hdr)
 
@@ -46,9 +46,8 @@ def replace_line(path, old, new, count=-1):
 
 
 def placement_action():
-    # The Kalama post-boot script divides by the missing downstream WALT
-    # migration thresholds before reaching its SmartCPUPolicy writes. Apply
-    # only its cpuset defaults once, leaving later Power HAL changes intact.
+    # Seed only the three Kalama defaults at boot, even if post-boot
+    # cannot read WALT sysctls. Later Power HAL changes remain effective.
     return """on boot && property:ro.product.device=vermeer && property:ro.board.platform=kalama && property:ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM
     write /dev/cpuset/background/cpus 0-2
     write /dev/cpuset/system-background/cpus 0-3
@@ -57,7 +56,7 @@ def placement_action():
 
 
 def perf_ready_action():
-    # This ROM's kernel-post-boot exits at the downstream WALT division.
+    # Retain the fallback if kernel-post-boot exits before setting the property.
     # System init can observe the private service state. Wait for both the
     # oneshot and Android, and preserve any explicit vendor decision.
     return ("on property:init.svc.kernel-post-boot=stopped"
@@ -339,13 +338,15 @@ def configure_camera_preview(path, props):
     modes = [line for line in lines if line.startswith(front)]
     if modes != [front + "001:1080P@30|001:1080P@60"]:
         raise ValueError(f"{path}: unexpected front HDR display modes {modes}")
-    replace_line(path, modes[0], "")
-
-    # Let the SAT transition node skip preview fusion during lens handoff.
+    # Keep the stock dual-camera fusion path with the faster preview LDC.
     fusion = [line for line in lines if line.startswith("enablePreviewFusion=")]
     if fusion != ["enablePreviewFusion=TRUE"]:
         raise ValueError(f"{path}: unexpected preview fusion settings {fusion}")
-    replace_line(path, "enablePreviewFusion=TRUE", "enablePreviewFusion=FALSE")
+    wide = [line for line in lines if line.startswith("wideBinningModeSwitchThre=")]
+    if wide != [WIDE_MODES]:
+        raise ValueError(f"{path}: unexpected wide sensor thresholds {wide}")
+    replace_line(path, modes[0], "")
+    replace_line(path, WIDE_MODES, WIDE_FIXED)
 
 
 def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
@@ -564,6 +565,8 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
         snpe.write_bytes(disable_snpe_spin(snpe.read_bytes()))
         if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
             install_aod(root, aod)
+            allocator = root / 'allocator-service'
+            allocator.write_bytes(allow_hdr_video(allocator.read_bytes()))
             camera = root / 'camera.xiaomi.so'
             camera.write_bytes(preserve_video_stabilization(camera.read_bytes()))
             config = stream_input(vendor_image)

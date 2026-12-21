@@ -25,6 +25,37 @@ LIBRARIES = {
 }
 
 
+# GetWideDxgModeInfo reads enable:thresholds for DXG and CMS separately.
+# Both sensor transitions have stalled rear 3840x2160 video on the OVX8000.
+WIDE_MODES = 'wideBinningModeSwitchThre=1:3.5:2.5:360:420|1:420:360:485:525'
+WIDE_FIXED = 'wideBinningModeSwitchThre=0:3.5:2.5:360:420|0:420:360:485:525'
+
+ALLOCATOR_SHA256 = '5773564d1d211ff34d1f668f10324fad894a55cdd54846e3ffcba224998d5f1e'
+P010_SHA256 = '0c562be8a555f6fbd9219f737c9f48b4b974c60a1e40680e30b34835b72f51f5'
+HDR_VIDEO_USAGE = 0x10000040430322
+
+
+def allow_hdr_video(data):
+    """Route only the observed OS4 HDR recording usage to linear P010."""
+    if hashlib.sha256(data).hexdigest() != ALLOCATOR_SHA256:
+        raise ValueError('Unexpected Route-B allocator')
+    result = bytearray(data)
+    # Text VA = file offset + 0x1000. Reuse the informational logging
+    # block for two comparisons. Protected requests retain their layout.
+    result[0x18684:0x18688] = bytes.fromhex('3b057037')  # tbnz w27, #14, 0x19728
+    # Only redirect the format == 0x36 branches. Leave NV21 unchanged.
+    result[0x18698:0x1869c] = bytes.fromhex('40030054')  # allocate -> 0x19700
+    result[0x1906c:0x19070] = bytes.fromhex('20b5ff54')  # isSupported -> 0x19710
+    # ldr x9, 0x19720; cmp usage, x9; b.ne reject; b layout
+    result[0x18700:0x18720] = bytes.fromhex(
+        '09010058 7f0309eb e1fcff54 07000014 '  # x27, reject 0x196a4, layout 0x19728
+        '89000058 bf0009eb 014b0054 59020014')  # x5, reject 0x1a078, layout 0x1a080
+    result[0x18720:0x18728] = HDR_VIDEO_USAGE.to_bytes(8, 'little')
+    if hashlib.sha256(result).hexdigest() != P010_SHA256:
+        raise ValueError('Unexpected HDR video allocator output')
+    return bytes(result)
+
+
 STREAM_CONFIG = 'mivivendorstreamconfig.json'
 STREAM_SHA256 = '84df568a10e4926d7c5c9746d49d575a8423cb6c591fec90d6465d46c01609a1'
 YUV_HDR_SHA256 = '36af97efb3e5be93e17dc3cfce08ecd988d0fc634dc082c02e394c86605a4951'
@@ -158,7 +189,7 @@ def build(source, output):
             exports = [f'{prefix}_{name}' for name in
                        (*LIBRARIES[output.name], 'Buffer_Run', 'Buffer_Deinit', 'VersionInfo_Get')]
             build_stub(work, 'libc.so', 'LIBC', ['malloc', 'free', 'memcpy', 'pthread_mutex_lock',
-                                                 'pthread_mutex_unlock'])
+                                                 'pthread_mutex_unlock', 'pthread_create', 'pthread_join'])
             deps = [work / 'libc.so']
             flags = ['-DCAPTURE'] if output.name == 'libalAILDC.so' else []
         subprocess.run([
