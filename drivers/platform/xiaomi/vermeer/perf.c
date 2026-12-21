@@ -60,7 +60,90 @@ static int boost_handler(const struct ctl_table *table, int write, void *buf,
 	return update_boost(value);
 }
 
+/*
+ * Two boundaries: little to middle, middle to prime. Publish both bytes
+ * together so the wakeup path never takes the sysctl writer's mutex.
+ */
+static unsigned int migrate_up __read_mostly;
+static unsigned int migrate_down __read_mostly;
+
+static int set_migration(unsigned int *pair, unsigned int first, unsigned int second)
+{
+	bool up = pair == &migrate_up;
+	unsigned int other = up ? migrate_down : migrate_up;
+
+	if (first < 1 || first > 100 || second < 1 || second > 100)
+		return -ERANGE;
+	if (up && (first < (other & 255) || second < (other >> 8)))
+		return -EINVAL;
+	if (!up && (first > (other & 255) || second > (other >> 8)))
+		return -EINVAL;
+	WRITE_ONCE(*pair, first | (second << 8));
+	return 0;
+}
+
+static int migration_handler(const struct ctl_table *table, int write, void *buf,
+			     size_t *lenp, loff_t *pos)
+{
+	unsigned int *pair = table->data;
+	int values[2] = {};
+	const struct ctl_table tmp = { .data = values, .maxlen = sizeof(values) };
+	size_t count = *lenp;
+	int ret;
+
+	guard(mutex)(&perf_lock);
+	if (!write) {
+		values[0] = *pair & 255;
+		values[1] = *pair >> 8;
+	} else if (*pos || !count || count >= PAGE_SIZE || memchr(buf, '\0', count)) {
+		return -EINVAL;
+	}
+	ret = proc_dointvec(&tmp, write, buf, lenp, pos);
+	if (ret || !write)
+		return ret;
+	if (*lenp != count || !values[1])
+		return -EINVAL;
+	return set_migration(pair, values[0], values[1]);
+}
+
+/*
+ * EAS tests utilization against a strict 80% capacity limit. Move only
+ * the WALT contribution across that boundary when the ROM threshold
+ * disagrees. Projected PELT load and uclamp still have the final say.
+ */
+unsigned long vermeer_fit_demand(unsigned long demand, unsigned long capacity,
+				 int prev, int cpu)
+{
+	unsigned int pair, pct;
+	unsigned long limit;
+
+	if (!demand || !capacity || cpu >= 7)
+		return demand;
+	pair = prev >= (cpu < 3 ? 3 : 7) ? READ_ONCE(migrate_down) : READ_ONCE(migrate_up);
+	pct = cpu < 3 ? pair & 255 : pair >> 8;
+	if (!pct)
+		return demand;
+	limit = DIV_ROUND_UP(capacity * 4, 5);
+	if (demand * 100 >= capacity * pct)
+		return max(demand, limit);
+	return min(demand, limit - 1);
+}
+
 static const struct ctl_table boost_table[] = {
+	{
+		.procname = "sched_upmigrate",
+		.data = &migrate_up,
+		.maxlen = sizeof(migrate_up),
+		.mode = 0644,
+		.proc_handler = migration_handler,
+	},
+	{
+		.procname = "sched_downmigrate",
+		.data = &migrate_down,
+		.maxlen = sizeof(migrate_down),
+		.mode = 0644,
+		.proc_handler = migration_handler,
+	},
 	{
 		.procname = "sched_boost",
 		.data = &boost_mode,
@@ -303,6 +386,8 @@ static int __init vermeer_perf_init(void)
 		sysfs_remove_group(kobj, &perf_group);
 		goto put;
 	}
+	WRITE_ONCE(migrate_up, 95 | (95 << 8));
+	WRITE_ONCE(migrate_down, 85 | (85 << 8));
 	register_sysctl_init("walt", boost_table);
 	return 0;
 put:

@@ -186,7 +186,9 @@ static struct hints *clone_hints(void)
 	return set;
 }
 
-static int publish(struct hints *set)
+static int boost(unsigned int ms);
+
+static int publish(struct hints *set, unsigned int ms)
 {
 	static bool registered;
 	struct hints *old;
@@ -199,6 +201,14 @@ static int publish(struct hints *set)
 			return ret;
 		}
 		registered = true;
+	}
+	/* A failed bandwidth request must not install a persistent hint. */
+	if (ms) {
+		ret = boost(ms);
+		if (ret) {
+			kfree(set);
+			return ret;
+		}
 	}
 	if (!set->count) {
 		kfree(set);
@@ -370,10 +380,7 @@ static long metis_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		kfree(set);
 		return ret;
 	}
-	ret = publish(set);
-	if (!ret && req.ms)
-		ret = boost(min_t(unsigned int, req.ms, boost_ms));
-	return ret;
+	return publish(set, min_t(unsigned int, req.ms, boost_ms));
 }
 
 static const struct file_operations metis_fops = {
@@ -469,7 +476,7 @@ static ssize_t hint_store(struct kobject *kobj, struct kobj_attribute *attr,
 		kfree(set);
 		return ret;
 	}
-	ret = publish(set);
+	ret = publish(set, 0);
 	return ret ? ret : count;
 }
 
@@ -536,7 +543,7 @@ static ssize_t knob_store(struct kobject *kobj, struct kobj_attribute *attr,
 		for (i = set->count - 1; i >= 0; i--)
 			if (set->items[i].type >= BOOST)
 				set->items[i] = set->items[--set->count];
-		publish(set);
+		publish(set, 0);
 	}
 	if (voting) {
 		ret = update_vote(enabled);

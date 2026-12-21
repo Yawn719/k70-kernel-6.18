@@ -164,3 +164,41 @@ int main(void)
             subprocess.run(["cc", "-Wall", "-Werror", "-x", "c", "-", "-o", exe],
                            input=code, text=True, check=True)
             subprocess.run([exe], check=True, timeout=5)
+
+    def test_suspend_releases_cancelled_boost(self):
+        source = (MSM / "msm_gpu_devfreq.c").read_text()
+        start = source.index("void msm_devfreq_suspend(")
+        suspend = source[start:source.index("static void msm_devfreq_boost_work(", start)]
+        code = r"""
+#include <assert.h>
+#include <stdbool.h>
+struct msm_gpu_devfreq { bool suspended; int lock, boost_freq, devfreq; };
+struct msm_gpu { struct msm_gpu_devfreq devfreq; };
+static int step, board;
+#define has_devfreq(g) ((g)->devfreq.devfreq)
+#define mutex_lock(p) assert(!(*p)++)
+#define mutex_unlock(p) assert((*p)-- == 1)
+#define devfreq_suspend_device(dev) assert((dev) && df->suspended && !df->lock && step++ == 0)
+#define cancel_idle_work(d) assert(step++ == 1)
+#define cancel_boost_work(d) assert(step++ == 2)
+#define vermeer_devfreq() board
+#define dev_pm_qos_update_request(p,v) do { assert(!df->lock && step++ == 3); *(p) = (v); } while (0)
+""" + suspend + r"""
+int main(void)
+{
+    for (board = 0; board <= 1; board++) {
+        struct msm_gpu g = { .devfreq.boost_freq = 680000 };
+        step = 0;
+        msm_devfreq_suspend(&g);
+        assert(!step);
+        g.devfreq.devfreq = 1;
+        msm_devfreq_suspend(&g);
+        assert(step == 3 + board && g.devfreq.boost_freq == (board ? 0 : 680000));
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "suspend"
+            subprocess.run(["cc", "-Wall", "-Werror", "-x", "c", "-", "-o", exe],
+                           input=code, text=True, check=True)
+            subprocess.run([exe], check=True)

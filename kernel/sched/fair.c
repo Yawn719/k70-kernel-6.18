@@ -55,6 +55,9 @@
 #include <uapi/linux/sched/types.h>
 
 #include "sched.h"
+#ifdef VERMEER_WALT_WAKEUP
+#include <linux/vermeer_perf.h>
+#endif
 #include "stats.h"
 #include "autogroup.h"
 
@@ -8714,6 +8717,15 @@ compute_energy(struct energy_env *eenv, struct perf_domain *pd,
 	return energy;
 }
 
+static inline unsigned long walt_fit_demand(unsigned long demand, int prev, int cpu)
+{
+#ifdef VERMEER_WALT_WAKEUP
+	if (demand)
+		return vermeer_fit_demand(demand, capacity_of(cpu), prev, cpu);
+#endif
+	return demand;
+}
+
 /*
  * find_energy_efficient_cpu(): Find most energy-efficient target CPU for the
  * waking task. find_energy_efficient_cpu() looks for the CPU with maximum
@@ -8783,7 +8795,8 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 	cpu = smp_processor_id();
 	if (sync && cpu_rq(cpu)->nr_running == 1 &&
 	    cpumask_test_cpu(cpu, p->cpus_ptr) &&
-	    (!demand || util_fits_cpu(demand, p_util_min, p_util_max, cpu) > 0) &&
+	    (!demand || util_fits_cpu(walt_fit_demand(demand, prev_cpu, cpu),
+				      p_util_min, p_util_max, cpu) > 0) &&
 	    task_fits_cpu(p, cpu)) {
 		rcu_read_unlock();
 		return cpu;
@@ -8840,7 +8853,8 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu, int sy
 				continue;
 
 			/* The projected CPU load already includes p. Never add it twice. */
-			util = max(cpu_util(cpu, p, cpu, 0), demand);
+			util = max(cpu_util(cpu, p, cpu, 0),
+				   walt_fit_demand(demand, prev_cpu, cpu));
 			cpu_cap = capacity_of(cpu);
 
 			/*

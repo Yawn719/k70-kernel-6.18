@@ -273,6 +273,8 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 
 记录 `/sys/power/suspend_stats/` 和 `vermeer-usb-session` 事件计数，熄屏后停止轮询，稍后发起一次有超时的查询。对比启动 ID、唤醒来源和 USB 枚举状态，再测拔线待机。保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y` 以完成 UART 探测及关联驱动的 `sync_state()`，由 ABL 的 `qcom_geni_serial.con_enabled=0` 控制常规串口输出。
 
+在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
+
 ### Wi-Fi 待机收信
 
 Vermeer 的普通 STA 使用原生 802.11 发送封装，保留接收卸载、固件节电、WoWLAN 和系统的 s2idle。启用设备唤醒时，关联成功后提供 4.5 秒握手窗口。普通流量不续期。热点和 P2P 沿用原发送策略。排查断连时先区分关联失败、四次握手超时（原因 15）、获取地址失败和扫描启动超时（-110）。WCN7850 普通硬件扫描启动超时后，若已发出的取消命令也等不到完成事件，ath12k 会请求固件恢复，可能短暂中断其他无线接口。对比开机首次连接和长待机后重连，并分别测吞吐、空闲耗电和后台收信。
@@ -300,6 +302,8 @@ WCN7850 在 s2idle 下进入 WoWLAN M3、已启用设备唤醒且有 GPIO WAKE# 
 ### WALT 调频与选核
 
 默认 governor 为 `walt`，通过 `android_rvh_update_rq_clock_pelt` 获取时钟增量，使用 20 ms 窗口。检查 `/sys/devices/system/cpu/cpufreq/policy*/scaling_governor` 和对应 `walt/` 参数。`walt/target_load_thresh` 默认按当前簇归一化容量的 75% 向下取整，读取时显示生效值。写入 0–1024 使用指定的绝对阈值，写入 `-1` 恢复自动计算。任务负载使用 `task_struct.android_oem_data1[4]`、`[5]`，其他模块要避开这两个槽位。
+
+`/proc/sys/walt/sched_upmigrate` 默认 `95 95`，`sched_downmigrate` 默认 `85 85`，依次对应小核到中核、中核到超大核两条边界。每次写入两个 1–100 的百分数，各边界降簇值不得高于升簇值。启用 WALT 唤醒选核时，候选簇低于原簇使用降簇值，其他情况使用升簇值。达到对应容量百分比时，WALT 提示该簇容量不足。PELT、uclamp、亲和性与 EAS 能耗判断仍参与选核。超大核沿用原容量规则。该接口不控制周期负载均衡。
 
 | `/proc/sys/kernel/` 下的参数 | 默认值 | 作用 |
 | --- | --- | --- |

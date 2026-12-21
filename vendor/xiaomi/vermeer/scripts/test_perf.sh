@@ -17,6 +17,9 @@ cat <<'C'
 #define WRITE_ONCE(x, y) ((x) = (y))
 #define READ_ONCE(x) (x)
 #define CONFIG_CPUSETS 1
+#define min(a,b) ((a) < (b) ? (a) : (b))
+#define DIV_ROUND_UP(n,d) (((n) + (d) - 1) / (d))
+static unsigned int migrate_up, migrate_down;
 #define nr_cpu_ids 8
 #define cpu_present(n) ((n) < nr_cpu_ids)
 #define FREQ_QOS_MAX_DEFAULT_VALUE INT_MAX
@@ -69,8 +72,36 @@ static int freq_qos_update_request(struct freq_qos_request *r, int v)
     r->pnode.prio = v;
     return 0;
 }
+#include <ctype.h>
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#include <stdio.h>
+#define PAGE_SIZE 4096
+#define proc_first_pos_non_zero_ignore(pos,table) (*(pos) != 0)
+struct ctl_table { void *data; int maxlen; };
+static int strtoul_lenient(const char *s, char **end, unsigned int base, unsigned long *v)
+{
+    errno = 0;
+    *v = strtoul(s, end, base);
+    return -errno;
+}
 C
+# Exercise the actual ACK vector parser, including partial writes and offsets.
 sed -n '
+    /^static void proc_skip_spaces(/,/^}/p
+    /^#define TMPBUFLEN 22/,/^#undef TMPBUFLEN/p
+    /^static void proc_put_char(/,/^}/p
+    /^static int do_proc_dointvec_conv(/,/^}/p
+    /^static const char proc_wspace_sep/p
+    /^static int __do_proc_dointvec(/,/^}/p
+    /^static int do_proc_dointvec(/,/^}/p
+    /^int proc_dointvec(/,/^}/ { p; /^}/q; }
+' kernel/sysctl.c
+echo '#pragma GCC diagnostic pop'
+sed -n '
+    /^static int migration_handler(/,/^}/p
+    /^static int set_migration(/,/^}/p
+    /^unsigned long vermeer_fit_demand(/,/^}/p
     /^static unsigned int votes/p
     /^static bool release_pending/p
     /^struct perf_limit {/,/^static int policy_event(/{ /policy_event/!p; }
@@ -117,6 +148,40 @@ static void test_launcher(void)
 int main(void)
 {
     test_launcher();
+    struct ctl_table up = {.data = &migrate_up}, down = {.data = &migrate_down};
+    char buf[32] = {};
+    size_t len = sizeof(buf);
+    loff_t pos = 0;
+#define write_pair(table, s, off) migration_handler(&(table), 1, (char[]){s}, \
+                                                    &(size_t){sizeof(s)-1}, &(loff_t){off})
+    assert(!write_pair(up, "95 95\n", 0));
+    assert(!write_pair(down, "85 85\n", 0));
+    assert(!migration_handler(&up, 0, buf, &len, &pos));
+    assert(len == 6 && !strcmp(buf, "95\t95\n"));
+    assert(write_pair(up, "99", 0) < 0);
+    assert(write_pair(up, "99 98 97", 0) < 0);
+    assert(write_pair(up, "99 98", 1) < 0);
+    assert(write_pair(up, "99 98\0", 0) < 0);
+    assert(write_pair(up, "-1 98", 0) < 0);
+    assert(write_pair(down, "75 0", 0) < 0);
+    assert(set_migration(&migrate_up, 84, 90) < 0);
+    assert(set_migration(&migrate_down, 75, 96) < 0);
+    assert(set_migration(&migrate_down, 0, 80) < 0);
+    assert(set_migration(&migrate_up, 95, 101) < 0);
+    assert(migrate_down == 0x5555 && migrate_up == 0x5f5f);
+    assert(!set_migration(&migrate_down, 85, 70));
+    assert(!set_migration(&migrate_up, 95, 90));
+    for (int prev = 0; prev < 8; ++prev)
+        for (int cpu = 0; cpu < 8; ++cpu)
+            for (unsigned long d = 0; d <= 1024; ++d) {
+                unsigned long cap = cpu < 3 ? 377 : cpu < 7 ? 918 : 1024;
+                unsigned long pct = cpu < 3 ? (prev < 3 ? 95 : 85) :
+                                    cpu < 7 ? (prev < 7 ? 90 : 70) : 80;
+                unsigned long fit = vermeer_fit_demand(d, cap, prev, cpu);
+                assert((fit * 1280 < cap * 1024) == (d * 100 < cap * pct));
+                if (!d || cpu == 7) assert(fit == d);
+            }
+    assert(vermeer_fit_demand(500, 0, 0, 0) == 500);
     struct task_struct app = {"top-app", true}, bg = {"background", true};
     int values[8] = {0};
     assert(!parse("0:2016000 3:2803200 7:2956800 \n", false));

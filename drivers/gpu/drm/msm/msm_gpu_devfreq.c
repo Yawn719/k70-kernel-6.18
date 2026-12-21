@@ -10,6 +10,7 @@
 #include <linux/devfreq.h>
 #include <linux/devfreq_cooling.h>
 #include <linux/math64.h>
+#include <linux/of.h>
 #include <linux/units.h>
 
 /*
@@ -108,17 +109,6 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 		busy_time = ~0LU;
 
 	status->busy_time = busy_time;
-	{
-		static ktime_t k70_last_log;
-		static unsigned int k70_cnt;
-		if (k70_cnt < 25 && ktime_ms_delta(time, k70_last_log) >= 5000) {
-			k70_last_log = time;
-			k70_cnt++;
-			pr_emerg("K70GPU_FREQ: #%u cur=%luMHz busy=%lu/%luus\n",
-				 k70_cnt, status->current_frequency / 1000000UL,
-				 status->busy_time, status->total_time);
-		}
-	}
 
 	return 0;
 }
@@ -132,7 +122,7 @@ static int msm_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
 
 static struct devfreq_dev_profile msm_devfreq_profile = {
 	.timer = DEVFREQ_TIMER_DELAYED,
-	.polling_ms = 10,
+	.polling_ms = 50,
 	.target = msm_devfreq_target,
 	.get_dev_status = msm_devfreq_get_dev_status,
 	.get_cur_freq = msm_devfreq_get_cur_freq,
@@ -145,6 +135,11 @@ static bool has_devfreq(struct msm_gpu *gpu)
 {
 	struct msm_gpu_devfreq *df = &gpu->devfreq;
 	return !!df->devfreq;
+}
+
+static bool vermeer_devfreq(void)
+{
+	return IS_ENABLED(CONFIG_XIAOMI_VERMEER) && of_machine_is_compatible("xiaomi,vermeer");
 }
 
 void msm_devfreq_init(struct msm_gpu *gpu)
@@ -163,7 +158,8 @@ void msm_devfreq_init(struct msm_gpu *gpu)
 	 * where due to stalling waiting for vblank we could get stuck
 	 * at (for ex) 30fps at 50% utilization.
 	 */
-	priv->gpu_devfreq_config.upthreshold = 30;
+	priv->gpu_devfreq_config.upthreshold = vermeer_devfreq() ? 30 : 50;
+	msm_devfreq_profile.polling_ms = vermeer_devfreq() ? 10 : 50;
 	priv->gpu_devfreq_config.downdifferential = 10;
 
 	mutex_init(&df->lock);
@@ -268,6 +264,12 @@ void msm_devfreq_suspend(struct msm_gpu *gpu)
 
 	cancel_idle_work(df);
 	cancel_boost_work(df);
+	/*
+	 * The cancelled timer can no longer release the previous burst's floor.
+	 * QoS notifiers may take both devfreq locks, so release outside them.
+	 */
+	if (vermeer_devfreq())
+		dev_pm_qos_update_request(&df->boost_freq, 0);
 }
 
 static void msm_devfreq_boost_work(struct kthread_work *work)

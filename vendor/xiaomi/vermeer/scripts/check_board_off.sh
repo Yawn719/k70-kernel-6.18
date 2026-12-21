@@ -24,7 +24,7 @@ objects=(
     drivers/thermal/thermal_core.o drivers/firmware/qcom/qcom_scm.o
     drivers/interconnect/debugfs-client.o
     drivers/clk/qcom/{dispcc,gpucc}-sm8550.o
-    drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_ringbuffer,msm_gem_submit,msm_gem_vma}.o
+    drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_gpu_devfreq,msm_ringbuffer,msm_gem_submit,msm_gem_vma}.o
     drivers/gpu/drm/msm/adreno/a6xx_gpu.o
     drivers/gpu/drm/drm_atomic_helper.o drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.o
     drivers/md/dm.o drivers/gpu/drm/msm/dsi/dsi_host.o
@@ -38,7 +38,7 @@ objects=(
     drivers/net/wireless/ath/ath12k/pci.o
     drivers/net/wireless/ath/ath12k/{mhi,wow,mac,wmi,dp_tx}.o sound/soc/qcom/sc8280xp.o
     sound/soc/qcom/qdsp6/q6apm-dai.o
-    sound/soc/qcom/qdsp6/topology.o sound/soc/codecs/aw88261.o kernel/sched/build_utility.o
+    sound/soc/qcom/qdsp6/topology.o sound/soc/codecs/aw88261.o kernel/sched/{build_utility,fair}.o
 )
 make -s O="$tmp" ARCH=arm64 LLVM=1 "${objects[@]}"
 llvm-nm -A -u "${objects[@]/#/$tmp/}" > "$tmp/imports"

@@ -50,6 +50,37 @@ class TurboSchedTests(unittest.TestCase):
         for name in ('dflt_bw_enable', 'dflt_lat_enable'):
             self.assertIn('ATTR_PTR(' + name + ')', mist)
 
+    def test_failed_vote_preserves_previous_hints(self):
+        code = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+struct hints { int count; };
+static struct hints *active_hints;
+static int error, freed, votes, hooks;
+#define register_trace_android_rvh_select_task_rq_fair(fn,data) (++hooks, 0)
+#define kfree(p) (++freed)
+#define kfree_rcu(p,member) (++freed)
+#define rcu_replace_pointer(dst,src,held) ({ struct hints *o = dst; dst = src; o; })
+static int boost(unsigned ms) { votes++; return error; }
+"""
+        code += extract('metis.c', 'static int publish(', 'static struct miscdevice metis_dev;')
+        run_c(code + r"""
+int main(void)
+{
+    struct hints old = {1}, next = {2}, clear = {0};
+    active_hints = &old;
+    error = -5;
+    assert(publish(&next, 40) == -5);
+    assert(active_hints == &old && freed == 1 && hooks == 1);
+    error = 0;
+    assert(!publish(&next, 40));
+    assert(active_hints == &next && freed == 2 && hooks == 1);
+    assert(!publish(&clear, 0));
+    assert(!active_hints && votes == 2 && freed == 4);
+}
+""")
+
     def test_hint_lifetime_and_input(self):
         code = r'''
 #include <assert.h>
@@ -277,8 +308,8 @@ static enum hint_type last_type;
 #define MAX_BOOST_MS 5000
 #define clone_hints() calloc(1,sizeof(struct hints))
 #define kfree free
-static int publish(struct hints *set) { free(set); return 0; }
 static int boost(unsigned ms) { last_boost = ms; return 0; }
+static int publish(struct hints *set, unsigned ms) { free(set); return ms ? boost(ms) : 0; }
 static int change_hint(struct hints *set, enum hint_type type, unsigned id,
                        unsigned ms, bool remove, bool own)
 {

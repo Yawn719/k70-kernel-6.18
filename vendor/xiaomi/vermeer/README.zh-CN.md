@@ -72,9 +72,9 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 返回桌面时还观察到独立的 `[2, 0]` 重置失败。板级驱动识别 `PERFD-SERVER` 同一线程整组三颗小核写入 1555200 kHz 后两秒内将中核从 1536000 kHz 释放到 0 的序列。仅当超大核下限为零、上限均为默认值且无调度加速时，延迟五秒复核并释放这三笔小核请求。等待期间任何新的频率或加速写入、策略重建都会取消回收。此判断依据投票序列，无法识别发起请求的应用。验证时分别在返回桌面和随后息屏场景检查，空闲时三个小核请求应归零，独立的同频请求应保留。
 
-`OS4.0.2.0.XNKCNXM` 的 `init.kernel.post_boot-kalama.sh` 在设置 cpuset 前用 `/proc/sys/walt/sched_upmigrate` 和 `sched_downmigrate` 做除法。6.18 缺少这两个旧接口，脚本提前退出。Vermeer 的系统 init 覆盖层在 `boot` 阶段一次性写入该版本的三项默认值。后台应用 `background` 使用 CPU 0–2，系统后台 `system-background` 使用 0–3，前台加速子组 `foreground/boost` 使用 4–7。普通前台和 `top-app` 保留全核范围，Android 仍负责切换任务组，后续 Power HAL 可以调整范围。保留 6.18 的调频延迟和最低频率。
+`OS4.0.2.0.XNKCNXM` 的 `init.kernel.post_boot-kalama.sh` 在设置 cpuset 前用 `/proc/sys/walt/sched_upmigrate` 和 `sched_downmigrate` 做除法。读取两组百分比后，脚本用首项计算 early 阈值。板级实现只接入常规迁移阈值，未实现独立的 early、group 和 coloc 策略。Vermeer 的系统 init 覆盖层在 `boot` 阶段一次性写入该版本的三项默认值。后台应用 `background` 使用 CPU 0–2，系统后台 `system-background` 使用 0–3，前台加速子组 `foreground/boost` 使用 4–7。普通前台和 `top-app` 保留全核范围，Android 仍负责切换任务组，后续 Power HAL 可以调整范围。脚本继续执行时还会尝试清除启动加速、设置 RT 默认下限、将三个簇的 WALT 升降频延迟设为 0 并请求 556800、537600、748800 kHz 最低频率。以启动后的策略节点读数为准。
 
-启动后检查 `/dev/cpuset/<组名>/cpus`，切换应用时对照 `/proc/<pid>/task/<tid>/cpuset` 与 `status` 的 `Cpus_allowed_list`。范围只限定可选 CPU，实际放置还要查看 `sched_switch`。原厂脚本后面的其他命令仍可能跳过。
+启动后检查 `/dev/cpuset/<组名>/cpus`，切换应用时对照 `/proc/<pid>/task/<tid>/cpuset` 与 `status` 的 `Cpus_allowed_list`。范围只限定可选 CPU，实际放置还要查看 `sched_switch`。若 cpuset 已生效而频率不符，检查脚本能否读取两个迁移节点、`policy0/scaling_max_freq` 和相关 SELinux 拒绝记录。
 
 该脚本末尾的 `vendor.post_boot.parsed` 也是高通 perf HAL 的启动条件。系统 init 覆盖层仅在 Vermeer、Kalama、系统和 vendor 均匹配 `OS4.0.2.0.XNKCNXM`，且 `sys.boot_completed=1` 和 `init.svc.kernel-post-boot=stopped` 时补齐缺失的信号，保留已有非空值。此操作不重跑脚本，不写持久属性。通过 `getprop vendor.post_boot.parsed` 和 `getprop vendor.mpctl.init.complete` 区分启动信号与 HAL 自行上报的初始化结果，两者预期均为 `1`。仅进程存活不足以确认初始化成功。
 
@@ -124,7 +124,9 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 OS4.0.2.0.XNKCNXM 的相机覆盖层保留前置普通视频 HDR 和后置 HDR10+ 档位，移除 CamX 的前置 HDR10+ 显示模式列表（原键拼写为 `VideoHdrAvailableConfigurationsForFontCamera`）。复测前置 1080p/30 时检查普通 HDR 预览、录制、保存和切换镜头，确认没有 HDR10+ 标识。
 
-OS4.0.2.0.XNKCNXM 的相机覆盖层保留 `numPCRsBeforeStreamOn=1`，其他版本仍设为 3。该版同时设置 `enablePreviewFusion=FALSE`，保留多摄和变焦动画。覆盖层在构建时校验 `/lib64/libSNPE.so` 的输入与输出 SHA-256，并将 CPU 线程池两处工作线程构造中的 2000 ms 自旋超时写为零，避免无 CDSP/KGSL 的 Route-B 回退到 SNPE CPU 推理时以 `sched_yield` 持续占满全核，工作线程空闲时直接通过条件变量休眠，`verify-boot` 会校验该库哈希。用双指和变焦轮盘分别从 1× 缓慢滑到 0.6× 再返回，检查跨镜头时的最大帧间隔、视角跳变、曝光衔接和录像连续性。
+OS4.0.2.0.XNKCNXM 的相机覆盖层保留 `numPCRsBeforeStreamOn=1` 和 `enablePreviewFusion=TRUE`，并将 DXG、CMS 两组 `wideBinningModeSwitchThre` 的启用字段置零，保留 SAT 变焦阈值，避免后置 4K 录像跨镜头时进入会冻结 SOF 的传感器模式切换。覆盖层在构建时校验 `/lib64/libSNPE.so` 的输入与输出 SHA-256，并将 CPU 线程池两处工作线程构造中的 2000 ms 自旋超时写为零，避免无 CDSP/KGSL 的 Route-B 回退到 SNPE CPU 推理时以 `sched_yield` 持续占满全核，工作线程空闲时直接通过条件变量休眠，`verify-boot` 会校验这些结果。用双指和变焦轮盘分别从 1× 缓慢滑到 0.6× 再返回，检查跨镜头时的最大帧间隔、视角跳变、曝光衔接和录像连续性。
+
+后置 HDR10+ 4K/30 使用的 P010 分配请求仅允许精确 usage `0x10000040430322` 走线性布局，其他格式和受保护缓冲区仍沿用原厂路径。该白名单由 `allocator-service` 的输入与输出 SHA-256 约束，避免放宽到其他视频或显示分配。预览 LDC 在输入缓存后按三条横向 stripe 并行处理不小于 640×480 的帧，小帧保留单线程路径，主机测试覆盖均匀大帧和双平面步幅。
 
 复测时固定光照、取景和倍率，对比开机首次进入拍照、切换录像再回拍照、再次打开相机三次的首帧延迟、前五秒最大帧间隔、`dumpsys media.camera` 帧方差与丢帧以及相机提供程序线程的 CPU 占用。仅 OS4.0.2.0.XNKCNXM 的覆盖层安装 `hal/camera/ldc.c` 构建的 `libalLDC.so` 和 `libalAILDC.so`，在 ODM 挂载后核对标签并绑定到 `/odm/lib64`。两个库分别实现该版预览节点和照片插件使用的缓冲区接口。CPU 先缓存输入，再按传感器裁切范围和 3280×2464 超广角实拍直线拟合的径向曲线，对亮度和交错色度双线性重采样。仅支持等尺寸双平面输入输出，保留插件的开关和调用时机。校正针对镜头几何，未实现原厂 AI 人脸及主体形变补偿。
 
@@ -137,6 +139,8 @@ OS4.0.2.0 的 `clCreateProgramWithSource` 通过专用入口适配 libCB 的七�
 OS4.0.2.0.XNKCNXM 原厂相机后置普通拍照（Sat，`0x8001`）通过同版 ODM 的 `/etc/camera/xiaomi/mivivendorstreamconfig.json` 选择 YUV 多帧 HDR。仅将该模式的 `FeatureMask` 从 `0x1f6` 调为 `0x176`，清除 RAW HDR 位，保留 YUV HDR、超分、HDR-SR 和夜景位。未改曝光补偿和包围曝光值。YUV 合成的高光、暗部和运动表现需与实拍对照。其他使用 `/lib64/libarcsoft_qnnhtp.so` 的路径保留无效 CDSP 句柄释放修复。
 
 构建时分别核对两个 ODM 输入和输出的 SHA-256，`verify-boot` 将覆盖层文件与本次输入生成的结果逐字节比较。启动时核对已挂载 ODM 文件的长度和哈希以及两侧 SELinux 标签后绑定。其他 ROM 版本不安装。回归时用后置 1× 和 1.2× 对准明暗反差大的场景，分别测试 HDR 自动、开启（若可选）和关闭，锁定相同取景和测光位置，连续拍摄并逐张检查窗外亮部纹理、室内阴影及移动主体。检查本轮拍摄时间段的 `MiCam_Debug_MiviErrorInfoDump.txt`，确认普通拍照没有再报 `rawhdr init result: 44`，相机服务没有重启，再复测高倍率及录像切换。
+
+QC2 对已核实的相机线性 NV12 布局先检查尺寸、步幅、偏移和分配长度。输入输出描述符相同或 `fstat` 返回相同设备号和非零 inode 时跳过重复拷贝。无法确认同一缓冲时仍按 Y 和 UV 分平面同步复制。P010 不走此路径。
 
 录像回归需在原厂相机以 1× 1080p30 轻晃录制并回放，检查颜色、流畅度和防抖，再覆盖 0.6×、前摄、60 fps 和 4K。已授权的 root 调试机可在录制前从仓库根运行 `adb shell sh -s < vendor/xiaomi/vermeer/scripts/camera_buffers.sh`。脚本按 DMA-BUF inode 对照相机服务与硬件编码器，仅读取元数据。`codec-only` 表示该次采样时只有编码器持有该缓冲区，不能据此判断图像内容。
 
@@ -153,7 +157,7 @@ OS4.0.2.0.XNKCNXM 原厂相机后置普通拍照（Sat，`0x8001`）通过同版
 | `/dev/migt` | 事件 1 更新前台帧，事件 3 更新渲染线程。默认 `boost_policy=0`。模式 1 按 `migt_thresh` 和 `migt_ms` 提交并撤销 CPU 最低频率请求。开启 `flw_enable` 和 `flw_freq_enable` 后按帧内运行时间加权，`glk_disable=0` 时使用三簇 `glk_minfreq`、`glk_maxfreq` 限制本驱动的投票。开启 `set_render_as_stask` 后，WALT 对最近的前台渲染线程使用限时提示。查看 `/sys/module/migt/parameters/frame_stats`。额外开启 `wake_chain_enable` 后，事件 1 建立同进程唤醒链，最多三跳，含根线程最多 `vip_task_max_num` 个成员，沿用本帧截止时间。默认不注册唤醒回调。事件 4 按管理员配置的 migt_ceiling_freq 临时限制频率，零表示不限制，ceiling_slack_ms 默认 1000 毫秒。切换应用 UID 或关闭策略会撤销投票。不支持跨进程依赖、私有共享内存及完整原厂策略。 |
 | MIGT 扩展 | `force_reset_runtime=1` 清空本轮渲染统计与投票。候选线程和有效提示各不超过 8 个，分别由 `stask_candidate_num` 和 `super_task_max_num` 限制。FLW 按 `target_delta`（微秒）和 `fps_variance_ratio`（百分比）调整超时。强制大核提示只影响前台线程。事件 4 可附加 GLK 上限，超时放宽仅对本驱动的 GLK 限制生效。 |
 | Metis | `/sys/module/metis/parameters` 和 `/dev/metis` 支持 OS4 的簇选择、VIP 列表、短时提频及图形线程请求。MIGT 的 `mi_freq_enable` 和 `mi_viptask` 与 Metis 共用状态。列表用冒号分隔，VIP 可写 `PID-毫秒`，上限 5000 毫秒。最多 64 项，只优先选择允许范围内的空闲 CPU，不改变线程亲和性或调度等级。默认 `mi_fboost_enable=0`，开启后每次提频默认 40 毫秒。仅实现已核对的 U 类 ioctl 6、7、12、13、15、17。 |
-| MIST | `/sys/module/mist/parameters/dflt_bw_enable` 和 `dflt_lat_enable` 默认关闭。开启后随 Metis 提频申请 LLCC 至 DDR 的峰值带宽（2929000 kB/s）和 CPU 延迟上限（100 微秒）。带宽路径不可用会返回错误。 |
+| MIST | `/sys/module/mist/parameters/dflt_bw_enable` 和 `dflt_lat_enable` 默认关闭。开启后随 Metis 提频申请 LLCC 至 DDR 的峰值带宽（2929000 kB/s）和 CPU 延迟上限（100 微秒）。带宽路径不可用会返回错误。Metis ioctl 联合请求提频和选核时，若带宽投票失败则保留此前的线程提示。 |
 | qcrosvm | 仅支持固定的签名 `cpusys_vm`。需引导程序提供有效的 Gunyah 消息队列和中断、RM 与 SCM 就绪、4 MiB 预留区通过检查。Vermeer 的旧版 RM 还须匹配原厂 UID、API v1 和设备树标记。该路径通过权限 0600 的 `/dev/gunyah` 接受 OS4 的固定来宾请求，每次开机只允许一次加载。现代 RM 保留 ACK 设备接口和 `/sys/kernel/load_guestvm_cpusys_vm/boot_guestvm`。调试版可由获授权的 root 只读查看 `/sys/kernel/load_guestvm_cpusys_vm/boot_status`，读取不会发起启动。以 `done=1` 的结果为准。`stage` 标识加载步骤，`event_stage` 标识收到通知时的步骤。`vm_status=8` 表示 RM 初始化失败，结合原始 `os_status`、`app_status` 排查。首次失败通知会保留，之后的 READY 不会重新放行。旧版固定 VMID 分配接受空确认或同一编号的 4 字节回复，若停在 `vmid_reply`，检查回复长度和编号，未交接内存。调试版的 `readback` 记录 SCM 交接前的回读结果。`none` 表示未检查，`unknown` 表示布局未识别，`metadata` 表示元数据副本不符，`header`、`b01`、`b02` 表示对应内容与 MDT 内的摘要不符。`match` 仅表示本地内容一致，仍须检查认证 RPC 的 `rm_error`。该字段与通知的 `vm_status` 独立。旧版依次检查 `assign`、`lend`、`configure`、`auth`、`init` 和 `ready`。配置成功后若启动失败，须先确认来宾复位，再回收内存并恢复主机所有权。任一步失败均保留 VMID。清理结果 `shutdown_rc` 和 `dealloc_rc` 为 0 表示成功，未执行时显示 -61。结合启动阶段和 qcrosvm 崩溃记录判断结果，不能单凭 `vendor.qvirtmgr.cpusys_vm.status=running` 或启动请求获确认判断来宾运行正常。 |
 | UFS | `/sys/class/mi_memory/mi_memory_device/ufshcd0/dump_health_desc` 读取标准健康描述符。仅 SK hynix 4.0 支持管理员只读 `hr`。控制器目录下 `ufscld/frag_level` 读取 SK hynix 碎片等级，`ufscld/cld_operation_status` 将原始值 0 映射为 1、1 和 2 映射为 2。此值不能证明主机已启动整理。`ufsfbo/` 读取功能位、范围限制和进度。SK hynix 4.0 的 ufscld/trigger 仅允许有 CAP_SYS_ADMIN 的管理员显式启停，默认关闭，碎片等级为零时不会启动。最长 420 秒，挂起、复位、解绑或查询失败时停止并释放运行时电源引用，检查 trigger_error 判断停止是否成功。尚不提供 FBO LBA 列表写入。 |
 | 异常日志 | `/dev/mi_exception_log` 提供内存文本队列和 poll，单次写入最多 1022 字节，最多保留 99 条。读取消费记录，空队列返回 `empty`。访问受 ROM DAC 和 SELinux 限制。`/proc/mi_log/delay` 每次读取返回调用线程的 64 字节快照。阻塞 I/O、换入和内存回收延迟依赖任务延迟统计，未启用时为零。`binder_delay` 返回当前主线程最近一次同步 Binder 调用的 104 字节快照。未选中目标线程时 full 为 1，事务尚未结束或记录已被覆盖时返回 ESRCH。仅有写权限的调用方可清除本进程记录，跨进程清除另需 CAP_SYS_ADMIN。 |

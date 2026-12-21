@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Route-B uses linear buffers and lacks the KGSL conversion engine. The
 // Kalama CPU filter accepts RGBA input but leaves the NV12 output untouched.
+#include <asm/stat.h>
 #include <linux/dma-buf.h>
 #include <linux/errno.h>
 #include <linux/mman.h>
@@ -10,6 +11,7 @@
 extern "C" {
 void *mmap(void *, size_t, int, int, int, long);
 int munmap(void *, size_t);
+int fstat(int, struct stat *);
 int ioctl(int, int, ...);
 int *__errno();
 void *memcpy(void *, const void *, size_t);
@@ -152,8 +154,14 @@ int QC2ImageConverter::process(Graphic *src, Graphic *dst)
         return -1;
 
     const int in = src->fd(), out = dst->fd();
-    if (camera && in >= 0 && in == out)
-        return 0;
+    if (camera && in >= 0 && out >= 0) {
+        // Binder can deliver duplicate descriptors for one DMA-BUF. Both
+        // planes already have the requested layout and offset in this case.
+        struct stat a, b;
+        if (in == out || (!fstat(in, &a) && !fstat(out, &b) && a.st_ino &&
+                          a.st_dev == b.st_dev && a.st_ino == b.st_ino))
+            return 0;
+    }
     auto input = static_cast<uint8_t *>(mmap(nullptr, inSize, PROT_READ, MAP_SHARED, in, 0));
     if (input == reinterpret_cast<void *>(-1))
         return -1;
