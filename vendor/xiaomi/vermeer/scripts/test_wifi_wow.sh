@@ -53,7 +53,7 @@ struct device { bool matched, wake; int hold; };
 #define device_may_wakeup(dev) ((dev)->wake)
 #define pm_wakeup_event(dev, ms) ((dev)->hold = (ms))
 #define EXPORT_SYMBOL_GPL(name)
-struct cfg80211_wowlan { bool magic_pkt; int n_patterns; };
+struct cfg80211_wowlan { bool magic_pkt, nd_config; int n_patterns; };
 struct cfg80211_pkt_pattern { const u8 *mask, *pattern; int pattern_len, pkt_offset; };
 C
 sed -n '/^static bool vermeer_wifi_station(/,/^EXPORT_SYMBOL_GPL(vermeer_wifi_assoc_wake)/p' drivers/platform/xiaomi/vermeer/wifi.c
@@ -68,6 +68,7 @@ struct ieee80211_sub_if_data {
 };
 C
 sed -n '/^static void ieee80211_record_handshake_timeout(/,/^static void ieee80211_rx_mgmt_deauth(/{ /^static void ieee80211_rx_mgmt_deauth(/!p; }' net/mac80211/mlme.c
+sed -n '/^bool vermeer_wifi_keep_pno(/,/^}/p' drivers/platform/xiaomi/vermeer/wifi.c
 sed -n '/^int vermeer_wifi_sta_patterns(/,/^}/p' drivers/platform/xiaomi/vermeer/wifi.c
 cat <<'C'
 static void test_handshake_retry(void)
@@ -350,6 +351,9 @@ int main(void)
 
         for (int i = 0; i < 16; i++) {
                 struct device dev = { .matched = i & 1, .wake = i & 2 };
+                wow.magic_pkt = i & 4;
+                wow.nd_config = i & 8;
+                assert(vermeer_wifi_keep_pno(&dev, &wow) == (i == 7));
                 vif.type = (i & 4) ? NL80211_IFTYPE_STATION : 3;
                 vif.p2p = i & 8;
                 vif.offload_flags = 3;

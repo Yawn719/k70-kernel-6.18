@@ -33,7 +33,7 @@ objects=(
     drivers/media/platform/qcom/camss/camss-csid-gen3.o
     drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.o
     drivers/base/firmware_loader/main.o drivers/bluetooth/hci_qca.o
-    net/mac80211/mlme.o net/bluetooth/hci_sock.o net/netfilter/xt_TCPMSS.o
+    net/mac80211/{mlme,pm}.o net/bluetooth/hci_sock.o net/netfilter/xt_TCPMSS.o
     drivers/net/wireless/ath/ath12k/pci.o
     drivers/net/wireless/ath/ath12k/{mhi,wow,mac,wmi,dp_tx}.o sound/soc/qcom/sc8280xp.o
     sound/soc/qcom/qdsp6/q6apm-dai.o
