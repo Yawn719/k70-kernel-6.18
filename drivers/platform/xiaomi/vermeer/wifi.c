@@ -229,8 +229,11 @@ static irqreturn_t vermeer_wifi_wake(int irq, void *data)
 	struct device *dev = data;
 
 	/* Cover a falling edge before noirq and allow RX after resume. */
-	if (device_may_wakeup(dev))
+	if (device_may_wakeup(dev)) {
 		pm_wakeup_event(dev, 1000);
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
+			dev_info_ratelimited(dev, "WLAN WAKE# edge irq %d\n", irq);
+	}
 	return IRQ_HANDLED;
 }
 #endif
@@ -283,6 +286,16 @@ bool vermeer_wifi_force_sta_wow_wakeups(struct device *dev)
 	return of_machine_is_compatible("xiaomi,vermeer");
 }
 EXPORT_SYMBOL_GPL(vermeer_wifi_force_sta_wow_wakeups);
+
+/* Preserve Android's running scan only when WoW can signal matches.
+ * A separate net-detect request owns the firmware scan engine instead.
+ */
+bool vermeer_wifi_keep_pno(struct device *dev, const struct cfg80211_wowlan *wow)
+{
+	return wow->magic_pkt && !wow->nd_config &&
+	       vermeer_wifi_is_wcn7850(dev) && device_may_wakeup(dev);
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_keep_pno);
 
 /* Called for an up Vermeer STA. Keep the supplicant's explicit filters.
  * Match only the current destination and EtherType, ignoring the gateway.

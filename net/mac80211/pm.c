@@ -3,6 +3,7 @@
  * Portions
  * Copyright (C) 2020-2021, 2023-2024 Intel Corporation
  */
+#include <linux/vermeer_wifi.h>
 #include <net/mac80211.h>
 #include <net/rtnetlink.h>
 
@@ -49,8 +50,11 @@ int __ieee80211_suspend(struct ieee80211_hw *hw, struct cfg80211_wowlan *wowlan,
 		}
 	}
 
-	/* keep sched_scan only in case of 'any' trigger */
-	if (!(wowlan && wowlan->any))
+	/* Vermeer arms the running NLO vdev as a WoW source. Explicit
+	 * net-detect still takes precedence over the runtime scan.
+	 */
+	if (!wowlan || (!wowlan->any &&
+			!vermeer_wifi_keep_pno(wiphy_dev(hw->wiphy), wowlan)))
 		ieee80211_sched_scan_cancel(local);
 
 	ieee80211_stop_queues_by_reason(hw,

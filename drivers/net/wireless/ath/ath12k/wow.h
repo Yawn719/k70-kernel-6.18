@@ -12,6 +12,12 @@
 #define ATH12K_WOW_PATTERNS		22
 
 struct ath12k_wow {
+	/* Runtime scheduled scan, independent of temporary WoW net-detect.
+	 * Zero is inactive. WMI events can arrive outside the wiphy lock.
+	 */
+	u32 sched_vdev_plus_one;
+	bool match_pending;
+	struct wiphy_delayed_work match_work;
 	u32 max_num_patterns;
 	struct completion wakeup_completed;
 	struct wiphy_wowlan_support wowlan_support;
@@ -34,6 +40,8 @@ struct rfc1042_hdr {
 
 #ifdef CONFIG_PM
 
+int ath12k_wow_sched_scan(struct ath12k *ar, u32 vdev_id,
+			  const struct cfg80211_sched_scan_request *req);
 int ath12k_wow_init(struct ath12k *ar);
 int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 			  struct cfg80211_wowlan *wowlan);

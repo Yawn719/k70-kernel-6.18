@@ -358,6 +358,27 @@ ath12k_wow_pno_check_and_convert(struct ath12k *ar, u32 vdev_id,
 	return 0;
 }
 
+/* cfg80211 owns the request. Copy its contents into WMI before returning. */
+int ath12k_wow_sched_scan(struct ath12k *ar, u32 vdev_id,
+			  const struct cfg80211_sched_scan_request *req)
+{
+	struct wmi_pno_scan_req_arg *pno;
+	int ret = 0;
+
+	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+
+	pno = kzalloc(sizeof(*pno), GFP_KERNEL);
+	if (!pno)
+		return -ENOMEM;
+
+	if (req)
+		ret = ath12k_wow_pno_check_and_convert(ar, vdev_id, req, pno);
+	if (!ret)
+		ret = ath12k_wmi_wow_config_pno(ar, vdev_id, pno);
+	kfree(pno);
+	return ret;
+}
+
 static int ath12k_wow_vif_set_wakeups(struct ath12k_link_vif *arvif,
 				      struct cfg80211_wowlan *wowlan)
 {
@@ -419,19 +440,14 @@ static int ath12k_wow_vif_set_wakeups(struct ath12k_link_vif *arvif,
 		if (wowlan->magic_pkt)
 			__set_bit(WOW_MAGIC_PKT_RECVD_EVENT, &wow_mask);
 
+		if (ar->wow.sched_vdev_plus_one == arvif->vdev_id + 1)
+			__set_bit(WOW_NLO_DETECTED_EVENT, &wow_mask);
+
 		if (wowlan->nd_config) {
-			struct wmi_pno_scan_req_arg *pno;
-			int ret;
-
-			pno = kzalloc(sizeof(*pno), GFP_KERNEL);
-			if (!pno)
-				return -ENOMEM;
-
-			ret = ath12k_wow_pno_check_and_convert(ar, arvif->vdev_id,
-							       wowlan->nd_config, pno);
-			if (!ret)
-				ret = ath12k_wmi_wow_config_pno(ar, arvif->vdev_id, pno);
-			kfree(pno);
+			if (ar->wow.sched_vdev_plus_one)
+				return -EBUSY;
+			ret = ath12k_wow_sched_scan(ar, arvif->vdev_id,
+						    wowlan->nd_config);
 			if (ret)
 				return ret;
 
@@ -600,6 +616,10 @@ static int ath12k_wow_set_hw_filter(struct ath12k *ar)
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (ar->wow.sched_vdev_plus_one == arvif->vdev_id + 1 &&
+		    !arvif->is_up)
+			continue;
+
 		if (arvif != &arvif->ahvif->deflink)
 			continue;
 
@@ -632,6 +652,10 @@ static int ath12k_wow_clear_hw_filter(struct ath12k *ar)
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (ar->wow.sched_vdev_plus_one == arvif->vdev_id + 1 &&
+		    !arvif->is_up)
+			continue;
+
 		if (arvif != &arvif->ahvif->deflink)
 			continue;
 
@@ -796,6 +820,10 @@ static int ath12k_wow_arp_ns_offload(struct ath12k *ar, bool enable)
 	list_for_each_entry(arvif, &ar->arvifs, list) {
 		ahvif = arvif->ahvif;
 
+		if (ar->wow.sched_vdev_plus_one == arvif->vdev_id + 1 &&
+		    !arvif->is_up)
+			continue;
+
 		if (arvif != &ahvif->deflink)
 			continue;
 
@@ -895,6 +923,10 @@ static int ath12k_wow_set_keepalive(struct ath12k *ar,
 			continue;
 
 		if (ath12k_wow_is_p2p_vdev(arvif->ahvif))
+			continue;
+
+		/* A disconnected scan vdev has no AP to keep alive. */
+		if (vermeer_wifi_is_wcn7850(ar->ab->dev) && !arvif->is_up)
 			continue;
 
 		ret = ath12k_mac_vif_set_keepalive(arvif, method, interval);

@@ -42,6 +42,7 @@ void vermeer_wifi_handshake_timeout(struct device *dev, struct ieee80211_vif *vi
 				    struct vermeer_wifi_retry *retry);
 int vermeer_wifi_private_cmd(struct net_device *dev, struct ifreq *ifr,
 			     void __user *data, int cmd);
+bool vermeer_wifi_keep_pno(struct device *dev, const struct cfg80211_wowlan *wow);
 bool vermeer_wifi_legacy_p2p(struct device *dev);
 bool vermeer_wifi_is_wcn7850(struct device *dev);
 void vermeer_wifi_sta_tx(struct device *dev, struct ieee80211_vif *vif);
@@ -61,6 +62,12 @@ void vermeer_wifi_filter_ap_vht(struct ieee80211_vif *vif, struct sk_buff *skb,
 #else
 static inline void vermeer_wifi_sta_tx(struct device *dev, struct ieee80211_vif *vif) {}
 static inline void vermeer_wifi_assoc_wake(struct device *dev, struct ieee80211_vif *vif) {}
+
+static inline bool vermeer_wifi_keep_pno(struct device *dev,
+					 const struct cfg80211_wowlan *wow)
+{
+	return false;
+}
 
 static inline bool vermeer_wifi_legacy_p2p(struct device *dev)
 {

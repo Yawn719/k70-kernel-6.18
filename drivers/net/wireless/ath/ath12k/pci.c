@@ -1192,7 +1192,7 @@ void ath12k_pci_ext_irq_disable(struct ath12k_base *ab)
 static bool ath12k_pci_wow_mc_ready(struct ath12k *ar)
 {
 	struct ath12k_link_vif *arvif;
-	bool idle = !ar->nlo_enabled;
+	bool idle = !ar->nlo_enabled && !ar->wow.sched_vdev_plus_one;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 

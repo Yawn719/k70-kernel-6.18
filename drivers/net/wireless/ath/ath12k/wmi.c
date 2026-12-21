@@ -12,6 +12,7 @@
 #include <linux/types.h>
 #include <linux/pci.h>
 #include <linux/uuid.h>
+#include <linux/unaligned.h>
 #include <linux/time.h>
 #include <linux/of.h>
 #include <linux/vermeer_wifi.h>
@@ -9005,6 +9006,8 @@ static int ath12k_wmi_wow_wakeup_host_parse(struct ath12k_base *ab,
 
 	switch (tag) {
 	case WMI_TAG_WOW_EVENT_INFO:
+		if (len < sizeof(*param))
+			return -EINVAL;
 		param = ptr;
 		arg->vdev_id = le32_to_cpu(param->vdev_id);
 		arg->wake_reason = le32_to_cpu(param->wake_reason);
@@ -9039,6 +9042,61 @@ static int ath12k_wmi_wow_wakeup_host_parse(struct ath12k_base *ab,
 	return 0;
 }
 
+/* NLO matches are delivered either as a WMI event while awake or as
+ * the wake reason in WoW. Ignore events for cancelled and foreign vdevs.
+ */
+static void ath12k_wmi_report_nlo(struct ath12k_base *ab, u32 vdev_id, bool match)
+{
+	struct ath12k *ar;
+
+	if (vdev_id >= 64 || !vermeer_wifi_is_wcn7850(ab->dev))
+		return;
+
+	rcu_read_lock();
+	ar = ath12k_mac_get_ar_by_vdev_id(ab, vdev_id);
+	if (!ar)
+		goto out;
+
+	/* A match can precede the actual probe responses. Prefer scan
+	 * completion, with a bounded fallback for WoW-only indications.
+	 */
+	spin_lock_bh(&ar->data_lock);
+	if (ar->wow.sched_vdev_plus_one == vdev_id + 1) {
+		if (match && !ar->wow.match_pending) {
+			ar->wow.match_pending = true;
+			if (device_may_wakeup(ab->dev))
+				pm_wakeup_event(ab->dev, 4500);
+			wiphy_delayed_work_queue(ath12k_ar_to_hw(ar)->wiphy,
+						 &ar->wow.match_work, HZ);
+			if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
+				ath12k_info(ab, "PNO match vdev %u\n", vdev_id);
+		} else if (!match && ar->wow.match_pending) {
+			wiphy_delayed_work_queue(ath12k_ar_to_hw(ar)->wiphy,
+						 &ar->wow.match_work, 0);
+		}
+	}
+	spin_unlock_bh(&ar->data_lock);
+out:
+	rcu_read_unlock();
+}
+
+static void ath12k_wmi_event_nlo(struct ath12k_base *ab, struct sk_buff *skb,
+				 bool match)
+{
+	const struct wmi_tlv *tlv = (const void *)skb->data;
+	u16 len;
+
+	if (skb->len < sizeof(*tlv) ||
+	    le32_get_bits(tlv->header, WMI_TLV_TAG) != WMI_TAG_NLO_EVENT)
+		return;
+
+	len = le32_get_bits(tlv->header, WMI_TLV_LEN);
+	if (len < sizeof(__le32) || len > skb->len - sizeof(*tlv))
+		return;
+
+	ath12k_wmi_report_nlo(ab, get_unaligned_le32(tlv->value), match);
+}
+
 static void ath12k_wmi_event_wow_wakeup_host(struct ath12k_base *ab, struct sk_buff *skb)
 {
 	struct wmi_wow_ev_arg arg = {
@@ -9058,7 +9116,26 @@ static void ath12k_wmi_event_wow_wakeup_host(struct ath12k_base *ab, struct sk_b
 
 	complete(&ab->wow.wakeup_completed);
 
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) &&
+	    vermeer_wifi_is_wcn7850(ab->dev) &&
+	    arg.wake_reason != WOW_REASON_UNSPECIFIED)
+		ath12k_info(ab, "WoW vdev %u reason %d (%s)\n", arg.vdev_id,
+			    arg.wake_reason, wow_reason(arg.wake_reason));
+
 	switch (arg.wake_reason) {
+	case WOW_REASON_NLOD:
+		ath12k_wmi_report_nlo(ab, arg.vdev_id, true);
+		break;
+	case WOW_REASON_PATTERN_MATCH_FOUND:
+	case WOW_REASON_RECV_MAGIC_PATTERN:
+	case WOW_REASON_EAP_REQ:
+	case WOW_REASON_FOURWAY_HS_RECV:
+		/* The GPIO hold can expire during a slow bus resume. Cover
+		 * delivery from firmware without extending ordinary RX traffic.
+		 */
+		if (vermeer_wifi_is_wcn7850(ab->dev) && device_may_wakeup(ab->dev))
+			pm_wakeup_event(ab->dev, 1000);
+		break;
 	case WOW_REASON_CSA_EVENT:
 		if (!vermeer_wifi_is_wcn7850(ab->dev) || arg.vdev_id >= 64)
 			break;
@@ -9075,6 +9152,8 @@ static void ath12k_wmi_event_wow_wakeup_host(struct ath12k_base *ab, struct sk_b
 	case WOW_REASON_DEAUTH_RECVD:
 	case WOW_REASON_DISASSOC_RECVD:
 	case WOW_REASON_GTK_HS_ERR:
+		if (arg.vdev_id >= 64)
+			break;
 		ath12k_info(ab, "wow wakeup vdev %u reason %d (%s), reporting connection loss\n",
 			    arg.vdev_id, arg.wake_reason,
 			    wow_reason(arg.wake_reason));
@@ -9082,8 +9161,11 @@ static void ath12k_wmi_event_wow_wakeup_host(struct ath12k_base *ab, struct sk_b
 		arvif = ath12k_mac_get_arvif_by_vdev_id(ab, arg.vdev_id);
 		if (arvif && arvif->is_created && arvif->is_up &&
 		    arvif->ahvif &&
-		    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA)
+		    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
+			/* Give userspace a bounded window to arm disconnected PNO. */
+			vermeer_wifi_assoc_wake(ab->dev, arvif->ahvif->vif);
 			ieee80211_connection_loss(ath12k_ahvif_to_vif(arvif->ahvif));
+		}
 		rcu_read_unlock();
 		break;
 	default:
@@ -9940,6 +10022,10 @@ static void ath12k_wmi_op_rx(struct ath12k_base *ab, struct sk_buff *skb)
 		break;
 	case WMI_DIAG_EVENTID:
 		ath12k_wmi_diag_event(ab, skb);
+		break;
+	case WMI_NLO_MATCH_EVENTID:
+	case WMI_NLO_SCAN_COMPLETE_EVENTID:
+		ath12k_wmi_event_nlo(ab, skb, id == WMI_NLO_MATCH_EVENTID);
 		break;
 	case WMI_WOW_WAKEUP_HOST_EVENTID:
 		ath12k_wmi_event_wow_wakeup_host(ab, skb);
