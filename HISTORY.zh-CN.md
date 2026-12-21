@@ -12,6 +12,14 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## WCN7850 待机唤醒时 PCIe 掉链与 link1
+
+- OS4.0.2.0.XNKCNXM、A 槽，pno1 启动计数 186。约 827 秒时 RTC 触发唤醒，WCN7850 从 D3hot 返回 D0 已不可访问，随后 QRTR 准备失败，MHI 报 SYS ERROR。WoW 恢复请求复位，约半秒后新一轮休眠再次向失效固件下发命令，触发本地断开。约 90 秒后 IPCR 通道复位失败。共记录 39 次 MHI 启动失败，故障后出现 35 次 WLAN WAKE# 唤醒。读取时 RC0 在 D0，数据链路未激活且未训练，端点停在 D3cold，wlan0 已关闭。不能确定最初掉链的电气原因，也不能用唤醒数估算耗电。
+- `3a574df09960` 为 Vermeer RC0 的 M3 路径增加链路检查，避免在保留固件时直接拉低复位。等待超时后停止本次开机后续 LPASS 交接，对停滞的链路最多重启一次训练。正在训练或寄存器不可读时不切换训练开关。
+- `3b2cb139386a` 对具备 GPIO 唤醒条件的 WCN7850 WoW M3 路径保存 D0 配置，保留 ASPM 和固件低功耗。固件启动后恢复 2 秒 MHI 等待，避免 QRTR 和错误处理继承 90 秒下载超时。复位期间阻止重复休眠，WoW 恢复失败请求复位时增加 10 秒唤醒窗口。
+- `902f875420d6` 覆盖 D0 保存条件、链路训练和超时、固件启动失败、恢复保护和二次休眠。125 项主机测试及专项检查通过，关闭板级配置编译 45 个共享对象通过。
+- link1 使用同版 OTA 构建 ThinLTO Debug 和 Release，均通过启动镜像、15 个模块与 1935 项符号 CRC 校验。两版各 8 份设备树与四个 AK3 的清单、XZ 载荷回读一致。modpost 仍有 4 个导出符号未生成版本。沿用 guest7 的 KG6 配套模块，仍有 66 项导入及缺少 CRC 的警告。未实刷 link1，待验证联网长待机、唤醒重连和电量变化。
+
 ## qcrosvm 认证失败与 guest7
 
 - 国行 OS4.0.2.0.XNKCNXM、A 槽启动计数 186，运行 pno1。固件交接前回读一致，RM 配置成功。认证请求 0x5600000a 返回校验错误 8，未进入 VM_INIT。复位请求未实现，清理保留 VMID。启动树缺少 RM 日志描述，qcrosvm 进程已退出。旧版仅在等待 READY 后记录启动通知，历史记录中的 `vm_status=-1` 不能排除更早的通知。
