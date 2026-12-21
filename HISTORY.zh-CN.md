@@ -12,6 +12,12 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## qcrosvm 原厂 5.15.197 实机对照
+
+- 国行 OS4.0.2.0.XNKCNXM、A 槽启动计数 189。运行内核及 gunyah、gh_rm_drv、mdt_loader、secure_buffer、qcom_scm 五个模块的 Build ID 均匹配同版 OTA。开机约 3.763 秒时 VM 50 就绪，约 3.767 秒时内核确认来宾开始运行。开机超过 115 秒后 qcrosvm 仍持有 /dev/gunyah、VM 和 vCPU 0 的文件描述符，来宾线程位于 gh_vcpu_ioctl。
+- 原厂没有 load_guestvm_cpusys_vm 启动节点。实际加载设备为 gh-secure-vm-loader@2，运行树指定 PAS ID 35、VMID 50 和 0x80a00000 起始的 4 MiB no-map 预留区，没有 qcom,no-shutdown。原厂同样通过 ueventd 回退加载固件。单独加载的 b03 与 MDT 中 180 字节头部后的 16320 字节逐字节一致。
+- 对照启动计数 188 的 guest8，同一设备和 ROM 可以运行该来宾。6.18 的固定 sysfs 入口与原厂设备接口存在差异，尚不能据此认定 RM 认证错误 8 的原因。主机 check-vermeer 的 127 项测试与专项检查通过，本次未更改内核。
+
 ## guest8 实机复测与 qcrosvm 请求布局
 
 - 国行 OS4.0.2.0.XNKCNXM、A 槽启动计数 188，内核 Build ID 与 guest8 Debug 一致。MDT、b01 和 b02 的 SHA-256 均与同版 OTA 的 modem 镜像一致。直接读取失败后 ueventd 加载成功，交接前回读匹配。认证请求收到 RM 校验错误 8，认证阶段的通知和后续查询均指示来宾初始化失败。复位未实现，VMID 保留。qcrosvm 在 boot_vm_v1 收到 EINVAL 后退出，qvirtmgr 进程与 running 属性仍在。
