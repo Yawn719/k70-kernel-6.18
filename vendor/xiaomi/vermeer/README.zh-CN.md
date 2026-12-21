@@ -122,9 +122,7 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 `ui_wait_ms` 和 `buffer_wait_ms` 分别是主线程 `postAndWait` 和渲染线程 `waitForBufferRelease` 的单次平均耗时，按事件开始时间归入手势。两种等待可能重叠，不能相加。缺少对应等待记录时显示 `NULL`。FrameTimeline 的时间戳可能早于本帧硬件提交，排查单帧延迟时需要对照同一时钟下的 DPU 提交和传输完成事件。
 
-OS4.0.2.0.XNKCNXM 的相机覆盖层保留前置普通视频 HDR 和后置 HDR10+ 档位，移除 CamX 的前置 HDR10+ 显示模式列表（原键拼写为 `VideoHdrAvailableConfigurationsForFontCamera`）。Route-B AIDL 分配器对带 GPU 用途的非保护 P010，仅在同时含相机输出和视频编码用途时允许进入原有布局计算。构建核对分配器输入和输出哈希，`verify-boot` 核对打包后的分配器和 CamX 设置。
-
-当前后置 4K/30 HDR10+ 仍可能停帧、无法保存，日常录像请先关闭 HDR10+。复测前置 1080p/30 时检查普通 HDR 预览、录制、保存和切换镜头，确认没有 HDR10+ 标识。后置 1080p/30 和 4K/30 分别录制 HDR10+ 和普通视频。录制期间用 `adb shell dumpsys media.camera` 检查录像流的 `Frames produced` 持续增长。对已保存的 HDR10+ 文件用 `ffprobe -v error -select_streams v:0 -show_streams -show_frames 文件.mp4` 检查 HEVC Main 10、BT.2020、PQ 和逐帧 SMPTE ST 2094-40 动态元数据，再验证播放和音画同步。仅出现 P010 或 Main 10 不能确认 HDR10+ 生效。
+OS4.0.2.0.XNKCNXM 的相机覆盖层保留前置普通视频 HDR 和后置 HDR10+ 档位，移除 CamX 的前置 HDR10+ 显示模式列表（原键拼写为 `VideoHdrAvailableConfigurationsForFontCamera`）。复测前置 1080p/30 时检查普通 HDR 预览、录制、保存和切换镜头，确认没有 HDR10+ 标识。
 
 OS4.0.2.0.XNKCNXM 的相机覆盖层保留 `numPCRsBeforeStreamOn=1`，其他版本仍设为 3。该版同时设置 `enablePreviewFusion=FALSE`，保留多摄和变焦动画。覆盖层在构建时校验 `/lib64/libSNPE.so` 的输入与输出 SHA-256，并将 CPU 线程池两处工作线程构造中的 2000 ms 自旋超时写为零，避免无 CDSP/KGSL 的 Route-B 回退到 SNPE CPU 推理时以 `sched_yield` 持续占满全核，工作线程空闲时直接通过条件变量休眠，`verify-boot` 会校验该库哈希。用双指和变焦轮盘分别从 1× 缓慢滑到 0.6× 再返回，检查跨镜头时的最大帧间隔、视角跳变、曝光衔接和录像连续性。
 

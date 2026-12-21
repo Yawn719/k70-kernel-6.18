@@ -11,7 +11,7 @@ from unittest.mock import patch
 from overlay import configure_camera_preview
 from camera_compat import (OS402, QNN_LIB, SNPE_SPIN_STORES, STREAM_CONFIG, disable_snpe_spin,
                            fix_hdr_cleanup, preserve_video_stabilization, qnn_input, stream_input,
-                           allow_camera_p010, use_sat_yuv_hdr)
+                           use_sat_yuv_hdr)
 
 
 class VideoTest(unittest.TestCase):
@@ -43,46 +43,6 @@ class VideoTest(unittest.TestCase):
                 path.write_text(invalid)
                 with self.assertRaises(ValueError):
                     configure_camera_preview(path, OS402)
-
-    def test_camera_p010(self):
-        base = self.read_asset('allocator-service')
-        data = allow_camera_p010(base)
-        with self.assertRaises(ValueError):
-            allow_camera_p010(data)
-        with self.assertRaises(ValueError):
-            allow_camera_p010(base[:-1])
-
-        # Decode the new AArch64 branches against the actual allocation and
-        # capability entry points. Offsets here are relative to the file.
-        def word(pc):
-            return struct.unpack_from('<I', data, pc)[0]
-
-        def target(pc, bits, shift):
-            delta = (word(pc) >> shift) & ((1 << bits) - 1)
-            if delta & (1 << (bits - 1)):
-                delta -= 1 << bits
-            return pc + 4 * delta
-
-        self.assertEqual(word(0x18684) & 0xfff8001f, 0x3770001b)
-        self.assertEqual(target(0x18684, 14, 5), 0x18728)
-        for entry, reg, reject, accept in ((0x18698, 27, 0x186a4, 0x18728),
-                                           (0x1906c, 5, 0x19078, 0x19080)):
-            self.assertEqual(word(entry - 4), 0x7100d87f)  # cmp w3, #0x36
-            self.assertEqual(word(entry) & 0xff00001f, 0x54000000)
-            self.assertEqual(word(entry + 4), 0x7100447f)  # cmp w3, #0x11
-            for usage in (0x10000040430322, 0x30300, 0x10300, 0x20300, 0x300):
-                pc = target(entry, 19, 5)
-                for _ in range(2):
-                    insn = word(pc)
-                    self.assertEqual(insn & 0xff00001f, 0x36000000 | reg)
-                    if not usage & (1 << ((insn >> 19) & 31)):
-                        pc = target(pc, 14, 5)
-                        break
-                    pc += 4
-                else:
-                    self.assertEqual(word(pc) >> 26, 5)
-                    pc = target(pc, 26, 0)
-                self.assertEqual(pc, accept if usage & 0x30000 == 0x30000 else reject)
 
     def test_linear_camera_buffers(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -9,32 +9,6 @@ from tempfile import TemporaryDirectory
 from build_bt_hal import TARGET, build_stub, verify_abi
 
 OS402 = 'ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM'
-ALLOCATOR_SHA256 = '5773564d1d211ff34d1f668f10324fad894a55cdd54846e3ffcba224998d5f1e'
-P010_SHA256 = 'f966f2e6e3e2376b871ad82623ae3ba587369c19dd4e5d058b5214c2048c4080'
-
-
-def allow_camera_p010(data):
-    """Keep the Route-B GPU format guard except for camera-to-encoder P010."""
-    if hashlib.sha256(data).hexdigest() != ALLOCATOR_SHA256:
-        raise ValueError('Unexpected Route-B allocator')
-    result = bytearray(data)
-    # File offsets are text VAs minus 0x1000. Reuse the protected allocation
-    # informational log block. Protected requests still go to the same layout
-    # code at 0x19728, with width, height and format already in w8, w5 and w3.
-    result[0x18684:0x18688] = bytes.fromhex('3b057037')  # tbnz w27, #14, 0x19728
-    # Redirect only the format == 0x36 branches of allocate and isSupported.
-    # CAMERA_OUTPUT (17) and VIDEO_ENCODER (16) must both be set. Otherwise
-    # return to the existing rejection paths. NV21 keeps its original check.
-    result[0x18698:0x1869c] = bytes.fromhex('40030054')  # b.eq 0x19700
-    result[0x1906c:0x19070] = bytes.fromhex('00b5ff54')  # b.eq 0x1970c
-    result[0x18700:0x18718] = bytes.fromhex(
-        '3bfd8736 1bfd8f36 08000014 '  # tbz w27, #16/#17, 0x196a4; b 0x19728
-        '654b8036 454b8836 5b020014')  # tbz w5, #16/#17, 0x1a078; b 0x1a080
-    if hashlib.sha256(result).hexdigest() != P010_SHA256:
-        raise ValueError('Unexpected P010 allocator output')
-    return bytes(result)
-
-
 OPENCL_LIB = 'libOpenCL.so'
 OPENCL_EXPORTS = (
     'clGetPlatformIDs', 'clGetDeviceIDs', 'clCreateContext', 'clReleaseContext',
