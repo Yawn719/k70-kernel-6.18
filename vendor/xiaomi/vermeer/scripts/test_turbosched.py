@@ -644,6 +644,111 @@ int main(void)
 }
 ''')
 
+    def test_guest_split_mdt_layout(self):
+        # Exercise the real MDT parser and loader without distributing OTA data.
+        mdt = ROOT / 'drivers/soc/qcom/mdt_loader.c'
+        header = ROOT / 'include/linux/soc/qcom/mdt_loader.h'
+        loader = (extract(header, '#define QCOM_MDT_TYPE_MASK', 'struct device;')
+                  + extract(mdt, 'static bool mdt_header_valid', '/**')
+                  + extract(mdt, 'void *qcom_mdt_read_metadata', 'EXPORT_SYMBOL_GPL')
+                  + extract(mdt, 'static bool qcom_mdt_bins_are_split', '/**')
+                  + extract(mdt, 'int qcom_mdt_load_no_init', 'EXPORT_SYMBOL_GPL'))
+        for kernel, host in [('hdr', 'Ehdr'), ('phdr', 'Phdr'), ('shdr', 'Shdr')]:
+            loader = loader.replace('struct elf32_' + kernel, 'Elf32_' + host)
+        run_c(r'''
+#include <assert.h>
+#include <elf.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define __free(fn) __attribute__((cleanup(free_name)))
+static void free_name(char **ptr) { free(*ptr); }
+#define size_add(a,b) ((a)+(b))
+#define size_mul(a,b) ((a)*(b))
+#define kstrdup(s,g) strdup(s)
+#define kmalloc(n,g) malloc(n)
+#define kfree free
+#define IS_ERR(p) ((uintptr_t)(p) >= (uintptr_t)-4095)
+#define ERR_PTR(x) ((void *)(intptr_t)(x))
+#define PTR_ERR(x) ((intptr_t)(x))
+#define BIT(n) (1U << (n))
+#define dev_err(...) ((void)0)
+#define PHYS_ADDR_MAX UINT64_MAX
+#define guest_phase(...) ((void)0)
+#define guest_metadata(...) ((void)0)
+#define SZ_4M 0x400000
+#define SZ_4K 4096
+#define ALIGN(x,a) (((x)+(a)-1)&~((a)-1))
+#define memremap(a,s,t) (assert((a)==0x80a00000 && (s)==SZ_4M), region)
+#define memunmap(b) ((void)0)
+#define wmb() ((void)0)
+typedef uint64_t phys_addr_t;
+struct device;
+struct resource { phys_addr_t start; };
+struct firmware { size_t size; const void *data; };
+static unsigned char region[SZ_4M], expected[SZ_4M];
+static struct {
+    Elf32_Ehdr eh;
+    Elf32_Phdr ph[4];
+    unsigned char hashes[16320];
+} image;
+static const struct firmware mdt = {sizeof(image), &image};
+#define request_firmware(f,n,d) (assert(!strcmp(n,"cpusys_vm.mdt")), *(f)=&mdt, 0)
+#define release_firmware(f) ((void)0)
+static int segments;
+static bool truncated;
+static int request_firmware_into_buf(const struct firmware **fw, const char *name,
+                                     struct device *dev, void *ptr, size_t n)
+{
+    static struct firmware part;
+    assert(++segments <= 2);
+    assert(!strcmp(name, segments == 1 ? "cpusys_vm.b01" : "cpusys_vm.b02"));
+    assert(n == (segments == 1 ? 0x7e000 : 0x120d));
+    part.size = n - (truncated && segments == 2);
+    memset(ptr, segments, part.size);
+    *fw = &part;
+    return 0;
+}
+''' + loader + extract('cpusys_vm.c', '#define CPUSYS_BASE', '#define VM_ALLOC_VMID')
+      + extract('cpusys_vm.c', 'static int stage_image(', 'static int assign_image(') + r'''
+int main(void)
+{
+    struct resource res = {0x80a00000};
+    size_t off, len;
+    memcpy(image.eh.e_ident, ELFMAG, SELFMAG);
+    image.eh.e_phoff = sizeof(Elf32_Ehdr);
+    image.eh.e_phentsize = sizeof(Elf32_Phdr);
+    image.eh.e_phnum = 4;
+    image.ph[0].p_filesz = 180;
+    image.ph[1] = (Elf32_Phdr){ PT_LOAD, 0x200000, 0x80a00000, 0x80a00000,
+                                0x7e000, 0x7e000, 6, 0x200000 };
+    image.ph[2] = (Elf32_Phdr){ PT_LOAD, 0x400000, 0x80c00000, 0x80c00000,
+                                0x120d, 0x120d, 6, 0x200000 };
+    image.ph[3] = (Elf32_Phdr){ PT_NULL, 0x402000, 0, 0, 16320, 16320, 2 << 24, 4096 };
+    memset(image.hashes, 0x73, sizeof(image.hashes));
+    memset(region, 0xa5, sizeof(region));
+    memset(expected, 1, 0x7e000);
+    memset(expected + 0x200000, 2, 0x120d);
+    memcpy(expected + 0x3fb000, &image, sizeof(image));
+    assert(!stage_image(NULL, &res, &off, &len));
+    assert(segments == 2 && off == 0x3fb000 && len == 16500);
+    assert(!memcmp(region, expected, sizeof(region)));
+
+    segments = 0;
+    truncated = true;
+    assert(stage_image(NULL, &res, &off, &len) == -EINVAL && segments == 2);
+    segments = 0;
+    truncated = false;
+    /* The second segment's zero-fill would overwrite one byte of metadata. */
+    image.ph[2].p_memsz = 0x1fb001;
+    assert(stage_image(NULL, &res, &off, &len) == -EINVAL && segments == 1);
+    return 0;
+}
+''')
+
     def test_guest_staged_readback(self):
         code = r'''
 #include <assert.h>
