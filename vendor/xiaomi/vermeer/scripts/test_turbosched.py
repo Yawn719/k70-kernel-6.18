@@ -500,6 +500,67 @@ int main(void)
 }
 ''')
 
+    def test_guest_image_rpc_layout(self):
+        # OS4 gh_rm_drv.ko, gh_rm_vm_config_image and gh_rm_vm_auth_image.
+        # Check the serialized bytes, independently of the loader's mock calls.
+        header = ROOT / 'drivers/virt/gunyah/rsc_mgr.h'
+        rpc = header.with_name('rsc_mgr_rpc.c')
+        run_c(r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint16_t u16, __le16;
+typedef uint32_t u32, __le32;
+typedef uint64_t u64, __le64;
+#define __packed __attribute__((packed))
+#define cpu_to_le16(x) (x)
+#define cpu_to_le32(x) (x)
+#define cpu_to_le64(x) (x)
+#define kzalloc(n,f) calloc(1,n)
+#define kfree free
+#define pr_err(...) ((void)0)
+''' + extract(header, '#define GUNYAH_RM_RPC_VM_CONFIG_IMAGE', 'int gunyah_rm_notifier_register')
+    + extract(header, 'enum gunyah_rm_vm_auth_mechanism {', 'int gunyah_rm_vm_authenticate(')
+    + extract(rpc, '#define GUNYAH_RM_RPC_VM_AUTH_IMAGE', '#define GUNYAH_RM_RPC_VM_INIT')
+    + extract(rpc, '/* Call: VM_AUTH_IMAGE */', '/* Call: VM_SET_BOOT_CONTEXT */')
+    + extract('cpusys_vm.c', '#define CPUSYS_VMID', '#define CPUSYS_MDT') + r'''
+static int calls;
+static int gunyah_rm_call(struct gunyah_rm *rm, u32 id, const void *data, size_t len,
+                          void **resp, size_t *size)
+{
+    static const unsigned char config[40] = {
+        50,0, 1,0, 0x78,0x56,0x34,0x12, 0,0xb0,0x3f,0,
+        [16] = 0x74,0x40
+    };
+    static const unsigned char auth[12] = {50,0, 1,0, 0,0,0,0, 35,0,0,0};
+    if (!calls++) {
+        assert(id == 0x56000009 && len == sizeof(config));
+        assert(!memcmp(data, config, len));
+        return 0;
+    }
+    assert(id == 0x5600000a && len == sizeof(auth));
+    assert(!memcmp(data, auth, len));
+    *size = 0;
+    *resp = NULL;
+    return calls == 2 ? -EINVAL : 0;
+}
+''' + extract(rpc, 'int gunyah_rm_vm_configure(', 'ALLOW_ERROR_INJECTION(gunyah_rm_vm_configure')
+    + extract(rpc, 'int gunyah_rm_vm_authenticate(', 'ALLOW_ERROR_INJECTION(gunyah_rm_vm_authenticate') + r'''
+int main(void)
+{
+    struct gunyah_rm_vm_authenticate_param_entry param = {
+        .param_type = GUNYAH_VM_AUTH_PARAM_PAS_ID, .param = CPUSYS_PAS,
+    };
+    assert(!gunyah_rm_vm_configure(NULL, CPUSYS_VMID, GUNYAH_RM_VM_AUTH_QCOM_TRUSTED_VM,
+                                   0x12345678, 0x3fb000, 16500, 0, 0));
+    assert(gunyah_rm_vm_authenticate(NULL, CPUSYS_VMID, 1, &param) == -EINVAL);
+    assert(!gunyah_rm_vm_authenticate(NULL, CPUSYS_VMID, 1, &param));
+    assert(calls == 3);
+}
+''')
+
     def test_guest_reserved_vmid(self):
         code = r'''
 #include <assert.h>
