@@ -105,8 +105,12 @@ class VideoTest(unittest.TestCase):
     def test_hdr_cleanup(self):
         offset = 0x5568
         # Keep the original valid-handle branch and the shared unlock.
-        prefix = bytes(offset - 4) + bytes.fromhex('41020054')
-        suffix = bytes(0x55b4 - offset - 4) + bytes.fromhex('bffe9f08')
+        # The real library has another MOV with a different LDAXRB base
+        # and an earlier unlock on the handle reopen path.
+        prefix = (bytes.fromhex('41020054 e8030032 c9fe5f08') + bytes(offset - 16) +
+                  bytes.fromhex('41020054'))
+        suffix = (bytes.fromhex('a9fe5f08') + bytes(0x55a8 - offset - 8) +
+                  bytes.fromhex('bffe9f08 600a40f9 b7080094 bffe9f08'))
         original = prefix + bytes.fromhex('e8030032') + suffix
         branch = (0x14000000 | ((0x55b4 - offset) // 4)).to_bytes(4, 'little')
         fixed = prefix + branch + suffix

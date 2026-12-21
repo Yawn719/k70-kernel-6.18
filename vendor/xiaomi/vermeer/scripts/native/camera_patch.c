@@ -21,17 +21,6 @@ static size_t find_one(const unsigned char *p, size_t n,
     return found;
 }
 
-static size_t find_after(const unsigned char *p, size_t n,
-                         const unsigned char *needle, size_t m, size_t start)
-{
-    size_t i;
-    if (!m || start > n || m > n - start) fail("invalid pattern");
-    for (i = start; i + m <= n; ++i)
-        if (!memcmp(p + i, needle, m)) return i;
-    fail("instruction pattern not found");
-    return 0;
-}
-
 static void put(unsigned char *p, size_t n, size_t at,
                 const void *data, size_t len)
 {
@@ -65,10 +54,12 @@ static void patch_allocator(unsigned char *p, size_t n)
 
 static void patch_qnn(unsigned char *p, size_t n)
 {
-    static const unsigned char old[] = {0xe8,0x03,0x00,0x32};
-    static const unsigned char target[] = {0xbf,0xfe,0x9f,0x08};
-    size_t at = find_one(p, n, old, sizeof(old), 0);
-    size_t to = find_after(p, n, target, sizeof(target), at + 4);
+    /* Match B.NE, MOV w8, #1 and LDAXRB w9, [x21] together. */
+    static const unsigned char old[] = {0x41,0x02,0x00,0x54,0xe8,0x03,0x00,0x32,0xa9,0xfe,0x5f,0x08};
+    /* Skip the reopen path's identical unlock. Target the one after cleanup. */
+    static const unsigned char target[] = {0xb7,0x08,0x00,0x94,0xbf,0xfe,0x9f,0x08};
+    size_t at = find_one(p, n, old, sizeof(old), 0) + 4;
+    size_t to = find_one(p, n, target, sizeof(target), at + 4) + 4;
     int64_t delta = (int64_t)to - (int64_t)at;
     uint32_t insn;
     if ((delta & 3) || delta <= 0 || delta / 4 > 0x03ffffff) fail("QNN branch target");
