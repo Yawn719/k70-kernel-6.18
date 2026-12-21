@@ -5,11 +5,13 @@
 #include <linux/sizes.h>
 #include <linux/slab.h>
 
+#include "../../../virt/gunyah/rsc_mgr.h"
 #include "guest_log.h"
 
 #define RM_LOG_HEADER_SIZE 8
 #define RM_LOG_SCAN_SIZE SZ_4K
 
+static bool hyp_reserved __ro_after_init;
 static u32 log_addr __ro_after_init;
 static u32 log_size __ro_after_init;
 static const char *log_status __ro_after_init = "absent";
@@ -33,6 +35,8 @@ void __init vermeer_guest_log_init(const void *abl, const void *target)
 	int node, alen, slen;
 	u32 start, bytes;
 
+	hyp_reserved = hyp_region(abl, "/reserved-memory/gunyah_hyp_region@80000000") &&
+		       hyp_region(target, "/reserved-memory/hyp-region@80000000");
 	node = fdt_node_offset_by_compatible(abl, -1, "qcom,tz-log");
 	if (node < 0)
 		return;
@@ -52,8 +56,7 @@ void __init vermeer_guest_log_init(const void *abl, const void *target)
 		return;
 	log_status = "outside";
 	if (start < 0x80000000 || start > 0x80a00000 - bytes ||
-	    !hyp_region(abl, "/reserved-memory/gunyah_hyp_region@80000000") ||
-	    !hyp_region(target, "/reserved-memory/hyp-region@80000000"))
+	    !hyp_reserved)
 		return;
 	log_addr = start;
 	log_size = bytes;
@@ -128,5 +131,81 @@ const char *vermeer_guest_log_end(void)
 out:
 	iounmap(log);
 	log = NULL;
+	return status;
+}
+
+/* GET_LOG uses the ACK circular buffer, unlike the boot DT's linear log.
+ * Keep only a category from the last matching authentication attempt.
+ */
+static const char *classify_ring(char *buf, u32 len)
+{
+	char *last = NULL, *p, *vm;
+	u32 i;
+
+	for (i = 0; i < len; i++)
+		if (!buf[i])
+			buf[i] = ' ';
+	buf[len] = 0;
+	p = buf;
+	while ((p = strstr(p, "VM_AUTH_IMAGE: from:"))) {
+		last = p;
+		p++;
+	}
+	if (!last)
+		return "unrelated";
+	vm = strstr(last, " vmid:50");
+	if (!vm || vm - last > 40 || (vm[8] >= '0' && vm[8] <= '9'))
+		return "unrelated";
+	return classify_log(last, len - (last - buf));
+}
+
+const char *vermeer_guest_log_query(struct gunyah_rm *rm)
+{
+	const char *status = "header";
+	u32 index, size, count, tail;
+	void __iomem *base, *ring;
+	u64 addr, bytes;
+	char *buf;
+	int ret;
+
+	if (!hyp_reserved)
+		return "outside";
+	ret = gunyah_rm_get_log(rm, 0, &addr, &bytes);
+	if (ret == -EOPNOTSUPP)
+		return "unsupported";
+	if (ret == -ETIMEDOUT)
+		return "timeout";
+	if (ret)
+		return ret == -EPROTO ? "invalid" : "error";
+	if (!IS_ALIGNED(addr, SZ_4K) || bytes <= RM_LOG_HEADER_SIZE ||
+	    bytes > SZ_256K || addr < 0x80000000 || addr > 0x80a00000 - bytes)
+		return "outside";
+
+	base = ioremap(addr, bytes);
+	if (!base)
+		return "unmapped";
+	index = readl(base);
+	size = readl(base + sizeof(u32));
+	if (!size || size > bytes - RM_LOG_HEADER_SIZE || index >= size)
+		goto out;
+	count = min_t(u32, size, RM_LOG_SCAN_SIZE);
+	buf = kmalloc(count + 1, GFP_KERNEL);
+	if (!buf) {
+		status = "nomem";
+		goto out;
+	}
+	ring = base + RM_LOG_HEADER_SIZE;
+	tail = min_t(u32, count, index);
+	if (count > tail)
+		memcpy_fromio(buf, ring + size - (count - tail), count - tail);
+	if (tail)
+		memcpy_fromio(buf + count - tail, ring + index - tail, tail);
+	if (index != readl(base) || size != readl(base + sizeof(u32)))
+		status = "busy";
+	else
+		status = classify_ring(buf, count);
+	kfree_sensitive(buf);
+out:
+	iounmap(base);
 	return status;
 }

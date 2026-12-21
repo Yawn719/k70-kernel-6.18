@@ -13,6 +13,11 @@
 #define GUNYAH_VMID_INVAL U16_MAX
 #define GUNYAH_MEM_HANDLE_INVAL U32_MAX
 
+#define GUNYAH_RM_RPC_MEM_LEND			0x51000012
+#define GUNYAH_RM_RPC_MEM_RECLAIM		0x51000015
+#define GUNYAH_RM_RPC_VM_CONFIG_IMAGE		0x56000009
+#define GUNYAH_RM_RPC_GET_LOG			0x00000005U
+
 struct gunyah_rm;
 
 int gunyah_rm_notifier_register(struct gunyah_rm *rm,

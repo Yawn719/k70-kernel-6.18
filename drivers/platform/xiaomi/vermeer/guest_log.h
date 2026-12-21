@@ -8,6 +8,8 @@
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && IS_BUILTIN(CONFIG_GUNYAH) && \
 	IS_BUILTIN(CONFIG_QCOM_SCM) && IS_BUILTIN(CONFIG_QCOM_MDT_LOADER)
 void __init vermeer_guest_log_init(const void *abl, const void *target);
+struct gunyah_rm;
+const char *vermeer_guest_log_query(struct gunyah_rm *rm);
 void vermeer_guest_log_begin(void);
 const char *vermeer_guest_log_end(void);
 #else

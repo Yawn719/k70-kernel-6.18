@@ -7,6 +7,7 @@
 
 #include <linux/completion.h>
 #include <linux/gunyah.h>
+#include <linux/unaligned.h>
 #include <linux/vermeer_gunyah.h>
 #include <linux/kobject.h>
 #include <linux/module.h>
@@ -630,7 +631,26 @@ static int gunyah_rm_send_request(struct gunyah_rm *rm, u32 message_id,
 	return ret;
 }
 
-/* Only the read-only legacy status query may be abandoned. */
+/* The OS4 loader requires exact success replies. In particular an empty
+ * MEM_LEND success must never reach the generic handle dereference.
+ */
+static bool gunyah_rm_legacy_reply_valid(u32 id, const void *payload, size_t size)
+{
+	switch (id) {
+	case GUNYAH_RM_RPC_MEM_LEND:
+		return size == sizeof(__le32) && payload &&
+		       get_unaligned_le32(payload) != GUNYAH_MEM_HANDLE_INVAL;
+	case GUNYAH_RM_RPC_VM_CONFIG_IMAGE:
+	case GUNYAH_RM_RPC_MEM_RECLAIM:
+		return !size;
+	case GUNYAH_RM_RPC_GET_LOG:
+		return size == 2 * sizeof(__le64) && payload;
+	default:
+		return true;
+	}
+}
+
+/* Only read-only legacy diagnostics may be abandoned. */
 static int gunyah_rm_wait_status(struct gunyah_rm *rm, struct gunyah_rm_message *message)
 {
 	int ret = 0;
@@ -719,7 +739,7 @@ int gunyah_rm_call(struct gunyah_rm *rm, u32 message_id, const void *req_buf,
 	 * requires us to know how RM handled the call.
 	 */
 	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && rm->legacy_dev &&
-	    message_id == VERMEER_VM_GET_STATUS) {
+	    (message_id == VERMEER_VM_GET_STATUS || message_id == GUNYAH_RM_RPC_GET_LOG)) {
 		ret = gunyah_rm_wait_status(rm, &message);
 		if (ret)
 			goto out;
@@ -730,6 +750,11 @@ int gunyah_rm_call(struct gunyah_rm *rm, u32 message_id, const void *req_buf,
 	/* Check for internal (kernel) error waiting for the response */
 	if (message.reply.ret) {
 		ret = message.reply.ret;
+		/* A dropped reply cannot prove that RM rejected the transfer. */
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && rm->legacy_dev &&
+		    (message_id == GUNYAH_RM_RPC_MEM_LEND ||
+		     message_id == GUNYAH_RM_RPC_VM_CONFIG_IMAGE))
+			ret = -EPROTO;
 		goto out;
 	}
 
@@ -743,6 +768,13 @@ int gunyah_rm_call(struct gunyah_rm *rm, u32 message_id, const void *req_buf,
 			 message_id, message.reply.rm_error);
 		ret = gunyah_rm_error_remap(message.reply.rm_error);
 		kfree(message.payload);
+		goto out;
+	}
+
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && rm->legacy_dev &&
+	    !gunyah_rm_legacy_reply_valid(message_id, message.payload, message.size)) {
+		kfree(message.payload);
+		ret = -EPROTO;
 		goto out;
 	}
 

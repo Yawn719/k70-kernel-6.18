@@ -52,6 +52,7 @@ static const char *cleanup_phase;
 static size_t metadata_offset, metadata_size;
 static const char *readback = "none";
 static const char *auth_log = "none";
+static const char *rm_log = "none";
 static int query_rc = -ENODATA, query_vm = -1, query_os = -1, query_app = -1;
 
 struct guest_reply {
@@ -112,6 +113,9 @@ static void query_guest_status(void)
 		}
 		kfree(reply);
 	}
+	if (!ret && query_vm == GUNYAH_RM_VM_STATUS_INIT_FAILED &&
+	    !strcmp(auth_log, "absent"))
+		WRITE_ONCE(rm_log, vermeer_guest_log_query(rm));
 	smp_store_release(&query_rc, ret);
 }
 
@@ -121,13 +125,13 @@ static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *att
 	int status = smp_load_acquire(&query_rc);
 	const char *cleanup = READ_ONCE(cleanup_phase);
 
-	return sysfs_emit(buf, "stage=%s done=%d rc=%d vm_status=%d writer_timeout=%d "
+	return sysfs_emit(buf, "stage=%s done=%d rc=%d vm_status=%d writer_timeout=%d rm_log=%s "
 			  "event_stage=%s os_status=%d app_status=%d shutdown_rc=%d dealloc_rc=%d "
 			  "mdt_offset=%zx mdt_size=%zu rpc=%08x rm_error=%08x reply_size=%zu "
 			  "cleanup=%s cleanup_rpc=%08x cleanup_error=%08x cleanup_size=%zu readback=%s auth_log=%s "
 			  "query_rc=%d query_vm=%d query_os=%d query_app=%d\n",
 			  READ_ONCE(phase), ended, ended ? result : -EINPROGRESS,
-			  READ_ONCE(vm_status), READ_ONCE(writer_timeout),
+			  READ_ONCE(vm_status), READ_ONCE(writer_timeout), READ_ONCE(rm_log),
 			  READ_ONCE(event_phase), READ_ONCE(os_status), READ_ONCE(app_status),
 			  READ_ONCE(shutdown_rc), READ_ONCE(dealloc_rc),
 			  READ_ONCE(metadata_offset), READ_ONCE(metadata_size),
@@ -293,7 +297,7 @@ struct guest_image {
 	struct gunyah_rm_mem_acl_entry acl;
 	struct gunyah_rm_mem_entry mem;
 	u64 owners;
-	bool assigned, lent, configured;
+	bool assigned, lent, configured, uncertain_lend;
 };
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
@@ -440,8 +444,11 @@ static int load_rm_guest(struct device *dev, struct guest_image *image)
 	image->assigned = true;
 	guest_phase("lend");
 	ret = gunyah_rm_mem_share(rm, parcel);
-	if (ret)
+	if (ret) {
+		/* A malformed success may have transferred ownership. */
+		image->uncertain_lend = ret == -EPROTO;
 		return ret;
+	}
 	image->lent = true;
 	if (atomic_read(&requested) != PREPARING)
 		return -ECANCELED;
@@ -449,9 +456,10 @@ static int load_rm_guest(struct device *dev, struct guest_image *image)
 	atomic_set(&guest_state, WAIT_AUTH);
 	ret = gunyah_rm_vm_configure(rm, CPUSYS_VMID, GUNYAH_RM_VM_AUTH_QCOM_TRUSTED_VM,
 				     parcel->mem_handle, offset, length, 0, 0);
+	/* A non-empty success still requires reset before reclaim. */
+	image->configured = !ret || ret == -EPROTO;
 	if (ret)
 		return ret;
-	image->configured = true;
 	if (atomic_read(&requested) != PREPARING)
 		return -ECANCELED;
 	if (atomic_read(&guest_state) != WAIT_AUTH)
@@ -479,6 +487,10 @@ static int release_rm_guest(struct guest_image *image)
 {
 	int ret;
 
+	if (image->uncertain_lend) {
+		guest_cleanup("retain");
+		return -EPROTO;
+	}
 	if (image->configured) {
 		guest_cleanup("reset");
 		atomic_set(&guest_state, WAIT_RESET);
