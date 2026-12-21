@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import hashlib
+import os
+import struct
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,27 +11,78 @@ from unittest.mock import patch
 from overlay import configure_camera_preview
 from camera_compat import (OS402, QNN_LIB, SNPE_SPIN_STORES, STREAM_CONFIG, disable_snpe_spin,
                            fix_hdr_cleanup, preserve_video_stabilization, qnn_input, stream_input,
-                           use_sat_yuv_hdr)
+                           allow_camera_p010, use_sat_yuv_hdr)
 
 
 class VideoTest(unittest.TestCase):
+    @staticmethod
+    def read_asset(name):
+        root = Path(__file__).resolve().parents[4]
+        tools = root / 'tools/erofs'
+        return subprocess.check_output(
+            [tools / 'bin/dump.erofs', '--cat', f'--path=/{name}',
+             root / 'vermeer-assets/vendor-overlay.erofs'],
+            env=dict(os.environ, LD_LIBRARY_PATH=str(tools / 'lib')))
+
     def test_camera_preview(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "camxoverridesettings.txt"
-            base = ("#Enable earlyPCR\nnumPCRsBeforeStreamOn=1\n"
-                    "enablePreviewFusion=TRUE\nmultiCameraEnable=TRUE\n")
+            front = "VideoHdrAvailableConfigurationsForFontCamera=001:1080P@30|001:1080P@60\n"
+            base = ("isFrontVHdrSupported=TRUE\nVideoHdrAvailableConfigurations=001:4K@30\n"
+                    "#Enable earlyPCR\nnumPCRsBeforeStreamOn=1\n"
+                    "enablePreviewFusion=TRUE\nmultiCameraEnable=TRUE\n") + front
             path.write_text(base)
             configure_camera_preview(path, OS402 + "\n")
-            self.assertEqual(path.read_text(), base.replace("Fusion=TRUE", "Fusion=FALSE"))
+            self.assertEqual(path.read_text(), base.replace("Fusion=TRUE", "Fusion=FALSE").replace(front, ""))
             path.write_text(base)
             configure_camera_preview(path, OS402 + ".other\n")
             self.assertEqual(path.read_text(), base.replace("=1", "=3"))
-            for invalid in ("", base * 2, base.replace("=1", "=3"),
+            for invalid in ("", base * 2, base + front, base.replace(front, ""), base.replace("=1", "=3"),
                             base.replace("enablePreviewFusion=TRUE\n", ""),
                             base + "enablePreviewFusion=FALSE\n"):
                 path.write_text(invalid)
                 with self.assertRaises(ValueError):
                     configure_camera_preview(path, OS402)
+
+    def test_camera_p010(self):
+        base = self.read_asset('allocator-service')
+        data = allow_camera_p010(base)
+        with self.assertRaises(ValueError):
+            allow_camera_p010(data)
+        with self.assertRaises(ValueError):
+            allow_camera_p010(base[:-1])
+
+        # Decode the new AArch64 branches against the actual allocation and
+        # capability entry points. Offsets here are relative to the file.
+        def word(pc):
+            return struct.unpack_from('<I', data, pc)[0]
+
+        def target(pc, bits, shift):
+            delta = (word(pc) >> shift) & ((1 << bits) - 1)
+            if delta & (1 << (bits - 1)):
+                delta -= 1 << bits
+            return pc + 4 * delta
+
+        self.assertEqual(word(0x18684) & 0xfff8001f, 0x3770001b)
+        self.assertEqual(target(0x18684, 14, 5), 0x18728)
+        for entry, reg, reject, accept in ((0x18698, 27, 0x186a4, 0x18728),
+                                           (0x1906c, 5, 0x19078, 0x19080)):
+            self.assertEqual(word(entry - 4), 0x7100d87f)  # cmp w3, #0x36
+            self.assertEqual(word(entry) & 0xff00001f, 0x54000000)
+            self.assertEqual(word(entry + 4), 0x7100447f)  # cmp w3, #0x11
+            for usage in (0x10000040430322, 0x30300, 0x10300, 0x20300, 0x300):
+                pc = target(entry, 19, 5)
+                for _ in range(2):
+                    insn = word(pc)
+                    self.assertEqual(insn & 0xff00001f, 0x36000000 | reg)
+                    if not usage & (1 << ((insn >> 19) & 31)):
+                        pc = target(pc, 14, 5)
+                        break
+                    pc += 4
+                else:
+                    self.assertEqual(word(pc) >> 26, 5)
+                    pc = target(pc, 26, 0)
+                self.assertEqual(pc, accept if usage & 0x30000 == 0x30000 else reject)
 
     def test_linear_camera_buffers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -107,15 +160,14 @@ class VideoTest(unittest.TestCase):
                 read.assert_called_once_with(odm)
 
     def test_preserve_stabilization(self):
-        prefix = bytes(0x19deb8)
-        original = prefix + bytes.fromhex('1f010039') + b'tail'
-        expected = prefix + bytes.fromhex('1f2003d5') + b'tail'
-        with patch('camera_compat.CAMERA_SHA256', hashlib.sha256(original).hexdigest()), \
-             patch('camera_compat.EIS_SHA256', hashlib.sha256(expected).hexdigest()):
-            self.assertEqual(preserve_video_stabilization(original), expected)
-            for invalid in (original[:-1], expected, b''):
-                with self.assertRaises(ValueError):
-                    preserve_video_stabilization(invalid)
+        original = self.read_asset('camera.xiaomi.so')
+        result = preserve_video_stabilization(original)
+        self.assertEqual(result[:0x19de8c], original[:0x19de8c])
+        self.assertEqual(result[0x19debc:], original[0x19debc:])
+        self.assertEqual(struct.unpack_from('<I', result, 0x19deb4)[0], 0x52900097)
+        for invalid in (original[:-1], result, b''):
+            with self.assertRaises(ValueError):
+                preserve_video_stabilization(invalid)
 
     def test_disable_snpe_spin(self):
         first, second = SNPE_SPIN_STORES

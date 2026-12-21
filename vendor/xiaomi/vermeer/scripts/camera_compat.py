@@ -9,6 +9,32 @@ from tempfile import TemporaryDirectory
 from build_bt_hal import TARGET, build_stub, verify_abi
 
 OS402 = 'ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM'
+ALLOCATOR_SHA256 = '5773564d1d211ff34d1f668f10324fad894a55cdd54846e3ffcba224998d5f1e'
+P010_SHA256 = 'f966f2e6e3e2376b871ad82623ae3ba587369c19dd4e5d058b5214c2048c4080'
+
+
+def allow_camera_p010(data):
+    """Keep the Route-B GPU format guard except for camera-to-encoder P010."""
+    if hashlib.sha256(data).hexdigest() != ALLOCATOR_SHA256:
+        raise ValueError('Unexpected Route-B allocator')
+    result = bytearray(data)
+    # File offsets are text VAs minus 0x1000. Reuse the protected allocation
+    # informational log block. Protected requests still go to the same layout
+    # code at 0x19728, with width, height and format already in w8, w5 and w3.
+    result[0x18684:0x18688] = bytes.fromhex('3b057037')  # tbnz w27, #14, 0x19728
+    # Redirect only the format == 0x36 branches of allocate and isSupported.
+    # CAMERA_OUTPUT (17) and VIDEO_ENCODER (16) must both be set. Otherwise
+    # return to the existing rejection paths. NV21 keeps its original check.
+    result[0x18698:0x1869c] = bytes.fromhex('40030054')  # b.eq 0x19700
+    result[0x1906c:0x19070] = bytes.fromhex('00b5ff54')  # b.eq 0x1970c
+    result[0x18700:0x18718] = bytes.fromhex(
+        '3bfd8736 1bfd8f36 08000014 '  # tbz w27, #16/#17, 0x196a4; b 0x19728
+        '654b8036 454b8836 5b020014')  # tbz w5, #16/#17, 0x1a078; b 0x1a080
+    if hashlib.sha256(result).hexdigest() != P010_SHA256:
+        raise ValueError('Unexpected P010 allocator output')
+    return bytes(result)
+
+
 OPENCL_LIB = 'libOpenCL.so'
 OPENCL_EXPORTS = (
     'clGetPlatformIDs', 'clGetDeviceIDs', 'clCreateContext', 'clReleaseContext',
@@ -90,7 +116,7 @@ def fix_hdr_cleanup(library):
 
 
 CAMERA_SHA256 = 'fa7c3820ed388c6c93aea9fd75b4d12f00a366509c8efa2222e799879f57ca21'
-EIS_SHA256 = '4535cdbaf619dd1d35539ef578348d6b04651aef8d2941eab61f39b6ca42ee9e'
+EIS_SHA256 = '77123ce66f052ed8c98ad15e6b5c30d57b8b5ae372a250a6ea2a5fbadd6955d0'
 SNPE_LIB = 'libSNPE.so'
 SNPE_SHA256 = 'f11e7a3fb6ee9bad30c51672b451564a8f767ada3fbca11151652b520f04fd34'
 SNPE_FIXED_SHA256 = 'fbeaa0011af1a869d3937b3dd24777ddc2fb63ca3c0c23b45d937d2cdddd423b'
@@ -119,16 +145,20 @@ def disable_snpe_spin(library):
 
 
 def preserve_video_stabilization(camera):
-    # The overlay's 0x8004 compatibility path clones session parameters and
-    # clears ANDROID_CONTROL_VIDEO_STABILIZATION_MODE (0x10011). Omit just
-    # that store, retaining the requested value and the NoGPU mode selection.
-    offset = 0x19deb8
-    store = bytes.fromhex('1f010039')  # strb wzr, [x8]
-    nop = bytes.fromhex('1f2003d5')
-    if (hashlib.sha256(camera).hexdigest() != CAMERA_SHA256 or
-            camera[offset:offset + 4] != store):
+    # The OS4 wrapper selects NoGPU for small implementation-defined video
+    # outputs. MFHDR needs the original 0x8004 graph for its MISv2 output.
+    # Reuse the wrapper's metadata lookup instead of clearing stabilization.
+    # x22 owns the session clone, w23 holds the FPS-based fallback mode.
+    if hashlib.sha256(camera).hexdigest() != CAMERA_SHA256:
         raise ValueError('Unexpected Vermeer camera HAL for video stabilization')
-    result = camera[:offset] + nop + camera[offset + 4:]
+    route = bytes.fromhex(
+        'c1008052 e133b072 '  # w1 = com.xiaomi.sessionparams.EnableVideoHDR (int32)
+        'e2430091 e00316aa '  # x2 = sp + 16 (entry), x0 = x22
+        '87feff97 e0000035 '  # find_camera_metadata_entry; keep fallback if absent
+        'e81740f9 a80000b4 '  # x8 = entry.data.i32; skip if null
+        '080140b9 68000034 '  # skip if disabled
+        '97009052 1f2003d5')  # mov w23, #0x8004; nop
+    result = camera[:0x19de8c] + route + camera[0x19debc:]
     if hashlib.sha256(result).hexdigest() != EIS_SHA256:
         raise ValueError('Unexpected stabilized camera HAL')
     return result

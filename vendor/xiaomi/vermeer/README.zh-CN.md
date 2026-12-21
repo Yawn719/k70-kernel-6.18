@@ -122,11 +122,15 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 `ui_wait_ms` 和 `buffer_wait_ms` 分别是主线程 `postAndWait` 和渲染线程 `waitForBufferRelease` 的单次平均耗时，按事件开始时间归入手势。两种等待可能重叠，不能相加。缺少对应等待记录时显示 `NULL`。FrameTimeline 的时间戳可能早于本帧硬件提交，排查单帧延迟时需要对照同一时钟下的 DPU 提交和传输完成事件。
 
+OS4.0.2.0.XNKCNXM 的相机覆盖层保留前置普通视频 HDR 和后置 HDR10+ 档位，移除 CamX 的前置 HDR10+ 显示模式列表（原键拼写为 `VideoHdrAvailableConfigurationsForFontCamera`）。Route-B AIDL 分配器对带 GPU 用途的非保护 P010，仅在同时含相机输出和视频编码用途时允许进入原有布局计算。构建核对分配器输入和输出哈希，`verify-boot` 核对打包后的分配器和 CamX 设置。
+
+当前后置 4K/30 HDR10+ 仍可能停帧、无法保存，日常录像请先关闭 HDR10+。复测前置 1080p/30 时检查普通 HDR 预览、录制、保存和切换镜头，确认没有 HDR10+ 标识。后置 1080p/30 和 4K/30 分别录制 HDR10+ 和普通视频。录制期间用 `adb shell dumpsys media.camera` 检查录像流的 `Frames produced` 持续增长。对已保存的 HDR10+ 文件用 `ffprobe -v error -select_streams v:0 -show_streams -show_frames 文件.mp4` 检查 HEVC Main 10、BT.2020、PQ 和逐帧 SMPTE ST 2094-40 动态元数据，再验证播放和音画同步。仅出现 P010 或 Main 10 不能确认 HDR10+ 生效。
+
 OS4.0.2.0.XNKCNXM 的相机覆盖层保留 `numPCRsBeforeStreamOn=1`，其他版本仍设为 3。该版同时设置 `enablePreviewFusion=FALSE`，保留多摄和变焦动画。覆盖层在构建时校验 `/lib64/libSNPE.so` 的输入与输出 SHA-256，并将 CPU 线程池两处工作线程构造中的 2000 ms 自旋超时写为零，避免无 CDSP/KGSL 的 Route-B 回退到 SNPE CPU 推理时以 `sched_yield` 持续占满全核，工作线程空闲时直接通过条件变量休眠，`verify-boot` 会校验该库哈希。用双指和变焦轮盘分别从 1× 缓慢滑到 0.6× 再返回，检查跨镜头时的最大帧间隔、视角跳变、曝光衔接和录像连续性。
 
 复测时固定光照、取景和倍率，对比开机首次进入拍照、切换录像再回拍照、再次打开相机三次的首帧延迟、前五秒最大帧间隔、`dumpsys media.camera` 帧方差与丢帧以及相机提供程序线程的 CPU 占用。仅 OS4.0.2.0.XNKCNXM 的覆盖层安装 `hal/camera/ldc.c` 构建的 `libalLDC.so` 和 `libalAILDC.so`，在 ODM 挂载后核对标签并绑定到 `/odm/lib64`。两个库分别实现该版预览节点和照片插件使用的缓冲区接口。CPU 先缓存输入，再按传感器裁切范围和 3280×2464 超广角实拍直线拟合的径向曲线，对亮度和交错色度双线性重采样。仅支持等尺寸双平面输入输出，保留插件的开关和调用时机。校正针对镜头几何，未实现原厂 AI 人脸及主体形变补偿。
 
-`verify-boot` 将两个库与本轮编译结果逐字节比较。同一版本的 `camera.xiaomi.so` 在构建时检查输入与输出 SHA-256，仅移除覆盖层对录像防抖参数的清零，保留 0x8004 兼容路径的模式选择。校验还会检查 HAL 哈希与本轮 QC2 库。实机检查 0.6× 横竖屏预览、成片四边直线及颜色，切换 1× 和防畸变开关后复测，并检查首次与再次启动的预览帧间隔。
+`verify-boot` 将两个库与本轮编译结果逐字节比较。同一版本的 `camera.xiaomi.so` 在构建时检查输入与输出 SHA-256，保留应用请求的录像防抖参数。小尺寸录像的兼容路径在会话参数 `com.xiaomi.sessionparams.EnableVideoHDR` 非零时保留原始 `0x8004` 模式，其他会话继续按帧率选择模式。校验还会检查 HAL 哈希与本轮 QC2 库。实机检查 0.6× 横竖屏预览、成片四边直线及颜色，切换 1× 和防畸变开关后复测，并检查首次与再次启动的预览帧间隔。
 
 OS4.0.2.0 保留原厂 `CameraMode::canDoSr()` 变焦判断与 ArcSoft 多帧超分插件（`libarcsoft_mf_superresolution.so`）。在无 `/dev/kgsl-3d0` 的 Route-B 内核上，原厂 `libOpenCL.so` 经 `libCB.so`/`libgsl.so` 退化为 stub-GPU 模式，所有 OpenCL kernel 静默空操作并输出全零 Y 平面，而 CPU 侧 UV 正常，导致 1.4× 及以上超分成片极暗且发紫；同时 ArcSoft 先通过 `libvndksupport.so` 加载 `libOpenCL.so`，并在无 GPU 设备时直接返回初始化失败。覆盖层编译并绑定同名 `/vendor/lib64/libOpenCL.so` 适配层（沿用 `libSNPE.so` 的 `same_process_hal_file` 标签）：转发到 `libCB.so` 时沿用该版原厂分派层的全局锁约定，三个内核参数设置接口直接转发，仅对两个校验大小和 SHA-256 精确匹配的 OS4.0.2.0 ArcSoft MFSR 二进制在 CPU 侧执行 Y 平面金字塔去噪、细节融合与上采样。`verify-boot` 会与本轮编译产物逐字节比对。实机需对比 1.3×、1.4×、2×、5×、10× 的成片亮度、色彩、细节、Y/UV 对齐与处理时间，并复测 HDR、夜景及连拍。
 

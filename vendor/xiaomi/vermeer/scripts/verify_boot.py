@@ -9,7 +9,7 @@ import struct
 import subprocess
 
 from camera_compat import (EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB,
-                           SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
+                           P010_SHA256, SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
 from overlay import migt_init, charger_monitor, perf_ready_action, read_vendor_file
@@ -101,6 +101,15 @@ def verify_camera_compat(overlay, out, vendor_image=None):
     fusion = [line for line in camx.splitlines() if line.startswith(b"enablePreviewFusion=")]
     if fusion != [b"enablePreviewFusion=FALSE"]:
         raise ValueError("Unexpected OS4 CamX preview fusion settings")
+    if (any(line.startswith(b"VideoHdrAvailableConfigurationsForFontCamera=")
+            for line in camx.splitlines()) or
+            b"isFrontVHdrSupported=TRUE" not in camx.splitlines() or
+            b"VideoHdrAvailableConfigurations=001:1080P@30|001:1080P@60|001:4K@30|001:4K@24"
+            not in camx.splitlines()):
+        raise ValueError("Unexpected OS4 HDR video modes")
+    allocator = subprocess.check_output(["dump.erofs", "--cat", "--path=/allocator-service", overlay])
+    if hashlib.sha256(allocator).hexdigest() != P010_SHA256:
+        raise ValueError("Unexpected OS4 camera P010 allocator")
     camera = subprocess.check_output(["dump.erofs", "--cat", "--path=/camera.xiaomi.so", overlay])
     if hashlib.sha256(camera).hexdigest() != EIS_SHA256:
         raise ValueError("Unexpected OS4 camera HAL for video stabilization")

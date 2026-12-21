@@ -12,9 +12,9 @@ import sys
 from tempfile import TemporaryDirectory
 import uuid
 
-from camera_compat import (LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB, disable_snpe_spin,
-                           fix_hdr_cleanup, preserve_video_stabilization, qnn_input, STREAM_CONFIG,
-                           stream_input, use_sat_yuv_hdr)
+from camera_compat import (LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB, allow_camera_p010,
+                           disable_snpe_spin, fix_hdr_cleanup, preserve_video_stabilization, qnn_input,
+                           STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 
 BOARD = Path(__file__).resolve().parents[1]
 ASSETS = BOARD.parents[2] / "vermeer-assets"
@@ -333,6 +333,14 @@ def configure_camera_preview(path, props):
         replace_line(path, key + "1", key + "3")
         return
 
+    # CamX spells the front display-mode key "FontCamera". Keep the separate
+    # front VHDR capture modes and rear HDR10+ list intact.
+    front = "VideoHdrAvailableConfigurationsForFontCamera="
+    modes = [line for line in lines if line.startswith(front)]
+    if modes != [front + "001:1080P@30|001:1080P@60"]:
+        raise ValueError(f"{path}: unexpected front HDR display modes {modes}")
+    replace_line(path, modes[0], "")
+
     # Let the SAT transition node skip preview fusion during lens handoff.
     fusion = [line for line in lines if line.startswith("enablePreviewFusion=")]
     if fusion != ["enablePreviewFusion=TRUE"]:
@@ -555,6 +563,8 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
         snpe = root / "lib64" / SNPE_LIB
         snpe.write_bytes(disable_snpe_spin(snpe.read_bytes()))
         if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
+            allocator = root / 'allocator-service'
+            allocator.write_bytes(allow_camera_p010(allocator.read_bytes()))
             install_aod(root, aod)
             camera = root / 'camera.xiaomi.so'
             camera.write_bytes(preserve_video_stabilization(camera.read_bytes()))
