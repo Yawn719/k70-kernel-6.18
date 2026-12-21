@@ -11,6 +11,7 @@
 #include <linux/pci.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/pm_wakeup.h>
+#include <linux/suspend.h>
 #include <linux/vermeer_wifi.h>
 #include <net/cfg80211.h>
 #include <net/mac80211.h>
@@ -274,6 +275,39 @@ int vermeer_wifi_setup_wake_irq(struct device *dev)
 #endif
 }
 EXPORT_SYMBOL_GPL(vermeer_wifi_setup_wake_irq);
+
+/*
+ * The WCN7850 has already entered M3 and can signal through GPIO WAKE#.
+ * Save the function in D0 so pci_pm_suspend_noirq() leaves it and the
+ * upstream bridge in D0. ASPM and the firmware's WoW filters stay enabled.
+ * Without a wake IRQ, leave PCI PME and power-state selection to the core.
+ */
+int vermeer_wifi_save_pci_state(struct device *dev)
+{
+#if defined(CONFIG_PCI) && defined(CONFIG_PM_SLEEP)
+	struct pci_dev *pdev;
+	int ret;
+
+	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
+	    !vermeer_wifi_is_wcn7850(dev) || !dev_is_pci(dev) ||
+	    !device_may_wakeup(dev) || !dev->power.wakeirq)
+		return 0;
+
+	pdev = to_pci_dev(dev);
+	if (pci_domain_nr(pdev->bus) != 0 || pdev->current_state != PCI_D0)
+		return 0;
+	if (!pci_device_is_present(pdev))
+		return -ENOLINK;
+
+	ret = pci_save_state(pdev);
+	if (!ret && IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
+		dev_info_once(dev, "WoW M3 retaining PCI D0 with GPIO wake\n");
+	return ret;
+#else
+	return 0;
+#endif
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_save_pci_state);
 
 /*
  * Stock HyperOS wpa_supplicant_overlay.conf only requests magic_pkt WoWLAN

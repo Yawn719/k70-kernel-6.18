@@ -646,8 +646,16 @@ int ath12k_mhi_start(struct ath12k_pci *ab_pci)
 		return ret;
 
 	ret = ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_ON);
-	if (ret)
+	if (ret) {
 		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
+	} else if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+		   ab_pci->ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+		   of_machine_is_compatible("xiaomi,vermeer")) {
+		/* Mission mode includes QRTR channel teardown and SYS_ERR work
+		 * outside ath12k_mhi_pm(). Only firmware boot needs 90 seconds.
+		 */
+		WRITE_ONCE(ab_pci->mhi_ctrl->timeout_ms, ath12k_mhi_config_wcn7850.timeout_ms);
+	}
 
 	return ret;
 }

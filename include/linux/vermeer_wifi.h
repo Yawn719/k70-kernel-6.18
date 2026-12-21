@@ -56,6 +56,7 @@ int vermeer_wifi_sta_patterns(const struct ieee80211_vif *vif,
 			      struct cfg80211_pkt_pattern *patterns,
 			      struct ethhdr *frames, unsigned int capacity);
 int vermeer_wifi_setup_wake_irq(struct device *dev);
+int vermeer_wifi_save_pci_state(struct device *dev);
 bool vermeer_wifi_force_sta_wow_wakeups(struct device *dev);
 void vermeer_wifi_filter_ap_vht(struct ieee80211_vif *vif, struct sk_buff *skb,
 				struct ieee80211_mutable_offsets *offs);
@@ -97,6 +98,11 @@ vermeer_wifi_sta_patterns(const struct ieee80211_vif *vif,
 			  const struct cfg80211_wowlan *wowlan,
 			  struct cfg80211_pkt_pattern *patterns,
 			  struct ethhdr *frames, unsigned int capacity)
+{
+	return 0;
+}
+
+static inline int vermeer_wifi_save_pci_state(struct device *dev)
 {
 	return 0;
 }

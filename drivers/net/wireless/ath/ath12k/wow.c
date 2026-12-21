@@ -949,7 +949,13 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 
 	lockdep_assert_wiphy(hw->wiphy);
 
-	ret =  ath12k_wow_cleanup(ar);
+	/* A second suspend can race the asynchronous reset on resume failure.
+	 * Returning a positive error here would disconnect all interfaces.
+	 */
+	if (vermeer && work_busy(&ar->ab->reset_work))
+		return -EBUSY;
+
+	ret = ath12k_wow_cleanup(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to clear wow wakeup events: %d\n",
 			    ret);
@@ -1131,6 +1137,9 @@ exit:
 			 */
 			if (!test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags) &&
 			    !test_and_set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags)) {
+				if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+				    vermeer_wifi_is_wcn7850(ab->dev))
+					pm_wakeup_event(ab->dev, 10000);
 				ath12k_warn(ab, "wow resume failed (%d), requesting firmware recovery\n",
 					    ret);
 				queue_work(ab->workqueue_aux, &ab->reset_work);

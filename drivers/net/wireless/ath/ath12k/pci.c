@@ -2014,6 +2014,10 @@ static __maybe_unused int ath12k_pci_pm_suspend(struct device *dev)
 	struct ath12k_base *ab = dev_get_drvdata(dev);
 	int ret;
 
+	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+	    vermeer_wifi_is_wcn7850(dev) && work_busy(&ab->reset_work))
+		return -EBUSY;
+
 	ret = ath12k_core_suspend(ab);
 	if (ret) {
 		ath12k_warn(ab, "failed to suspend core: %d\n", ret);
@@ -2098,6 +2102,14 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 			ath12k_warn(ab, "failed to late suspend core: %d\n", ret);
 			return ret;
 		}
+	}
+
+	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+	    test_bit(ATH12K_PCI_FLAG_WOW_M3, &ath12k_pci_priv(ab)->flags) &&
+	    test_bit(ATH12K_MHI_SUSPEND, &ath12k_pci_priv(ab)->mhi_state)) {
+		ret = vermeer_wifi_save_pci_state(dev);
+		if (ret)
+			return ret;
 	}
 
 	ath12k_pci_check_mc_m3(ab);
