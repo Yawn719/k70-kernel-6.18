@@ -4,6 +4,25 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## ThinLTO 导出符号版本
+
+- `2c86169baaa0` 将 Vermeer 默认构建切换到 ThinLTO，符号版本由 `genksyms` 生成。ACK 的 `vendor_hooks.h` 在 `__GENKSYMS__` 下跳过了 tracepoint 宏定义。用相同编译参数重放两个文件的预处理结果，`genksyms -w` 在 Hook 声明处报语法错误，随后漏掉四个导出。直接补入 `tracepoint.h` 还会改变这两个文件中已有的九项 CRC。
+- `2ed89d8cd2af` 修复 `cpufreq_frequency_table_verify`，`6d072d70b325` 修复 `inet_rcv_saddr_equal`、`inet_sk_get_local_port_range` 和 `inet_csk_get_port`。仅在 Vermeer 的 genksyms 预处理阶段排除对应的 Hook 头文件，保留正常编译、运行时 Hook 和关闭板级配置时的 ACK 行为。
+- OS4.0.2.0.XNKCNXM、v2 的普通版和调试版 ThinLTO 分别核对 19004 和 19005 个内核导出，只有以上四项从零变为非零。两版 modpost 均未再报告 `version generation failed`。启动镜像、15 个模块与 1935 项 CRC 校验通过，四个 AK3 包回读一致。预编译 SukiSU 仍有 66 个导入不在导出表中，无 CRC 记录。140 项主机测试与关闭板级配置的 50 个对象编译通过。`LTO=none` 单独编译两个目标文件，`gendwarfksyms` 也生成了全部四项版本。未刷机。
+
+## Wi-Fi 保持关联期间网关失联
+
+- OS4.0.2.0.XNKCNXM、Vermeer v2。网络栈记录中，01:39 至 01:52 有 37 条 IPv4 和 51 条 IPv6 网关邻居告警，包含同一次中断的反复重试。01:51:21 网络验证记录 TCP 收包为零，随后 DNS 探测约 12.5 秒超时。框架忽略了断开请求。两次只读采样显示网关共用 MAC，2.4 GHz 关联持续、收发计数增长，采样时已恢复。留存内核日志未见相应固件崩溃或 PCIe 掉链，无法据此确定最初丢包发生在哪一端。
+- `6fb8075079e8` 只接收 IPv6 路由器失败。mac80211 探测调用的全局节电重算会跳过支持动态节电的 ath12k。`8b6eac10a6ea` 已支持通过 `BSS_CHANGED_PS` 调整单接口节电。`977e80f1e720` 复用该通知，在同一关联的双栈网关失联时给邻居重试保留 5 秒活动窗口。普通链路检查不触发窗口，探测提前收到 ACK 不缩短窗口，断开时撤销延迟任务。尚未刷机验证恢复率、待机耗电与热点兼容性。
+- 同版 OTA 的普通版与调试版均通过启动镜像、15 个模块和 1935 项 CRC 校验。四个 AK3 包的清单及压缩载荷回读一致，保留短视频显示库修复。主机 140 项测试、Wi-Fi 专项与关闭板级配置的 48 个对象编译通过。两版均有 4 个未生成版本的导出符号，本轮编译的 DDK 模块未引用它们。SukiSU 预编译件有 66 个导入不在内核导出表中，无 CRC 记录。
+
+## 短视频返回首页卡死
+
+- OS4.0.2.0.XNKCNXM、Vermeer v2、哔哩哔哩 9.24.0。01:42 输入超时，8 份 Scout 快照和 02:18 的同进程采样均显示，输出线程经 ANGLE 提交帧等待 LegacySurfaceTexture 主锁，渲染线程更新纹理时等待 ANGLE 全局锁。Chronos 换帧也等该全局锁，应用主线程停在 `nativeOnSurfaceDestroyed`。稍后的四份 SurfaceFlinger 崩溃记录均来自额外启动的 root 进程，采集命令中有未经引用的管道表达式。系统合成进程一直存活。此次修改未涉及 Wi-Fi。
+- `e5cc6d5edd93` 沿用 `d8550ba42302` 中的显示库挂载点。将帧历史写入、更新和断开连接的三对锁地址调整为 ConsumerBase 的监听器锁，回调分发前释放。纹理操作仍持主锁。帧号为对齐的 64 位独立读写，跨线程先后次序需要实机验证。主机 QEMU 用原始 ARM64 时间戳函数和模拟历史回调复现旧版超时，修复版完成 10000 轮。未刷机。
+- `2d6c045ef0f3` 修复 `38d62c73ce4b` 引入的构建回归。实际 OTA 的 QNN 有多条相同 MOV 和两处相关解锁。按条件分支、MOV 和独占加载定位入口，按清理调用后的解锁定位出口。已核对结果与迁移前的 SHA-256 一致。
+- 同版 OTA 普通版 ThinLTO 构建通过 140 项主机测试、两种启动组合校验、15 个模块与 1935 项 CRC 校验。两包清单和解压后的内核、覆盖层及 OTA 布局设备树与构建结果一致。显示库保留原属主、权限与 SELinux 标签。4 个未生成版本号的导出符号未被本次 DDK 模块引用。预编译 SukiSU 有 66 个导入不在内核导出表中，无 CRC 记录，加载待验证。
+
 ## Droidspaces 6.18 支持
 
 - 增加 `droidspace.config`，启用 Droidspaces GKI 指南要求的 SysV IPC、POSIX 消息队列、IPC/PID 命名空间、IPv6 NAT、macvlan、用户命名空间、iptables 集合和 tmpfs ACL。GKI 已有的 `CONFIG_CFS_BANDWIDTH` 与 `CONFIG_CGROUP_PIDS` 保持开启。
