@@ -301,9 +301,11 @@ WCN7850 在 s2idle 下进入 WoWLAN M3、已启用设备唤醒且有 GPIO WAKE# 
 
 拔线熄屏测试时分别记录保持关联和断线重连两段。在另一端短暂关闭再恢复测试热点，保持手机熄屏。调试版按时间核对 `PNO started`、`PNO match`、`NETWORK_CONNECTION_EVENT` 和联网验证结果。另测保持关联时的定向收包，对照 `WoW STA`、`WLAN WAKE# edge`、固件原因与系统恢复 IRQ。只看到固件原因无法证明它直接唤醒了主机。比较同等条件下的熄屏时长、实际连接时长、充电计数差值和显示百分比，排除插线充电时段。
 
-普通单链路 STA 的 IPv6 路由器邻居进入 `NUD_FAILED` 时，每次关联最多每 60 秒请求一次 mac80211 链路探测。允许设备唤醒时，探测保护 1 秒，收到固件信道切换通知时保护 4.5 秒。仅靠邻居失败不会强制断开 Wi-Fi。若接入点仍确认无线帧，但路由器、DNS 或上游网络不可用，链路探测无法修复这些故障。WoWLAN 设置失败会撤销已尝试的配置，撤销失败可能触发固件恢复并短暂影响其他接口。
+普通单链路 STA 的 IPv6 路由器邻居进入 `NUD_FAILED` 时，内核请求 mac80211 探测接入点。如果 IPv4 邻居缓存的 MAC 与本次关联学到的 IPv6 路由器 MAC 一致，ARP 失败也可触发。纯 IPv4 网络、两个网关 MAC 不同或未学到路由器 MAC 时，IPv4 失败不会触发。两种事件共用每次关联 60 秒一次的限制。
 
-出现「无法访问互联网」时，先保留连接状态，核对 `cmd wifi status`、`dumpsys wifi`、`dumpsys network_stack` 和 `dumpsys connectivity`。按时间区分网关邻居失败、DNS 超时、失去关联和重连拒绝。调试版可在有权读取的内核日志里查找 `IPv6 router unreachable, scheduling AP probe`。复测时可在路由器端切换 5 GHz 主信道，观察手机恢复联网的时间。
+允许设备唤醒时，排队阶段保护 1 秒。处理故障时，STA 暂停固件节电 5 秒，给 ARP 和 IPv6 邻居探测留出重试时间，允许唤醒时也保护这段时间。到期后按当前设置恢复，仍在探测时等探测结束。频繁失败可能增加耗电。收到固件信道切换通知时保护 4.5 秒。邻居失败本身不强制断开 Wi-Fi，路由器或上游网络故障仍需单独排查。WoWLAN 设置失败会撤销已尝试的配置，撤销失败可能触发固件恢复并短暂影响其他接口。
+
+出现「无法访问互联网」时，先保留连接状态，核对 `cmd wifi status`、`dumpsys wifi`、`dumpsys network_stack` 和 `dumpsys connectivity`。按时间区分网关邻居失败、DNS 超时、失去关联和重连拒绝。调试版可在有权读取的内核日志里查找 `IPv4 router unreachable` 或 `IPv6 router unreachable`。这些记录只表示已请求探测。对照同一时段的网关邻居状态、收发包计数、DNS 和 Android 联网验证结果，分别测试亮屏播放与拔线待机。复测时可在路由器端切换 5 GHz 主信道，观察手机恢复联网的时间。
 
 测试时关闭热点，拔掉 USB，分别在 WPA2 和 WPA3 网络上熄屏待机。先测无流量时的休眠次数与耗电，再从另一台设备通过已建立的连接发送消息，记录到达时间。唤醒后对比 `/proc/interrupts` 中的 `vermeer-wlan-wake`、`/sys/power/suspend_stats/` 和启动 ID。若出现 `PCIe WAKE# unavailable`，检查 RC0 的 GPIO96 和中断占用。若发生重启，先保存 `/sys/fs/pstore/` 和启动原因，核对首次 MHI、PCIe 或看门狗异常。
 

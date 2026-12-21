@@ -145,14 +145,34 @@ cat <<'C'
 #include <errno.h>
 #define container_of(p, t, field) ((t *)((char *)(p) - offsetof(t, field)))
 #define cmpxchg(p, o, n) __sync_val_compare_and_swap(p, o, n)
-enum { NOTIFY_DONE, NOTIFY_OK, NETEVENT_NEIGH_UPDATE, AF_INET6, NTF_ROUTER = 128,
+enum { NOTIFY_DONE, NOTIFY_OK, NETEVENT_NEIGH_UPDATE, AF_INET, AF_INET6, NTF_ROUTER = 128,
        NUD_FAILED = 32 };
-struct wiphy { int queued; };
+typedef unsigned long long u64;
+#define __aligned(n) __attribute__((aligned(n)))
+#define xchg(p, v) __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST)
+#define neigh_ha_snapshot(dst, n, dev) ether_addr_copy(dst, (n)->ha)
+#define is_valid_ether_addr(a) (ether_addr_to_u64(a) && !((a)[0] & 1))
+static u64 ether_addr_to_u64(const u8 *a)
+{
+        u64 v = 0;
+        memcpy(&v, a, ETH_ALEN);
+        return v;
+}
+struct wiphy { int queued, flags; };
 struct wiphy_work { int pending; };
+struct wiphy_delayed_work { struct wiphy_work work; unsigned int delay; };
+#define wiphy_delayed_work_pending(w, d) ((d)->delay != 0)
+#define wiphy_delayed_work_queue(w, d, t) ((d)->delay = (t))
+#define wiphy_delayed_work_cancel(w, d) do { assert(!registered); (d)->delay = 0; } while (0)
 struct wireless_dev { struct wiphy *wiphy; };
-struct net_device { struct wireless_dev *ieee80211_ptr; };
+struct net_device { struct wireless_dev *ieee80211_ptr; int addr_len; };
 struct neigh_table { int family; };
-struct neighbour { struct net_device *dev; struct neigh_table *tbl; int flags, nud_state, dead; };
+struct neighbour {
+        struct net_device *dev;
+        struct neigh_table *tbl;
+        int flags, nud_state, dead;
+        u8 ha[ETH_ALEN];
+};
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); };
 static int registration, registered;
 #define netdev_info(...) ((void)0)
@@ -163,16 +183,18 @@ static int registration, registered;
 #define wiphy_work_cancel(w, work) do { assert(!registered); (work)->pending = 0; } while (0)
 C
 sed -n '/^struct vermeer_wifi_monitor {/,/^};/p' include/linux/vermeer_wifi.h
-sed -n '/^static int vermeer_wifi_neigh_event(/,/^EXPORT_SYMBOL_GPL(vermeer_wifi_monitor_stop)/p' drivers/platform/xiaomi/vermeer/wifi.c
+sed -n '/^static bool vermeer_wifi_router_failed/,/^EXPORT_SYMBOL_GPL(vermeer_wifi_monitor_stop/p' \
+    drivers/platform/xiaomi/vermeer/wifi.c
 cat <<'C'
 static void test_router_monitor(void)
 {
         struct wiphy w = {};
         struct wireless_dev wd = { &w };
-        struct net_device dev = { &wd }, other = {};
+        struct net_device dev = { &wd, ETH_ALEN }, other = {};
         struct neigh_table tbl = { AF_INET6 };
-        struct neighbour n = { &other, &tbl, NTF_ROUTER, NUD_FAILED };
+        struct neighbour n = { &other, &tbl, NTF_ROUTER, NUD_FAILED, 0, {2,1,2,3,4,5} };
         struct wiphy_work work = {};
+        struct wiphy_delayed_work restore = {};
         struct vermeer_wifi_monitor mon = {};
 
         registration = -1;
@@ -194,24 +216,132 @@ static void test_router_monitor(void)
         n.flags = NTF_ROUTER;
         n.nud_state = 0;
         assert(!update() && !w.queued);
+        assert(mon.router_mac == ether_addr_to_u64(n.ha));
+        assert(!vermeer_wifi_monitor_recover(&mon, &restore));
+        assert(!restore.delay && !mon.awake);
         n.nud_state = NUD_FAILED;
         n.dead = 1;
         assert(!update());
         n.dead = 0;
         radio.wake = true;
         assert(update() && w.queued == 1 && radio.hold == 1000);
+        assert(mon.pending && !mon.awake);
+        assert(vermeer_wifi_monitor_recover(&mon, &restore));
+        assert(mon.awake && restore.delay == 5 * HZ && radio.hold == 5000);
+        assert(!vermeer_wifi_monitor_recover(&mon, &restore));
+        mon.awake = false;
+        restore.delay = 0;
         radio.wake = false;
         radio.hold = 0;
+        tbl.family = AF_INET;
+        n.flags = 0;
         jiffies += 60 * HZ - 1;
         assert(!update());
         jiffies++;
+        n.ha[5]++;
+        assert(!update());
+        n.ha[5]--;
         assert(update() && w.queued == 2 && !radio.hold);
-        vermeer_wifi_monitor_stop(&mon);
+        assert(vermeer_wifi_monitor_recover(&mon, &restore) && !radio.hold);
+        vermeer_wifi_monitor_stop(&mon, &restore);
         assert(!registered && !work.pending && !mon.netdev);
+        assert(!restore.delay && !mon.awake && !mon.pending);
         vermeer_wifi_monitor_start(&mon, &dev, &work);
+        assert(!update());
+        tbl.family = AF_INET6;
+        n.flags = NTF_ROUTER;
         assert(update());
-        vermeer_wifi_monitor_stop(&mon);
+        vermeer_wifi_monitor_stop(&mon, &restore);
+        assert(!mon.pending && !work.pending);
 #undef update
+}
+
+/* Exercise the actual mac80211 work handlers with a firmware PS sink. */
+#define ieee80211_sub_if_data mock_ps_sta
+#define IEEE80211_STA_CONNECTION_POLL 1
+#define WIPHY_FLAG_SUPPORTS_MLO 1
+#define ieee80211_is_csa_in_progress(s) ((s)->csa)
+#define ieee80211_sdata_running(s) ((s)->running)
+#define ieee80211_run_deferred_scan(l) ((void)0)
+#define ieee80211_mgd_probe_ap(s, b) ((s)->probes++)
+#define ieee80211_vif_cfg_change_notify(s, changed) ((s)->notifications++)
+#define rcu_read_lock() ((void)0)
+#define rcu_read_unlock() ((void)0)
+#define sta_info_get(s, addr) (&(s)->sta)
+#define test_sta_flag(sta, flag) ((sta)->authorized)
+struct sta_info { bool authorized; };
+struct ieee80211_local { struct wireless_dev hw; bool suspending; };
+struct ieee80211_if_managed {
+        struct vermeer_wifi_monitor vermeer_monitor;
+        struct wiphy_delayed_work vermeer_restore_ps;
+        struct wiphy_work monitor_work;
+        bool associated, powersave, broken_ap;
+        int flags;
+};
+struct mock_ps_sta {
+        struct ieee80211_local *local;
+        struct { struct ieee80211_if_managed mgd; } u;
+        struct { struct { struct { bool have_beacon; } mgd; } u; } deflink;
+        struct { struct { bool ps; } cfg; } vif;
+        struct sta_info sta;
+        bool csa, running;
+        int probes, notifications;
+};
+C
+sed -n '/^static bool ieee80211_powersave_allowed(/,/^}/p;
+        /^void ieee80211_recalc_ps_vif(/,/^}/p;
+        /^static void __ieee80211_stop_poll(/,/^}/p;
+        /^static void ieee80211_vermeer_restore_ps(/,/^}/p;
+        /^static void ieee80211_sta_monitor_work(/,/^}/p' net/mac80211/mlme.c
+cat <<'C'
+#undef ieee80211_sub_if_data
+static void test_router_ps(void)
+{
+        struct wiphy w = { .flags = WIPHY_FLAG_SUPPORTS_MLO };
+        struct ieee80211_local local = { .hw.wiphy = &w };
+        struct net_device dev = { &local.hw, ETH_ALEN };
+        struct mock_ps_sta sta = { .local = &local, .running = true,
+                                   .vif.cfg.ps = true, .sta.authorized = true };
+        struct ieee80211_if_managed *m = &sta.u.mgd;
+        struct vermeer_wifi_monitor *mon = &m->vermeer_monitor;
+        struct wiphy_delayed_work *timer = &m->vermeer_restore_ps;
+
+        m->associated = m->powersave = true;
+        vermeer_wifi_monitor_start(mon, &dev, &m->monitor_work);
+        assert(mon->netdev);
+        ieee80211_sta_monitor_work(&w, &m->monitor_work);
+        assert(sta.probes == 1 && !sta.notifications);
+        sta.csa = mon->pending = true;
+        ieee80211_sta_monitor_work(&w, &m->monitor_work);
+        assert(!mon->pending && !mon->awake && sta.probes == 1);
+        sta.csa = false;
+        local.suspending = mon->pending = true;
+        ieee80211_sta_monitor_work(&w, &m->monitor_work);
+        assert(!mon->pending && !mon->awake && sta.probes == 1);
+        local.suspending = false;
+        mon->pending = true;
+        ieee80211_sta_monitor_work(&w, &m->monitor_work);
+        assert(!sta.vif.cfg.ps && sta.notifications == 1 && sta.probes == 2);
+        m->flags = IEEE80211_STA_CONNECTION_POLL;
+        __ieee80211_stop_poll(&sta);
+        assert(!timer->work.pending && !sta.vif.cfg.ps);
+        timer->delay = 0;
+        m->flags = IEEE80211_STA_CONNECTION_POLL;
+        ieee80211_vermeer_restore_ps(&w, &timer->work);
+        assert(mon->awake && !sta.vif.cfg.ps);
+        __ieee80211_stop_poll(&sta);
+        assert(timer->work.pending);
+        ieee80211_vermeer_restore_ps(&w, &timer->work);
+        assert(!mon->awake && sta.vif.cfg.ps && sta.notifications == 2);
+
+        /* A user PS change during the recovery window wins. */
+        mon->pending = true;
+        ieee80211_sta_monitor_work(&w, &m->monitor_work);
+        m->powersave = false;
+        timer->delay = 0;
+        ieee80211_vermeer_restore_ps(&w, &timer->work);
+        assert(!mon->awake && !sta.vif.cfg.ps && sta.notifications == 3);
+        vermeer_wifi_monitor_stop(mon, timer);
 }
 
 #define WOW_REASON_CSA_EVENT 1
@@ -468,6 +598,7 @@ int main(void)
 
         test_handshake_retry();
         test_router_monitor();
+        test_router_ps();
         test_csa();
         test_rollback();
         test_retained_wow();

@@ -20,6 +20,7 @@ struct ieee80211_mutable_offsets;
 
 #if defined(CONFIG_XIAOMI_VERMEER) && IS_ENABLED(CONFIG_CFG80211)
 struct wiphy_work;
+struct wiphy_delayed_work;
 
 struct vermeer_wifi_monitor {
 	struct notifier_block nb;
@@ -27,11 +28,17 @@ struct vermeer_wifi_monitor {
 	struct wiphy *wiphy;
 	struct wiphy_work *work;
 	unsigned long next_probe;
+	u64 router_mac;
+	bool pending;
+	bool awake;
 };
 
 void vermeer_wifi_monitor_start(struct vermeer_wifi_monitor *mon,
 				struct net_device *netdev, struct wiphy_work *work);
-void vermeer_wifi_monitor_stop(struct vermeer_wifi_monitor *mon);
+bool vermeer_wifi_monitor_recover(struct vermeer_wifi_monitor *mon,
+				  struct wiphy_delayed_work *restore);
+void vermeer_wifi_monitor_stop(struct vermeer_wifi_monitor *mon,
+			       struct wiphy_delayed_work *restore);
 
 struct vermeer_wifi_retry {
 	u8 bssid[ETH_ALEN];

@@ -3321,6 +3321,11 @@ static bool ieee80211_powersave_allowed(struct ieee80211_sub_if_data *sdata)
 	if (!mgd->powersave)
 		return false;
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (mgd->vermeer_monitor.awake)
+		return false;
+#endif
+
 	if (mgd->broken_ap)
 		return false;
 
@@ -3798,6 +3803,14 @@ static void __ieee80211_stop_poll(struct ieee80211_sub_if_data *sdata)
 	lockdep_assert_wiphy(sdata->local->hw.wiphy);
 
 	sdata->u.mgd.flags &= ~IEEE80211_STA_CONNECTION_POLL;
+#ifdef CONFIG_XIAOMI_VERMEER
+	/* Scan completion can stop polling under RCU. Defer driver calls. */
+	if (sdata->u.mgd.vermeer_monitor.awake &&
+	    !wiphy_delayed_work_pending(sdata->local->hw.wiphy,
+					&sdata->u.mgd.vermeer_restore_ps))
+		wiphy_work_queue(sdata->local->hw.wiphy,
+				 &sdata->u.mgd.vermeer_restore_ps.work);
+#endif
 	ieee80211_run_deferred_scan(sdata->local);
 }
 
@@ -4065,7 +4078,7 @@ static void ieee80211_set_disassoc(struct ieee80211_sub_if_data *sdata,
 	ieee80211_stop_poll(sdata);
 
 #ifdef CONFIG_XIAOMI_VERMEER
-	vermeer_wifi_monitor_stop(&ifmgd->vermeer_monitor);
+	vermeer_wifi_monitor_stop(&ifmgd->vermeer_monitor, &ifmgd->vermeer_restore_ps);
 #endif
 	ifmgd->associated = false;
 
@@ -8773,6 +8786,25 @@ static void ieee80211_sta_conn_mon_timer(struct timer_list *t)
 	wiphy_work_queue(local->hw.wiphy, &sdata->u.mgd.monitor_work);
 }
 
+#ifdef CONFIG_XIAOMI_VERMEER
+static void ieee80211_vermeer_restore_ps(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct ieee80211_sub_if_data *sdata =
+		container_of(work, struct ieee80211_sub_if_data,
+			     u.mgd.vermeer_restore_ps.work);
+	struct ieee80211_if_managed *mgd = &sdata->u.mgd;
+
+	/* Poll completion will queue us again. A new recovery may have
+	 * rearmed the timer while this work was waiting for the wiphy.
+	 */
+	if ((mgd->flags & IEEE80211_STA_CONNECTION_POLL) ||
+	    wiphy_delayed_work_pending(wiphy, &mgd->vermeer_restore_ps))
+		return;
+	mgd->vermeer_monitor.awake = false;
+	ieee80211_recalc_ps_vif(sdata);
+}
+#endif
+
 static void ieee80211_sta_monitor_work(struct wiphy *wiphy,
 				       struct wiphy_work *work)
 {
@@ -8781,8 +8813,19 @@ static void ieee80211_sta_monitor_work(struct wiphy *wiphy,
 			     u.mgd.monitor_work);
 
 #ifdef CONFIG_XIAOMI_VERMEER
-	if (sdata->u.mgd.vermeer_monitor.netdev && ieee80211_is_csa_in_progress(sdata))
-		return;
+	struct ieee80211_if_managed *mgd = &sdata->u.mgd;
+
+	if (mgd->vermeer_monitor.netdev) {
+		if (ieee80211_is_csa_in_progress(sdata) || sdata->local->suspending ||
+		    !ieee80211_sdata_running(sdata) || !mgd->associated) {
+			WRITE_ONCE(mgd->vermeer_monitor.pending, false);
+			return;
+		}
+		/* Global PS recalculation skips SUPPORTS_DYNAMIC_PS drivers. */
+		if (vermeer_wifi_monitor_recover(&mgd->vermeer_monitor,
+						 &mgd->vermeer_restore_ps))
+			ieee80211_recalc_ps_vif(sdata);
+	}
 #endif
 	ieee80211_mgd_probe_ap(sdata, false);
 }
@@ -8923,6 +8966,9 @@ void ieee80211_sta_setup_sdata(struct ieee80211_sub_if_data *sdata)
 {
 	struct ieee80211_if_managed *ifmgd = &sdata->u.mgd;
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	wiphy_delayed_work_init(&ifmgd->vermeer_restore_ps, ieee80211_vermeer_restore_ps);
+#endif
 	wiphy_work_init(&ifmgd->monitor_work, ieee80211_sta_monitor_work);
 	wiphy_work_init(&ifmgd->beacon_connection_loss_work,
 			ieee80211_beacon_connection_loss_work);

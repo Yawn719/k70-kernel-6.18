@@ -95,10 +95,33 @@ void vermeer_wifi_assoc_wake(struct device *dev, struct ieee80211_vif *vif)
 }
 EXPORT_SYMBOL_GPL(vermeer_wifi_assoc_wake);
 
-/* Firmware may still report association when the router stops answering.
- * Ask mac80211 to check the AP. Only its normal probe failure can disconnect
- * the station, so an IPv6 outage alone need not disrupt IPv4.
+/* ARP does not set NTF_ROUTER. Only accept a failed IPv4 neighbour whose
+ * cached hardware address matches a router learned on this association.
+ * A failed lookup for an arbitrary LAN peer must not trigger a radio wake.
  */
+static bool vermeer_wifi_router_failed(struct vermeer_wifi_monitor *mon,
+				       struct neighbour *neigh)
+{
+	u8 addr[ETH_ALEN] __aligned(2);
+	bool failed = READ_ONCE(neigh->nud_state) == NUD_FAILED;
+
+	if (neigh->dev->addr_len != ETH_ALEN || READ_ONCE(neigh->dead))
+		return false;
+
+	if (neigh->tbl->family == AF_INET6 && (READ_ONCE(neigh->flags) & NTF_ROUTER)) {
+		neigh_ha_snapshot(addr, neigh, neigh->dev);
+		if (is_valid_ether_addr(addr))
+			WRITE_ONCE(mon->router_mac, ether_addr_to_u64(addr));
+		return failed;
+	}
+	if (!failed || neigh->tbl->family != AF_INET)
+		return false;
+
+	neigh_ha_snapshot(addr, neigh, neigh->dev);
+	return is_valid_ether_addr(addr) &&
+	       ether_addr_to_u64(addr) == READ_ONCE(mon->router_mac);
+}
+
 static int vermeer_wifi_neigh_event(struct notifier_block *nb,
 				    unsigned long event, void *data)
 {
@@ -107,8 +130,7 @@ static int vermeer_wifi_neigh_event(struct notifier_block *nb,
 	unsigned long next, now = jiffies;
 
 	if (event != NETEVENT_NEIGH_UPDATE || neigh->dev != mon->netdev ||
-	    neigh->tbl->family != AF_INET6 || !(READ_ONCE(neigh->flags) & NTF_ROUTER) ||
-	    READ_ONCE(neigh->dead) || READ_ONCE(neigh->nud_state) != NUD_FAILED)
+	    !vermeer_wifi_router_failed(mon, neigh))
 		return NOTIFY_DONE;
 
 	next = READ_ONCE(mon->next_probe);
@@ -119,8 +141,10 @@ static int vermeer_wifi_neigh_event(struct notifier_block *nb,
 	/* Cover both default 500 ms nullfunc attempts across autosuspend. */
 	if (device_may_wakeup(wiphy_dev(mon->wiphy)))
 		pm_wakeup_event(wiphy_dev(mon->wiphy), 1000);
+	WRITE_ONCE(mon->pending, true);
 	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
-		netdev_info(mon->netdev, "IPv6 router unreachable, scheduling AP probe\n");
+		netdev_info(mon->netdev, "IPv%d router unreachable, scheduling AP probe\n",
+			    neigh->tbl->family == AF_INET ? 4 : 6);
 	wiphy_work_queue(mon->wiphy, mon->work);
 	return NOTIFY_OK;
 }
@@ -137,6 +161,7 @@ void vermeer_wifi_monitor_start(struct vermeer_wifi_monitor *mon,
 	mon->wiphy = wiphy;
 	mon->work = work;
 	mon->netdev = netdev;
+	mon->router_mac = 0;
 	mon->next_probe = jiffies;
 	mon->nb.notifier_call = vermeer_wifi_neigh_event;
 	if (register_netevent_notifier(&mon->nb))
@@ -144,7 +169,26 @@ void vermeer_wifi_monitor_start(struct vermeer_wifi_monitor *mon,
 }
 EXPORT_SYMBOL_GPL(vermeer_wifi_monitor_start);
 
-void vermeer_wifi_monitor_stop(struct vermeer_wifi_monitor *mon)
+/* Only the wiphy worker can change firmware PS. A nullfunc ACK can arrive
+ * before the next ARP/ND retry, so keep the station active beyond that ACK.
+ */
+bool vermeer_wifi_monitor_recover(struct vermeer_wifi_monitor *mon,
+				  struct wiphy_delayed_work *restore)
+{
+	lockdep_assert_wiphy(mon->wiphy);
+	if (!xchg(&mon->pending, false))
+		return false;
+
+	mon->awake = true;
+	if (device_may_wakeup(wiphy_dev(mon->wiphy)))
+		pm_wakeup_event(wiphy_dev(mon->wiphy), 5000);
+	wiphy_delayed_work_queue(mon->wiphy, restore, 5 * HZ);
+	return true;
+}
+EXPORT_SYMBOL_GPL(vermeer_wifi_monitor_recover);
+
+void vermeer_wifi_monitor_stop(struct vermeer_wifi_monitor *mon,
+			       struct wiphy_delayed_work *restore)
 {
 	if (!mon->netdev)
 		return;
@@ -153,6 +197,9 @@ void vermeer_wifi_monitor_stop(struct vermeer_wifi_monitor *mon)
 	/* Drain atomic callbacks before cancelling work for this association. */
 	unregister_netevent_notifier(&mon->nb);
 	wiphy_work_cancel(mon->wiphy, mon->work);
+	wiphy_delayed_work_cancel(mon->wiphy, restore);
+	mon->pending = false;
+	mon->awake = false;
 	mon->netdev = NULL;
 }
 EXPORT_SYMBOL_GPL(vermeer_wifi_monitor_stop);
