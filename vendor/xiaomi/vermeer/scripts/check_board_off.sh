@@ -23,7 +23,7 @@ objects=(
     drivers/thermal/thermal_core.o
     drivers/interconnect/debugfs-client.o
     drivers/clk/qcom/{dispcc,gpucc}-sm8550.o
-    drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_ringbuffer,msm_gem_submit}.o
+    drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_ringbuffer,msm_gem_submit,msm_gem_vma}.o
     drivers/gpu/drm/msm/adreno/a6xx_gpu.o
     drivers/gpu/drm/drm_atomic_helper.o drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.o
     drivers/md/dm.o drivers/gpu/drm/msm/dsi/dsi_host.o

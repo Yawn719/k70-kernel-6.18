@@ -101,3 +101,66 @@ int main(void)
             subprocess.run(["cc", "-Wall", "-Werror", "-x", "c", "-", "-o", exe],
                            input=code, text=True, check=True)
             subprocess.run([exe], check=True, timeout=5)
+
+    def test_vm_bind_prime_reservation(self):
+        """An importer holding resv must not wait for a page-table-only job."""
+        source = (MSM / "msm_gem_vma.c").read_text()
+        start = source.index("static void\nvm_bind_job_attach_fences(")
+        attach = source[start:source.index("\n}", start) + 2]
+        header = (MSM.parents[3] / "include/linux/dma-resv.h").read_text()
+        start = header.index("enum dma_resv_usage {")
+        usage = header[start:header.index("\n};", start) + 3]
+        code = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+""" + usage + r"""
+struct dma_fence { bool done; };
+struct dma_resv { struct dma_fence *fence; enum dma_resv_usage usage; };
+struct drm_gem_object { struct dma_resv *resv; bool imported; };
+struct msm_vm_bind_job {
+    unsigned int nr_ops;
+    struct { struct drm_gem_object *obj; } ops[3];
+    struct dma_fence *fence;
+};
+static bool board;
+#define vermeer_vm_bind_bookkeep() board
+#define drm_gem_is_imported(o) ((o)->imported)
+static void dma_resv_add_fence(struct dma_resv *r, struct dma_fence *f,
+                               enum dma_resv_usage u)
+{
+    assert(!r->fence);
+    r->fence = f;
+    r->usage = u;
+}
+static bool must_wait(struct dma_resv *r, enum dma_resv_usage query)
+{
+    return r->usage <= query && !r->fence->done;
+}
+""" + attach + r"""
+int main(void)
+{
+    for (int i = 0; i < 2; i++) {
+        struct dma_fence bind = {};
+        struct dma_resv shared = {}, local = {};
+        struct drm_gem_object a = { &shared, true }, b = { &local, false };
+        struct msm_vm_bind_job job = { 3, {{&a}, {NULL}, {&b}}, &bind };
+
+        board = i;
+        vm_bind_job_attach_fences(&job);
+        assert(shared.fence == &bind && local.fence == &bind);
+        /* PRIME maps under resv. The MSM shrinker must still see both. */
+        assert(must_wait(&shared, DMA_RESV_USAGE_KERNEL) == !board);
+        assert(must_wait(&local, DMA_RESV_USAGE_KERNEL));
+        assert(must_wait(&shared, DMA_RESV_USAGE_BOOKKEEP));
+        assert(must_wait(&local, DMA_RESV_USAGE_BOOKKEEP));
+        bind.done = true;
+        assert(!must_wait(&shared, DMA_RESV_USAGE_BOOKKEEP));
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "vm-bind"
+            subprocess.run(["cc", "-Wall", "-Werror", "-x", "c", "-", "-o", exe],
+                           input=code, text=True, check=True)
+            subprocess.run([exe], check=True, timeout=5)
