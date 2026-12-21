@@ -12,6 +12,11 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## guest10 实机复测
+
+- 国行 OS4.0.2.0.XNKCNXM、A 槽启动计数 191，运行内核 Build ID 与 guest10 Debug 一致。qcrosvm 使用 run_backend_v2。固件由 ueventd 回退加载，交接前回读匹配，未发生写入超时。开机约 4.644 秒时 RM 拒绝 VM_AUTH_IMAGE，返回校验错误 8。认证阶段的通知与后续状态查询均确认来宾初始化失败。复位和 GET_LOG 请求仍未实现，保留 VMID。qcrosvm 在设置固件名阶段退出，qvirtmgr 仍运行。
+- 相比启动计数 190 的 guest9，清零 SCM 权限描述符保留字段后，首次失败的请求、错误和阶段均未变化。失败发生在创建 vCPU 之前，当前证据无法确定 RM 内部拒绝原因。
+
 ## guest9 实机复测与 guest10 的 SCM 描述符
 
 - 国行 OS4.0.2.0.XNKCNXM、A 槽启动计数 190，内核 Build ID 与 guest9 Debug 一致。qcrosvm 进入 run_backend_v2，固定来宾请求到达固件认证阶段。交接前回读匹配，RM 认证返回校验错误 8，通知和状态查询都表明来宾初始化失败。复位与日志请求均不支持。qcrosvm 在设置固件名失败后退出，未到创建 vCPU 的步骤。崩溃消息中的文件描述符错误与内核记录的 -22 不一致，用户空间在记录错误后再次取 errno，不能据此认定句柄无效。
