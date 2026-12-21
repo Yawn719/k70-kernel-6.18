@@ -12,6 +12,12 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## guest8 实机复测与 qcrosvm 请求布局
+
+- 国行 OS4.0.2.0.XNKCNXM、A 槽启动计数 188，内核 Build ID 与 guest8 Debug 一致。MDT、b01 和 b02 的 SHA-256 均与同版 OTA 的 modem 镜像一致。直接读取失败后 ueventd 加载成功，交接前回读匹配。认证请求收到 RM 校验错误 8，认证阶段的通知和后续查询均指示来宾初始化失败。复位未实现，VMID 保留。qcrosvm 在 boot_vm_v1 收到 EINVAL 后退出，qvirtmgr 进程与 running 属性仍在。
+- 引导树未提供 RM 日志描述，本机 RM 明确回复 GET_LOG 未实现。此结果不能指明校验失败原因。原厂宿主树两处加载器均指定 PAS ID 35，未据来宾树中的其他属性更改该值。
+- `239969ef29a1` 用实际请求打包函数逐字节核对同版 gh_rm_drv.ko 的 40 字节配置和 12 字节认证布局，覆盖认证错误返回和成功回复。127 项主机测试及专项检查、7 项 ASan 和 UBSan 来宾模拟测试通过。测试不覆盖 RM 内部认证，仍缺同版原厂内核运行结果。
+
 ## qcrosvm 认证阶段的失败通知与 guest8
 
 - 国行 OS4.0.2.0.XNKCNXM、A 槽启动计数 187，运行内核与 link1 调试版一致。固件回退加载成功，交接前回读一致。RM 在认证阶段返回校验错误 8，同时通知来宾初始化失败，清理后的状态查询也返回来宾状态 8。两个 8 分属不同字段。主机尚未调用 VM_INIT，复位请求未实现，启动树缺少 RM 日志描述。qvirtmgr 服务仍在运行，qcrosvm 已退出。
