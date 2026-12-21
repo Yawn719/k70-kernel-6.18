@@ -17,15 +17,23 @@
  * and unbound, but avoid competing with normal-priority background work.
  */
 static struct workqueue_struct *commit_wq __ro_after_init;
+static bool vermeer_board __ro_after_init;
 
 static int __init vermeer_commit_init(void)
 {
-	if (of_machine_is_compatible("xiaomi,vermeer"))
+	vermeer_board = of_machine_is_compatible("xiaomi,vermeer");
+	if (vermeer_board)
 		commit_wq = alloc_workqueue("vermeer_dpu", WQ_UNBOUND | WQ_HIGHPRI, 0);
 
 	return 0;
 }
 subsys_initcall(vermeer_commit_init);
+
+bool vermeer_vm_bind_bookkeep(void)
+{
+	return vermeer_board;
+}
+EXPORT_SYMBOL_GPL(vermeer_vm_bind_bookkeep);
 
 struct workqueue_struct *vermeer_commit_wq(struct device *dev)
 {

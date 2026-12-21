@@ -4,6 +4,8 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/vermeer_display.h>
+
 #include "drm/drm_file.h"
 #include "drm/msm_drm.h"
 #include "linux/file.h"
@@ -1400,14 +1402,24 @@ vm_bind_job_prepare(struct msm_vm_bind_job *job)
 static void
 vm_bind_job_attach_fences(struct msm_vm_bind_job *job)
 {
+	bool bookkeep = vermeer_vm_bind_bookkeep();
+
 	for (unsigned i = 0; i < job->nr_ops; i++) {
 		struct drm_gem_object *obj = job->ops[i].obj;
 
 		if (!obj)
 			continue;
 
+		/*
+		 * PRIME import waits on KERNEL fences with the dma-buf
+		 * reservation held. A VM_BIND worker can need that same lock
+		 * to release an earlier import before this job can finish.
+		 * Page table updates do not access buffer contents. BOOKKEEP
+		 * still protects the pages from the MSM shrinker.
+		 */
 		dma_resv_add_fence(obj->resv, job->fence,
-				   DMA_RESV_USAGE_KERNEL);
+				   bookkeep && drm_gem_is_imported(obj) ?
+				   DMA_RESV_USAGE_BOOKKEEP : DMA_RESV_USAGE_KERNEL);
 	}
 }
 
