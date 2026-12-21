@@ -237,6 +237,12 @@ Vermeer 仅在现有 TCPMSS 路径 MTU 钳制规则处理从 `bt-pan` 进入的 
 
 若重启后界面元素放大，先用 `adb shell wm size`、`adb shell wm density` 检查。选择 `1440,3200,560` 且物理尺寸为 1440×3200 时，系统可能残留 1080×2400 的强制尺寸。[启动规则](vendor/xiaomi/vermeer/init/restore-wqhd.rc) 仅在启动完成且保存值与生效值均匹配时重置尺寸。手工目标 `make -f build.mk repair-wqhd` 会检查机型、启动状态、分辨率和保存值，再执行 `wm size reset`。它会改变设备设置，保留密度和刷新率。
 
+### 图形界面随机卡住
+
+画面停住但声音仍正常时，记录操作和时间，检查 SystemUI 与前台应用的 ANR。已授权的调试设备可以用 `ps -AT -o PID,TID,STAT,WCHAN,COMM` 和 `cat /proc/<线程号>/stack` 对照同一时段的线程。关注 PRIME 导入在 `dma_buf_map_attachment` 等待 fence、`msm-vm-bind` 在 `dma_buf_unmap_attachment_unlocked` 等锁，以及其他进程在 GEM 句柄创建或释放时阻塞。单次短暂的 fence 等待不足以判断死锁。另查内核日志中的 `GMU OOB`、`hangcheck` 和地址转换故障。
+
+在 Vermeer 上，导入的共享缓冲区使用 `BOOKKEEP` 跟踪 VM_BIND 页表任务，回收路径仍等待任务完成。复测时反复滑动含 WebView 的页面、进入多任务界面、下拉通知栏并切换应用，观察是否仍发生输入超时、花屏或进程重启。
+
 ### N11 熄屏显示与屏下指纹
 
 GT9916 根据 ROM 的指纹、图标、AOD 和双击开关选择手势。面板进入息屏或低功耗显示、系统尚未休眠时，驱动在指纹区外识别单指短按，要求 300 毫秒内抬起，横纵偏移各不超过 48 个面板像素。滑动超限、多指或校验失败会取消本次识别。指纹区保留按压上报，系统休眠后由触控固件识别手势。指纹模式 1 至 3 且图标开关开启时，单击任意位置可请求显示指纹图标。非交互模式 1 屏蔽单击，模式 2 屏蔽全部手势。关闭设备唤醒或没有启用的手势时，触控按原流程下电。手势唤醒仅短时保护事件上报，不保持面板常亮。测试时分别在图标消失后和拔线待机数分钟后轻点屏幕外侧，再按下指纹区。启用启动日志时，可用 `single tap via Doze` 和 `single tap via firmware` 区分来源。对照 `goodix-berlin` 中断计数与输入事件 `KEY_GOTO`，同时复测遮挡、双击及关闭图标的情况。

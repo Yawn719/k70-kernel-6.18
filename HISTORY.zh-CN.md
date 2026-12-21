@@ -12,6 +12,12 @@ git show 76a84d001e2a -- vendor/xiaomi/vermeer/recovery/
 git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 ```
 
+## 图形缓冲区导入与 VM_BIND 相互等待
+
+- 国行 OS4.0.2.0.XNKCNXM、A 槽、启动计数 176，运行内核 Build ID 与 `wifi2` 调试版一致。SukiSU 管理器渲染线程在释放 GEM 句柄时阻塞，随后 SystemUI 导入 PRIME 缓冲区受阻，手势输入超时，系统重启了 SystemUI。此次未见此前的 GMU GPU_SET 超时、GPU 地址转换故障或抢占超时。
+- 再次滑动并切换任务时，27 组相距不到 200 毫秒的配对采样同时出现 PRIME 导入在 `dma_buf_map_attachment` 等待 KERNEL fence、VM_BIND 工作线程经 `drm_gem_object_free` 进入 `dma_buf_unmap_attachment_unlocked` 等待预留锁。另有 13 条 GEM 创建或导入等待栈。已据对应内核核对调用点，采样无法直接比对锁对象地址。
+- `dcc79fe73a19` 对 Vermeer 上导入对象的 VM_BIND 页表更新使用 `DMA_RESV_USAGE_BOOKKEEP`。ACK 原实现标为 KERNEL，导入可能持有预留锁等待同一串行队列内的任务，阻塞其他客户端获取设备的对象名称锁。保留显式同步、实际数据读写的 fence 和回收器等待。`02fa49139fa9` 增加主机模拟及关闭板级配置的编译覆盖。尚待 `vmbind1` 实机复测。
+
 ## Wi-Fi 待机断流与恢复
 
 - OS4.0.2.0.XNKCNXM、A 槽、启动计数 175 的 guest6b 在联网验证通过并息屏后出现 IPv6 路由器邻居探测失败，随后 DNS 超时。系统持续显示关联，数小时后本地以原因 4 断开。重连时同一 BSSID 的频率由 5240 MHz 变为 5220 MHz，接入点返回状态 53，supplicant 清除了 PMKSA 缓存。缺少内核日志，无法确定换信道时间、固件是否上报 CSA 或 WoWLAN 设置是否失败。
