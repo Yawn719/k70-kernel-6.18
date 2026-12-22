@@ -61,45 +61,84 @@ int main(void)
 
     def test_pcie_perst_recovery(self):
         src = (ROOT / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
-        start = src.index('static int vermeer_pcie_perst_pulse(')
+        start = src.index('static int vermeer_pcie_reinit_rc0(')
         helper = src[start:src.index('\n}', start) + 2]
         self.assertIn('int vermeer_pcie_reset_endpoint(', src)
         self.assertIn('pci_dev->vendor != 0x17cb', src)
         self.assertIn('pci_dev->device != 0x1107', src)
         self.assertIn('pci_domain_nr(pci_dev->bus) != 0', src)
         self.assertIn('pci_find_host_bridge(pci_dev->bus)', src)
-        self.assertIn('vermeer_pcie_perst_pulse(pcie)', src)
+        self.assertIn('vermeer_pcie_resume(dev, pcie->parf)', src)
+        self.assertIn('vermeer_pcie_reinit_rc0(pcie)', src)
+        self.assertLess(src.index('vermeer_pcie_resume(dev, pcie->parf)'),
+                        src.index('vermeer_pcie_reinit_rc0(pcie)'))
         test = r"""
 #include <assert.h>
 #include <errno.h>
-struct qcom_pcie { int pci; };
-static int step, link_ok, checks;
-#define PCIE_T_PVPERL_MS 100
-#define qcom_perst_assert(pcie, value) do { \
-    assert((pcie)->pci == 0); \
-    assert((value) == (step == 0 ? 1 : step == 2 ? 0 : -1)); \
-    step++; \
-} while (0)
-#define msleep(ms) do { assert((ms) == 100 && step == 1); step++; } while (0)
-#define dw_pcie_link_up(pci) (assert((pci) == 0), checks++, link_ok)
+#include <stdbool.h>
+#include <string.h>
+struct dw_pcie_rp { int unused; };
+struct dw_pcie { struct dw_pcie_rp pp; };
+struct qcom_pcie { struct dw_pcie *pci; bool suspended; };
+static int seq[16], nseq;
+static int host_rc, setup_rc, start_rc, wait_rc;
+static void record(int code) { seq[nseq++] = code; }
+#define qcom_pcie_host_deinit(pp) record(1)
+#define qcom_pcie_host_init(pp) (record(2), host_rc)
+#define dw_pcie_setup_rc(pp) (record(3), setup_rc)
+#define dw_pcie_start_link(pci) (record(4), (void)(pci), start_rc)
+#define dw_pcie_wait_for_link(pci) (record(5), (void)(pci), wait_rc)
+#define qcom_pcie_icc_opp_update(pcie) record(6)
 #define usleep_range(min, max) do { \
-    assert((min) == 5000 && (max) == 5100); \
-    step++; \
+    assert((min) == 10000 && (max) == 11000); \
 } while (0)
 """ + helper + r"""
 int main(void)
 {
-    struct qcom_pcie pcie = {0};
+    struct dw_pcie pci = {0};
+    struct qcom_pcie pcie = { .pci = &pci };
+    static const int init_seq[] = {1, 2, 3, 4, 5, 6};
+    static const int resumed_seq[] = {2, 3, 4, 5, 6};
+    static const int wait_fail_seq[] = {1, 2, 3, 4, 5, 1};
+    static const int init_fail_seq[] = {1, 2};
+    static const int setup_fail_seq[] = {1, 2, 3, 1};
 
-    step = checks = 0;
-    link_ok = 1;
-    assert(vermeer_pcie_perst_pulse(&pcie) == 0);
-    assert(step == 3 && checks == 1);
+    nseq = 0;
+    pcie.suspended = false;
+    host_rc = setup_rc = start_rc = wait_rc = 0;
+    assert(!vermeer_pcie_reinit_rc0(&pcie));
+    assert(nseq == 6 && !memcmp(seq, init_seq, sizeof(init_seq)));
+    assert(!pcie.suspended);
 
-    step = checks = 0;
-    link_ok = 0;
-    assert(vermeer_pcie_perst_pulse(&pcie) == -ETIMEDOUT);
-    assert(step == 43 && checks == 40);
+    nseq = 0;
+    pcie.suspended = true;
+    assert(!vermeer_pcie_reinit_rc0(&pcie));
+    assert(nseq == 5 && !memcmp(seq, resumed_seq, sizeof(resumed_seq)));
+    assert(!pcie.suspended);
+
+    nseq = 0;
+    pcie.suspended = false;
+    wait_rc = -ETIMEDOUT;
+    assert(vermeer_pcie_reinit_rc0(&pcie) == -ETIMEDOUT);
+    assert(nseq == 6 && !memcmp(seq, wait_fail_seq, sizeof(wait_fail_seq)));
+    assert(pcie.suspended);
+
+    nseq = 0;
+    pcie.suspended = false;
+    host_rc = -EIO;
+    setup_rc = start_rc = wait_rc = 0;
+    assert(vermeer_pcie_reinit_rc0(&pcie) == -EIO);
+    assert(nseq == 2 && !memcmp(seq, init_fail_seq, sizeof(init_fail_seq)));
+    assert(pcie.suspended);
+
+    nseq = 0;
+    pcie.suspended = false;
+    host_rc = 0;
+    setup_rc = -EINVAL;
+    start_rc = wait_rc = 0;
+    assert(vermeer_pcie_reinit_rc0(&pcie) == -EINVAL);
+    assert(nseq == 4 && !memcmp(seq, setup_fail_seq, sizeof(setup_fail_seq)));
+    assert(pcie.suspended);
 }
 """
         with tempfile.TemporaryDirectory() as tmp:

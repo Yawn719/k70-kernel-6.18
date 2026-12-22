@@ -1834,7 +1834,8 @@ int cnss_suspend_pci_link(struct cnss_pci_data *pci_priv)
 	if (ret)
 		goto out;
 
-	pci_disable_device(pci_priv->pci_dev);
+	if (pci_is_enabled(pci_priv->pci_dev))
+		pci_disable_device(pci_priv->pci_dev);
 
 	if (pci_priv->pci_dev->device != QCA6174_DEVICE_ID) {
 		ret = pci_set_power_state(pci_priv->pci_dev, PCI_D3hot);
@@ -1857,6 +1858,7 @@ int cnss_suspend_pci_link(struct cnss_pci_data *pci_priv)
 		if (ret) {
 			cnss_pr_err("Failed to reset Kiwi endpoint, err = %d\n",
 				    ret);
+			pci_priv->pci_link_state = PCI_LINK_DOWN;
 			goto out;
 		}
 	}
@@ -4227,21 +4229,24 @@ static int cnss_qca6290_ramdump(struct cnss_pci_data *pci_priv)
 	struct cnss_ramdump_info_v2 *info_v2 = &plat_priv->ramdump_info_v2;
 	struct cnss_dump_data *dump_data = &info_v2->dump_data;
 	struct cnss_dump_seg *dump_seg = info_v2->dump_data_vaddr;
-	int ret = 0;
+	int dump_ret, link_ret;
 
 	if (!info_v2->dump_data_valid || !dump_seg ||
 	    dump_data->nentries == 0)
 		return 0;
 
-	ret = cnss_do_elf_ramdump(plat_priv);
+	dump_ret = cnss_do_elf_ramdump(plat_priv);
 
 	cnss_pci_clear_dump_info(pci_priv);
 	cnss_pci_power_off_mhi(pci_priv, false);
-	cnss_suspend_pci_link(pci_priv);
+	link_ret = cnss_suspend_pci_link(pci_priv);
+	if (link_ret)
+		cnss_pr_err("Failed to suspend PCI link during ramdump, err = %d\n",
+			    link_ret);
 	cnss_pci_deinit_mhi(pci_priv);
 	cnss_power_off_device(plat_priv);
 
-	return ret;
+	return link_ret ?: dump_ret;
 }
 
 int cnss_pci_dev_powerup(struct cnss_pci_data *pci_priv)

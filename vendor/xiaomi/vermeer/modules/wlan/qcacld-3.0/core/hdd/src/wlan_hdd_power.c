@@ -2560,7 +2560,17 @@ static int _wlan_hdd_cfg80211_resume_wlan(struct wiphy *wiphy)
 int wlan_hdd_cfg80211_resume_wlan(struct wiphy *wiphy)
 {
 	struct osif_psoc_sync *psoc_sync;
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
 	int errno;
+
+	if (!hdd_ctx) {
+		hdd_err_rl("hdd context is null");
+		return -ENODEV;
+	}
+
+	/* If Wifi is off or a recovery left the host closed, allow resume. */
+	if (hdd_ctx->driver_status != DRIVER_MODULES_ENABLED)
+		return 0;
 
 	errno = osif_psoc_sync_op_start(wiphy_dev(wiphy), &psoc_sync);
 	if (errno)

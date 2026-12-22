@@ -23,6 +23,8 @@ class Kiwi(unittest.TestCase):
         body = src[start:src.index('\n}', start) + 2]
         self.assertIn('vermeer_pcie_reset_endpoint(pci_priv->pci_dev)', body)
         self.assertIn('CNSS_DRIVER_RECOVERY', body)
+        self.assertIn('pci_is_enabled(pci_priv->pci_dev)', body)
+        self.assertIn('pci_priv->pci_link_state = PCI_LINK_DOWN;', body)
         self.assertLess(body.index('pci_set_power_state'),
                         body.index('vermeer_pcie_reset_endpoint'))
         self.assertLess(body.index('vermeer_pcie_reset_endpoint'),
@@ -38,6 +40,11 @@ class Kiwi(unittest.TestCase):
         self.assertIn('CNSS_DRIVER_RECOVERY', body)
         self.assertLess(body.index('CNSS_DRIVER_RECOVERY'),
                         body.index('cnss_pci_resume_bus('))
+
+        start = src.index('static int cnss_qca6290_ramdump(')
+        body = src[start:src.index('\n}', start) + 2]
+        self.assertIn('link_ret = cnss_suspend_pci_link(pci_priv)', body)
+        self.assertIn('return link_ret ?: dump_ret;', body)
 
     def test_cfg80211_closed_suspend(self):
         src = (WLAN / 'qcacld-3.0/core/hdd/src/wlan_hdd_power.c').read_text()
@@ -116,6 +123,64 @@ int main(void)
     assert(wlan_hdd_cfg80211_suspend_wlan(&phy, NULL) == -EAGAIN);
     assert(validate_calls == 1 && stop_calls == 1 && start_calls == 1 &&
            inner_calls == 1 && sync_stop_calls == 1);
+}
+""")
+
+    def test_cfg80211_closed_resume(self):
+        src = (WLAN / 'qcacld-3.0/core/hdd/src/wlan_hdd_power.c').read_text()
+        start = src.index('int wlan_hdd_cfg80211_resume_wlan(')
+        body = src[start:src.index('\n}', start) + 2]
+        run_c(r"""
+#include <assert.h>
+#include <errno.h>
+#include <stddef.h>
+struct device { int unused; };
+struct wiphy { struct device dev; };
+struct hdd_context { int driver_status; };
+struct osif_psoc_sync { int unused; };
+enum {
+    DRIVER_MODULES_UNINITIALIZED,
+    DRIVER_MODULES_ENABLED,
+    DRIVER_MODULES_CLOSED,
+};
+static struct hdd_context ctx;
+static struct wiphy phy;
+static int start_rc, inner_rc, stop_calls, start_calls, inner_calls;
+#define wiphy_priv(w) ((w) == &phy ? &ctx : NULL)
+#define wiphy_dev(w) (&(w)->dev)
+#define hdd_err_rl(...)
+#define osif_psoc_sync_op_start(d, s) \
+    (start_calls++, *(s) = (void *)1, start_rc)
+#define _wlan_hdd_cfg80211_resume_wlan(w) (inner_calls++, inner_rc)
+#define osif_psoc_sync_op_stop(s) (stop_calls++)
+""" + body + r"""
+int main(void)
+{
+    assert(wlan_hdd_cfg80211_resume_wlan(NULL) == -ENODEV);
+
+    ctx.driver_status = DRIVER_MODULES_CLOSED;
+    assert(!wlan_hdd_cfg80211_resume_wlan(&phy));
+    assert(!start_calls && !inner_calls && !stop_calls);
+
+    ctx.driver_status = DRIVER_MODULES_UNINITIALIZED;
+    assert(!wlan_hdd_cfg80211_resume_wlan(&phy));
+    assert(!start_calls && !inner_calls && !stop_calls);
+
+    ctx.driver_status = DRIVER_MODULES_ENABLED;
+    start_rc = inner_rc = 0;
+    assert(!wlan_hdd_cfg80211_resume_wlan(&phy));
+    assert(start_calls == 1 && inner_calls == 1 && stop_calls == 1);
+
+    start_calls = inner_calls = stop_calls = 0;
+    start_rc = -EBUSY;
+    assert(wlan_hdd_cfg80211_resume_wlan(&phy) == -EBUSY);
+    assert(start_calls == 1 && !inner_calls && !stop_calls);
+
+    start_calls = inner_calls = stop_calls = 0;
+    start_rc = 0;
+    inner_rc = -EAGAIN;
+    assert(wlan_hdd_cfg80211_resume_wlan(&phy) == -EAGAIN);
+    assert(start_calls == 1 && inner_calls == 1 && stop_calls == 1);
 }
 """)
 

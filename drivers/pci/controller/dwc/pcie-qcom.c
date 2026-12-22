@@ -2059,21 +2059,44 @@ err_pm_runtime_put:
 #ifdef CONFIG_XIAOMI_VERMEER_PCIE
 static DEFINE_MUTEX(vermeer_perst_lock);
 
-static int vermeer_pcie_perst_pulse(struct qcom_pcie *pcie)
+static int vermeer_pcie_reinit_rc0(struct qcom_pcie *pcie)
 {
-	int i;
+	struct dw_pcie *pci = pcie->pci;
+	bool host_started = false;
+	int ret;
 
-	qcom_perst_assert(pcie, true);
-	msleep(PCIE_T_PVPERL_MS);
-	qcom_perst_assert(pcie, false);
+	if (!pcie->suspended)
+		qcom_pcie_host_deinit(&pci->pp);
+	pcie->suspended = true;
 
-	for (i = 0; i < 40; i++) {
-		if (dw_pcie_link_up(pcie->pci))
-			return 0;
-		usleep_range(5000, 5100);
-	}
+	usleep_range(10000, 11000);
 
-	return -ETIMEDOUT;
+	ret = qcom_pcie_host_init(&pci->pp);
+	if (ret)
+		goto fail;
+	host_started = true;
+
+	ret = dw_pcie_setup_rc(&pci->pp);
+	if (ret)
+		goto fail;
+
+	ret = dw_pcie_start_link(pci);
+	if (ret)
+		goto fail;
+
+	ret = dw_pcie_wait_for_link(pci);
+	if (ret)
+		goto fail;
+
+	pcie->suspended = false;
+	qcom_pcie_icc_opp_update(pcie);
+	return 0;
+
+fail:
+	if (host_started)
+		qcom_pcie_host_deinit(&pci->pp);
+	pcie->suspended = true;
+	return ret;
 }
 
 int vermeer_pcie_reset_endpoint(struct pci_dev *pci_dev)
@@ -2082,6 +2105,8 @@ int vermeer_pcie_reset_endpoint(struct pci_dev *pci_dev)
 	struct qcom_pcie_port *port;
 	struct qcom_pcie *pcie;
 	struct device *dev;
+	u16 cap, lnksta;
+	u32 ltssm;
 	int ret;
 
 	if (!pci_dev || !pci_dev->bus ||
@@ -2105,12 +2130,30 @@ int vermeer_pcie_reset_endpoint(struct pci_dev *pci_dev)
 			return -ENODEV;
 
 	mutex_lock(&vermeer_perst_lock);
-	ret = vermeer_pcie_perst_pulse(pcie);
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	ret = vermeer_pcie_resume(dev, pcie->parf);
+	if (ret) {
+		dev_err(dev,
+			"K70PCIE: Kiwi recovery cannot reclaim RC0: %d\n",
+			ret);
+		mutex_unlock(&vermeer_perst_lock);
+		return ret;
+	}
+#endif
+	ret = vermeer_pcie_reinit_rc0(pcie);
 	mutex_unlock(&vermeer_perst_lock);
-	if (ret)
-		dev_err(dev, "K70PCIE: Kiwi PERST recovery failed: %d\n", ret);
-	else
+	if (!ret) {
 		dev_info(dev, "K70PCIE: Kiwi endpoint reset over PERST\n");
+		return 0;
+	}
+
+	cap = dw_pcie_find_capability(pcie->pci, PCI_CAP_ID_EXP);
+	lnksta = cap ? dw_pcie_readw_dbi(pcie->pci, cap + PCI_EXP_LNKSTA) :
+		0xffff;
+	ltssm = readl(pcie->parf + PARF_LTSSM);
+	dev_err(dev,
+		"K70PCIE: Kiwi PERST recovery failed: %d (ltssm=%#x lnksta=%#x)\n",
+		ret, ltssm, lnksta);
 
 	return ret;
 }
