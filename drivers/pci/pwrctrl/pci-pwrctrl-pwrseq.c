@@ -4,6 +4,7 @@
  */
 
 #include <linux/device.h>
+#include <linux/delay.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/pci-pwrctrl.h>
@@ -106,8 +107,31 @@ static int pci_pwrctrl_pwrseq_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret,
 				     "Failed to register the pwrctrl wrapper\n");
 
+	platform_set_drvdata(pdev, data);
 	return 0;
 }
+
+int pci_pwrctrl_pwrseq_power_cycle(struct device *dev, unsigned int delay_ms)
+{
+	struct pci_pwrctrl_pwrseq_data *data;
+	int ret;
+
+	if (!dev)
+		return -EINVAL;
+
+	data = dev_get_drvdata(dev);
+	if (!data || !data->pwrseq)
+		return -ENODEV;
+
+	ret = pwrseq_power_off(data->pwrseq);
+	if (ret)
+		return ret;
+	if (delay_ms)
+		msleep(delay_ms);
+
+	return pwrseq_power_on(data->pwrseq);
+}
+EXPORT_SYMBOL_GPL(pci_pwrctrl_pwrseq_power_cycle);
 
 static const struct of_device_id pci_pwrctrl_pwrseq_of_match[] = {
 	{

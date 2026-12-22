@@ -2059,9 +2059,11 @@ err_pm_runtime_put:
 #ifdef CONFIG_XIAOMI_VERMEER_PCIE
 static DEFINE_MUTEX(vermeer_perst_lock);
 
-static int vermeer_pcie_reinit_rc0(struct qcom_pcie *pcie)
+static int vermeer_pcie_reinit_rc0(struct pci_dev *pci_dev,
+				   struct qcom_pcie *pcie)
 {
 	struct dw_pcie *pci = pcie->pci;
+	struct device *dev = pci->dev;
 	bool host_started = false;
 	int ret;
 
@@ -2069,6 +2071,13 @@ static int vermeer_pcie_reinit_rc0(struct qcom_pcie *pcie)
 		qcom_pcie_host_deinit(&pci->pp);
 	pcie->suspended = true;
 
+	ret = vermeer_wlan_power_cycle(pci_dev);
+	if (ret) {
+		if (ret != -ENODEV)
+			goto fail;
+		dev_warn(dev,
+			 "K70PCIE: Kiwi power sequencer unavailable, using PERST only\n");
+	}
 	usleep_range(10000, 11000);
 
 	ret = qcom_pcie_host_init(&pci->pp);
@@ -2140,7 +2149,7 @@ int vermeer_pcie_reset_endpoint(struct pci_dev *pci_dev)
 		return ret;
 	}
 #endif
-	ret = vermeer_pcie_reinit_rc0(pcie);
+	ret = vermeer_pcie_reinit_rc0(pci_dev, pcie);
 	mutex_unlock(&vermeer_perst_lock);
 	if (!ret) {
 		dev_info(dev, "K70PCIE: Kiwi endpoint reset over PERST\n");

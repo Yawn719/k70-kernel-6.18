@@ -2,7 +2,10 @@
 /* WCN7850 is behind the SM8550 RC0 downstream bridge. */
 #include <linux/mhi.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/pci.h>
+#include <linux/pci-pwrctrl.h>
+#include <linux/platform_device.h>
 #include <linux/soc/qcom/vermeer_pcie.h>
 
 static bool vermeer_wcn7850(struct device *dev)
@@ -78,3 +81,30 @@ bool vermeer_pcie_mhi_suspended(struct mhi_controller *cntrl)
 	       READ_ONCE(cntrl->dev_state) == MHI_STATE_M3;
 }
 EXPORT_SYMBOL_GPL(vermeer_pcie_mhi_suspended);
+
+int vermeer_wlan_power_cycle(struct pci_dev *pci_dev)
+{
+	struct platform_device *pwrctrl;
+	int ret;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer") || !pci_dev ||
+	    pci_dev->vendor != 0x17cb || pci_dev->device != 0x1107 ||
+	    !pci_dev->dev.of_node)
+		return -ENODEV;
+
+	pwrctrl = of_find_device_by_node(pci_dev->dev.of_node);
+	if (!pwrctrl)
+		return -ENODEV;
+
+	ret = pci_pwrctrl_pwrseq_power_cycle(&pwrctrl->dev, 100);
+	put_device(&pwrctrl->dev);
+	if (ret) {
+		dev_err(&pci_dev->dev,
+			"K70PCIE: Kiwi WLAN power cycle failed: %d\n", ret);
+		return ret;
+	}
+
+	dev_info(&pci_dev->dev, "K70PCIE: Kiwi WLAN power cycled\n");
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vermeer_wlan_power_cycle);

@@ -1026,6 +1026,86 @@ int main(void) {
 }
 """)
 
+    def test_wlan_power_cycle_helper(self):
+        root = WLAN.parents[4]
+        board = (root / 'drivers/platform/xiaomi/vermeer/pwrctrl.c').read_text()
+        start = board.index('int vermeer_wlan_power_cycle(')
+        body = board[start:board.index('\n}', start) + 2]
+        self.assertIn('pci_pwrctrl_pwrseq_power_cycle(&pwrctrl->dev, 100)', body)
+        self.assertIn('put_device(&pwrctrl->dev)', body)
+        run_c(r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <string.h>
+struct device_node { int unused; };
+struct device { struct device_node *of_node; };
+struct pci_dev { struct device dev; int vendor, device; };
+struct platform_device { struct device dev; };
+static struct device_node node;
+static struct platform_device platform_dev;
+static int vermeer = 1, present = 1, put_calls, cycle_calls;
+static int cycle_rc, cycle_delay, err_calls, info_calls;
+#define of_machine_is_compatible(s) \
+    (vermeer && !strcmp((s), "xiaomi,vermeer"))
+#define of_find_device_by_node(n) \
+    (assert((n) == &node), present ? &platform_dev : NULL)
+#define pci_pwrctrl_pwrseq_power_cycle(d, delay) \
+    (assert((d) == &platform_dev.dev), cycle_calls++, \
+     cycle_delay = (delay), cycle_rc)
+#define put_device(d) (assert((d) == &platform_dev.dev), put_calls++)
+#define dev_err(...) (err_calls++)
+#define dev_info(...) (info_calls++)
+""" + body + r"""
+static void reset_counters(void)
+{
+    put_calls = cycle_calls = err_calls = info_calls = 0;
+    cycle_delay = 0;
+    cycle_rc = 0;
+}
+
+int main(void)
+{
+    struct pci_dev pdev = { .dev = { &node }, .vendor = 0x17cb,
+                            .device = 0x1107 };
+
+    reset_counters();
+    vermeer = 0;
+    assert(vermeer_wlan_power_cycle(&pdev) == -ENODEV);
+    assert(!cycle_calls && !put_calls);
+    vermeer = 1;
+
+    reset_counters();
+    pdev.dev.of_node = NULL;
+    assert(vermeer_wlan_power_cycle(&pdev) == -ENODEV);
+    pdev.dev.of_node = &node;
+    pdev.vendor = 0;
+    assert(vermeer_wlan_power_cycle(&pdev) == -ENODEV);
+    pdev.vendor = 0x17cb;
+    pdev.device = 0;
+    assert(vermeer_wlan_power_cycle(&pdev) == -ENODEV);
+    pdev.device = 0x1107;
+    assert(!cycle_calls && !put_calls);
+
+    reset_counters();
+    present = 0;
+    assert(vermeer_wlan_power_cycle(&pdev) == -ENODEV);
+    assert(!cycle_calls && !put_calls);
+    present = 1;
+
+    reset_counters();
+    assert(!vermeer_wlan_power_cycle(&pdev));
+    assert(cycle_calls == 1 && cycle_delay == 100 && put_calls == 1);
+    assert(info_calls == 1 && !err_calls);
+
+    reset_counters();
+    cycle_rc = -EIO;
+    assert(vermeer_wlan_power_cycle(&pdev) == -EIO);
+    assert(cycle_calls == 1 && put_calls == 1);
+    assert(err_calls == 1 && !info_calls);
+}
+""")
+
     def test_runtime_pm_pairing(self):
         src = (WLAN / 'qca-wifi-host-cmn/hif/src/hif_runtime_pm.c').read_text()
         i = src.index('void hif_rtpm_start(')

@@ -51,4 +51,7 @@ void pci_pwrctrl_device_unset_ready(struct pci_pwrctrl *pwrctrl);
 int devm_pci_pwrctrl_device_set_ready(struct device *dev,
 				     struct pci_pwrctrl *pwrctrl);
 
+/* Cycle the power sequencer held by the generic PCI pwrctrl consumer. */
+int pci_pwrctrl_pwrseq_power_cycle(struct device *dev, unsigned int delay_ms);
+
 #endif /* __PCI_PWRCTRL_H__ */
