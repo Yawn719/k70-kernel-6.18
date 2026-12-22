@@ -20,6 +20,8 @@
 #include <linux/kernel.h>
 #include <linux/limits.h>
 #include <linux/init.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_pci.h>
 #include <linux/pci.h>
@@ -2053,6 +2055,67 @@ err_pm_runtime_put:
 
 	return ret;
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER_PCIE
+static DEFINE_MUTEX(vermeer_perst_lock);
+
+static int vermeer_pcie_perst_pulse(struct qcom_pcie *pcie)
+{
+	int i;
+
+	qcom_perst_assert(pcie, true);
+	msleep(PCIE_T_PVPERL_MS);
+	qcom_perst_assert(pcie, false);
+
+	for (i = 0; i < 40; i++) {
+		if (dw_pcie_link_up(pcie->pci))
+			return 0;
+		usleep_range(5000, 5100);
+	}
+
+	return -ETIMEDOUT;
+}
+
+int vermeer_pcie_reset_endpoint(struct pci_dev *pci_dev)
+{
+	struct pci_host_bridge *bridge;
+	struct qcom_pcie_port *port;
+	struct qcom_pcie *pcie;
+	struct device *dev;
+	int ret;
+
+	if (!pci_dev || !pci_dev->bus ||
+	    pci_dev->vendor != 0x17cb || pci_dev->device != 0x1107 ||
+	    pci_domain_nr(pci_dev->bus) != 0 ||
+	    !of_machine_is_compatible("xiaomi,vermeer"))
+		return -ENODEV;
+
+	bridge = pci_find_host_bridge(pci_dev->bus);
+	if (!bridge || !bridge->dev.parent)
+		return -ENODEV;
+	dev = bridge->dev.parent;
+	if (!of_device_is_compatible(dev->of_node, "qcom,pcie-sm8550"))
+		return -ENODEV;
+
+	pcie = dev_get_drvdata(dev);
+	if (!pcie || !pcie->pci || list_empty(&pcie->ports))
+		return -ENODEV;
+	list_for_each_entry(port, &pcie->ports, list)
+		if (!port->reset)
+			return -ENODEV;
+
+	mutex_lock(&vermeer_perst_lock);
+	ret = vermeer_pcie_perst_pulse(pcie);
+	mutex_unlock(&vermeer_perst_lock);
+	if (ret)
+		dev_err(dev, "K70PCIE: Kiwi PERST recovery failed: %d\n", ret);
+	else
+		dev_info(dev, "K70PCIE: Kiwi endpoint reset over PERST\n");
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_reset_endpoint);
+#endif
 
 #ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
 static bool qcom_pcie_vermeer_m3(struct device *dev)

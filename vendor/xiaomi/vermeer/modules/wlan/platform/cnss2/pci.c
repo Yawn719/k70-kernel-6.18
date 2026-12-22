@@ -1842,6 +1842,25 @@ int cnss_suspend_pci_link(struct cnss_pci_data *pci_priv)
 			cnss_pr_err("Failed to set D3Hot, err =  %d\n", ret);
 	}
 
+	/*
+	 * MHI power-down deliberately leaves the endpoint in RDDM. With the
+	 * DesignWare host kept powered, only PERST returns a crashed Kiwi to PBL
+	 * so the recovery worker can start MHI again.
+	 */
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_PCIE) &&
+	    pci_priv->device_id == KIWI_DEVICE_ID &&
+	    of_machine_is_compatible("xiaomi,vermeer") &&
+	    pci_priv->plat_priv &&
+	    test_bit(CNSS_DRIVER_RECOVERY,
+		     &pci_priv->plat_priv->driver_state)) {
+		ret = vermeer_pcie_reset_endpoint(pci_priv->pci_dev);
+		if (ret) {
+			cnss_pr_err("Failed to reset Kiwi endpoint, err = %d\n",
+				    ret);
+			goto out;
+		}
+	}
+
 	/* Always do PCIe L2 suspend during power off/PCIe link recovery */
 	pci_priv->drv_connected_last = 0;
 
@@ -4826,6 +4845,12 @@ static int cnss_pci_suspend(struct device *dev)
 	if (!plat_priv)
 		goto out;
 
+	/* Recovery owns the endpoint and must finish before system suspend. */
+	if (test_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state)) {
+		ret = -EAGAIN;
+		goto out;
+	}
+
 	if (!cnss_is_device_powered_on(plat_priv))
 		goto out;
 
@@ -4913,6 +4938,10 @@ static int cnss_pci_resume(struct device *dev)
 
 	plat_priv = pci_priv->plat_priv;
 	if (!plat_priv)
+		goto out;
+
+	/* A failed suspend callback must not race an active recovery. */
+	if (test_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state))
 		goto out;
 
 	if (pci_priv->pci_link_down_ind)

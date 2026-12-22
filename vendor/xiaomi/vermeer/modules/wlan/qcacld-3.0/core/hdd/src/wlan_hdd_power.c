@@ -2908,6 +2908,17 @@ int wlan_hdd_cfg80211_suspend_wlan(struct wiphy *wiphy,
 	int errno;
 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
 
+	if (!hdd_ctx) {
+		hdd_err_rl("hdd context is null");
+		return -ENODEV;
+	}
+
+	/* If Wifi is off or a recovery left the host closed, allow suspend. */
+	if (hdd_ctx->driver_status != DRIVER_MODULES_ENABLED) {
+		hdd_debug("Driver Modules not Enabled ");
+		return 0;
+	}
+
 	errno = wlan_hdd_validate_context(hdd_ctx);
 	if (0 != errno) {
 		if (pld_is_low_power_mode(hdd_ctx->parent_dev))

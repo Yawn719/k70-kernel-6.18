@@ -59,6 +59,55 @@ int main(void)
                            input=test, text=True, check=True)
             subprocess.run([exe], check=True)
 
+    def test_pcie_perst_recovery(self):
+        src = (ROOT / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
+        start = src.index('static int vermeer_pcie_perst_pulse(')
+        helper = src[start:src.index('\n}', start) + 2]
+        self.assertIn('int vermeer_pcie_reset_endpoint(', src)
+        self.assertIn('pci_dev->vendor != 0x17cb', src)
+        self.assertIn('pci_dev->device != 0x1107', src)
+        self.assertIn('pci_domain_nr(pci_dev->bus) != 0', src)
+        self.assertIn('pci_find_host_bridge(pci_dev->bus)', src)
+        self.assertIn('vermeer_pcie_perst_pulse(pcie)', src)
+        test = r"""
+#include <assert.h>
+#include <errno.h>
+struct qcom_pcie { int pci; };
+static int step, link_ok, checks;
+#define PCIE_T_PVPERL_MS 100
+#define qcom_perst_assert(pcie, value) do { \
+    assert((pcie)->pci == 0); \
+    assert((value) == (step == 0 ? 1 : step == 2 ? 0 : -1)); \
+    step++; \
+} while (0)
+#define msleep(ms) do { assert((ms) == 100 && step == 1); step++; } while (0)
+#define dw_pcie_link_up(pci) (assert((pci) == 0), checks++, link_ok)
+#define usleep_range(min, max) do { \
+    assert((min) == 5000 && (max) == 5100); \
+    step++; \
+} while (0)
+""" + helper + r"""
+int main(void)
+{
+    struct qcom_pcie pcie = {0};
+
+    step = checks = 0;
+    link_ok = 1;
+    assert(vermeer_pcie_perst_pulse(&pcie) == 0);
+    assert(step == 3 && checks == 1);
+
+    step = checks = 0;
+    link_ok = 0;
+    assert(vermeer_pcie_perst_pulse(&pcie) == -ETIMEDOUT);
+    assert(step == 43 && checks == 40);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'perst'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=test, text=True, check=True)
+            subprocess.run([exe], check=True)
+
     def test_retained_phases(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/suspend.c').read_text()
         helper = src[src.index('#define VERMEER_PM_MAGIC'):src.index('static void vermeer_suspend_resume')]

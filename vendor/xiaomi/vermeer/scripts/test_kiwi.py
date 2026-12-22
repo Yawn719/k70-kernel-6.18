@@ -17,6 +17,108 @@ def run_c(source, *flags):
 
 
 class Kiwi(unittest.TestCase):
+    def test_kiwi_endpoint_recovery_reset(self):
+        src = (WLAN / 'platform/cnss2/pci.c').read_text()
+        start = src.index('int cnss_suspend_pci_link(')
+        body = src[start:src.index('\n}', start) + 2]
+        self.assertIn('vermeer_pcie_reset_endpoint(pci_priv->pci_dev)', body)
+        self.assertIn('CNSS_DRIVER_RECOVERY', body)
+        self.assertLess(body.index('pci_set_power_state'),
+                        body.index('vermeer_pcie_reset_endpoint'))
+        self.assertLess(body.index('vermeer_pcie_reset_endpoint'),
+                        body.index('cnss_set_pci_link(pci_priv, PCI_LINK_DOWN)'))
+
+        start = src.index('static int cnss_pci_suspend(')
+        body = src[start:src.index('\n}', start) + 2]
+        self.assertIn('CNSS_DRIVER_RECOVERY', body)
+        self.assertLess(body.index('CNSS_DRIVER_RECOVERY'),
+                        body.index('cnss_pci_suspend_driver('))
+        start = src.index('static int cnss_pci_resume(')
+        body = src[start:src.index('\n}', start) + 2]
+        self.assertIn('CNSS_DRIVER_RECOVERY', body)
+        self.assertLess(body.index('CNSS_DRIVER_RECOVERY'),
+                        body.index('cnss_pci_resume_bus('))
+
+    def test_cfg80211_closed_suspend(self):
+        src = (WLAN / 'qcacld-3.0/core/hdd/src/wlan_hdd_power.c').read_text()
+        start = src.index('int wlan_hdd_cfg80211_suspend_wlan(')
+        body = src[start:src.index('\n}', start) + 2]
+        run_c(r"""
+#include <assert.h>
+#include <errno.h>
+#include <stddef.h>
+#include <stdbool.h>
+struct device { int unused; };
+struct wiphy { struct device dev; };
+struct cfg80211_wowlan { int unused; };
+struct hdd_context {
+    int driver_status;
+    struct device *parent_dev;
+};
+struct osif_psoc_sync { int unused; };
+enum {
+    DRIVER_MODULES_UNINITIALIZED,
+    DRIVER_MODULES_ENABLED,
+    DRIVER_MODULES_CLOSED,
+};
+static struct hdd_context ctx;
+static struct wiphy phy;
+static int validate_rc, start_rc, inner_rc;
+static int validate_calls, stop_calls, start_calls, inner_calls, sync_stop_calls;
+#define wiphy_priv(w) ((w) == &phy ? &ctx : NULL)
+#define wiphy_dev(w) (&(w)->dev)
+#define hdd_err_rl(...)
+#define hdd_debug(...)
+#define wlan_hdd_validate_context(c) (validate_calls++, validate_rc)
+#define pld_is_low_power_mode(d) false
+#define hdd_psoc_idle_timer_stop(c) (stop_calls++)
+#define osif_psoc_sync_op_start(d, s) (start_calls++, *(s) = (void *)1, start_rc)
+#define _wlan_hdd_cfg80211_suspend_wlan(w, wow) (inner_calls++, inner_rc)
+#define osif_psoc_sync_op_stop(s) (sync_stop_calls++)
+""" + body + r"""
+int main(void)
+{
+    assert(wlan_hdd_cfg80211_suspend_wlan(NULL, NULL) == -ENODEV);
+
+    ctx.driver_status = DRIVER_MODULES_CLOSED;
+    assert(!wlan_hdd_cfg80211_suspend_wlan(&phy, NULL));
+    assert(!validate_calls && !stop_calls && !start_calls &&
+           !inner_calls && !sync_stop_calls);
+
+    ctx.driver_status = DRIVER_MODULES_UNINITIALIZED;
+    assert(!wlan_hdd_cfg80211_suspend_wlan(&phy, NULL));
+    assert(!validate_calls && !stop_calls && !start_calls &&
+           !inner_calls && !sync_stop_calls);
+
+    ctx.driver_status = DRIVER_MODULES_ENABLED;
+    validate_rc = 0;
+    start_rc = 0;
+    inner_rc = 0;
+    assert(!wlan_hdd_cfg80211_suspend_wlan(&phy, NULL));
+    assert(validate_calls == 1 && stop_calls == 1 && start_calls == 1 &&
+           inner_calls == 1 && sync_stop_calls == 1);
+
+    validate_calls = stop_calls = start_calls = inner_calls = sync_stop_calls = 0;
+    validate_rc = -EAGAIN;
+    assert(wlan_hdd_cfg80211_suspend_wlan(&phy, NULL) == -EAGAIN);
+    assert(validate_calls == 1 && !stop_calls && !start_calls);
+
+    validate_calls = stop_calls = start_calls = inner_calls = sync_stop_calls = 0;
+    validate_rc = 0;
+    start_rc = -EBUSY;
+    assert(wlan_hdd_cfg80211_suspend_wlan(&phy, NULL) == -EBUSY);
+    assert(validate_calls == 1 && stop_calls == 1 && start_calls == 1 &&
+           !inner_calls && !sync_stop_calls);
+
+    validate_calls = stop_calls = start_calls = inner_calls = sync_stop_calls = 0;
+    start_rc = 0;
+    inner_rc = -EAGAIN;
+    assert(wlan_hdd_cfg80211_suspend_wlan(&phy, NULL) == -EAGAIN);
+    assert(validate_calls == 1 && stop_calls == 1 && start_calls == 1 &&
+           inner_calls == 1 && sync_stop_calls == 1);
+}
+""")
+
     def test_tsf_resume_state(self):
         src = (WLAN / 'qcacld-3.0/core/hdd/src/wlan_hdd_tsf.c').read_text()
         start = src.index('void hdd_restart_tsf_sync_post_wlan_resume(')

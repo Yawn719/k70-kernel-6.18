@@ -2,6 +2,7 @@
 #ifndef _SOC_QCOM_VERMEER_PCIE_H
 #define _SOC_QCOM_VERMEER_PCIE_H
 
+#include <linux/errno.h>
 #include <linux/types.h>
 
 struct device;
@@ -28,6 +29,7 @@ bool vermeer_pcie_mhi_suspended(struct mhi_controller *cntrl);
 bool qcom_pcie_host_ready(struct device *controller, struct pci_host_bridge *bridge);
 bool vermeer_pcie_defer_power(struct device *dev);
 struct pci_dev *vermeer_pcie_rescan_bridge(struct device *dev);
+int vermeer_pcie_reset_endpoint(struct pci_dev *pci_dev);
 bool vermeer_wlan_in_system_sleep(void);
 void vermeer_wlan_set_system_sleep(bool active);
 #else
@@ -39,6 +41,10 @@ static inline bool vermeer_pcie_defer_power(struct device *dev) { return false; 
 static inline struct pci_dev *vermeer_pcie_rescan_bridge(struct device *dev)
 {
 	return NULL;
+}
+static inline int vermeer_pcie_reset_endpoint(struct pci_dev *pci_dev)
+{
+	return -EOPNOTSUPP;
 }
 static inline bool vermeer_wlan_in_system_sleep(void) { return false; }
 static inline void vermeer_wlan_set_system_sleep(bool active) { }
