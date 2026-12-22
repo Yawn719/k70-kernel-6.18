@@ -4019,11 +4019,10 @@ retry:
 		if (ret == -EAGAIN && retry++ < POWER_ON_RETRY_MAX_TIMES) {
 			cnss_power_off_device(plat_priv);
 			/* Force toggle BT_EN GPIO low */
-			if (retry == POWER_ON_RETRY_MAX_TIMES) {
+			if (retry == POWER_ON_RETRY_MAX_TIMES && bt_en_gpio >= 0) {
 				cnss_pr_dbg("Retry #%d. Set BT_EN GPIO(%u) low\n",
 					    retry, bt_en_gpio);
-				if (bt_en_gpio >= 0)
-					gpio_direction_output(bt_en_gpio, 0);
+				gpio_direction_output(bt_en_gpio, 0);
 				cnss_pr_dbg("BT_EN GPIO val: %d\n",
 					    gpio_get_value(bt_en_gpio));
 			}
@@ -4034,8 +4033,9 @@ retry:
 			msleep(POWER_ON_RETRY_DELAY_MS * retry);
 			goto retry;
 		}
-		/* Assert when it reaches maximum retries */
-		CNSS_ASSERT(0);
+		/* A failed Kiwi restart is reported to the recovery worker. */
+		if (!plat_priv->kiwi_restarting)
+			CNSS_ASSERT(0);
 		goto power_off;
 	}
 
@@ -4050,7 +4050,8 @@ power_on_done:
 		if (!test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state) &&
 		    !pci_priv->pci_link_down_ind && timeout) {
 			if (test_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state)) {
-				CNSS_ASSERT(0);
+				if (!plat_priv->kiwi_restarting)
+					CNSS_ASSERT(0);
 				mhi_force_power_off = true;
 			} else {
 				/* Start recovery directly for MHI start failures */

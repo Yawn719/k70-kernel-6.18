@@ -7,6 +7,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/skbuff.h>
+#include <linux/soc/qcom/vermeer_pcie.h>
 #include <net/sock.h>
 
 #include "qrtr.h"
@@ -168,6 +169,10 @@ static int __maybe_unused qcom_mhi_qrtr_pm_suspend_late(struct device *dev)
 	struct mhi_device *mhi_dev = container_of(dev, struct mhi_device, dev);
 	enum mhi_state state;
 
+	/* Do not read MHISTATUS after CNSS put the endpoint in D3hot. */
+	if (vermeer_pcie_mhi_suspended(mhi_dev->mhi_cntrl))
+		return 0;
+
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*
 	 * If the device is in suspend state, then no need for the
@@ -186,6 +191,10 @@ static int __maybe_unused qcom_mhi_qrtr_pm_resume_early(struct device *dev)
 	struct mhi_device *mhi_dev = container_of(dev, struct mhi_device, dev);
 	enum mhi_state state;
 	int rc;
+
+	/* Do not read MHISTATUS after CNSS put the endpoint in D3hot. */
+	if (vermeer_pcie_mhi_suspended(mhi_dev->mhi_cntrl))
+		return 0;
 
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*

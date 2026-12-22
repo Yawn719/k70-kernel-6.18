@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* WCN7850 is behind the SM8550 RC0 downstream bridge. */
+#include <linux/mhi.h>
 #include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/soc/qcom/vermeer_pcie.h>
@@ -44,3 +45,22 @@ struct pci_dev *vermeer_pcie_rescan_bridge(struct device *dev)
 
 	return NULL;
 }
+
+/*
+ * CNSS suspends MHI before disabling the PCI endpoint. By suspend_late
+ * MHISTATUS may already be inaccessible. MHI records M3 under pm_lock
+ * before waking the suspend waiter and CNSS resumes after resume_early.
+ */
+bool vermeer_pcie_mhi_suspended(struct mhi_controller *cntrl)
+{
+	struct device *dev = cntrl->cntrl_dev;
+	struct pci_dev *pdev;
+
+	if (!dev_is_pci(dev) || !of_machine_is_compatible("xiaomi,vermeer"))
+		return false;
+
+	pdev = to_pci_dev(dev);
+	return pdev->vendor == 0x17cb && pdev->device == 0x1107 &&
+	       READ_ONCE(cntrl->dev_state) == MHI_STATE_M3;
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_mhi_suspended);

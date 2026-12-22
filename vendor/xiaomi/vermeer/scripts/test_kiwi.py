@@ -468,34 +468,131 @@ int main(void) {
         run_c(code, '-DEXPECT_BOARD=0')
         run_c(code, '-DEXPECT_BOARD=1', '-DCONFIG_XIAOMI_VERMEER', '-DQCA_WIFI_KIWI_V2')
 
-    def test_idle_restart_failure(self):
-        src = (WLAN / 'platform/cnss2/main.c').read_text()
-        start = src.index('if (!plat_priv->recovery_enabled)', src.index('void cnss_recovery_handler('))
+    def test_kiwi_recovery(self):
+        base = WLAN / 'platform/cnss2'
+        src = (base / 'main.c').read_text()
+        hdr = (base / 'main.h').read_text()
+        i = hdr.index('enum cnss_driver_state {')
+
+        def function(signature):
+            start = src.index(signature)
+            return src[start:src.index('\n}', start)+2] + '\n'
+
         run_c(r"""
 #include <assert.h>
+#include <stdbool.h>
 #include <errno.h>
-struct platform {
-    int recovery_enabled, pwrseq_managed, driver_state, power_up_error, power_up_complete;
-};
+#define BIT(b) (1UL << (b))
+#define test_bit(b,p) (!!(*(p) & BIT(b)))
+#define set_bit(b,p) (*(p) |= BIT(b))
+#define clear_bit(b,p) (*(p) &= ~BIT(b))
+#define READ_ONCE(a) (a)
 #define cnss_pr_err(...)
-#define cnss_bus_dev_shutdown(p) (++step)
-#define cnss_bus_dev_ramdump(p) assert(++step == 2)
-#define test_bit(b,p) (*(p) & 1)
-#define clear_bit(b,p) (*(p) &= ~2)
-#define complete_all(p) do { assert(step == 2 && plat_priv->power_up_error == -EIO); ++*(p); } while (0)
-int step;
-void fail(struct platform *plat_priv) {
-""" + src[start:src.index('\n\t}', start)+3] + r"""
-}
+#define cnss_pr_dbg(...)
+#define __pm_relax(ws) (++relaxed)
+#define complete_all(p) (++*(p))
+#define cnss_timer_delete(t) (++cancelled)
+#define cnss_bus_dev_shutdown(p) shutdown_bus()
+#define cnss_bus_dev_ramdump(p) (++dumps)
+#define cnss_bus_dev_powerup(p) (++starts, power_error)
+#define msleep(ms) do { if (unloading) set_bit(CNSS_DRIVER_UNLOADING, &plat_priv->driver_state); } while (0)
+int shutdowns, dumps, starts, shutdown_error, power_error, relaxed, cancelled, unloading;
+static int shutdown_bus(void) { ++shutdowns; return shutdown_error; }
+struct cnss_plat_data {
+    unsigned long driver_state;
+    int pwrseq_managed, recovery_enabled, kiwi_recovery_used, kiwi_restarting;
+    int pm_suspend_in_progress, power_up_error, power_up_complete, recovery_complete;
+};
+enum cnss_recovery_reason { CNSS_REASON_RDDM, CNSS_REASON_FATAL_ERROR, CNSS_REASON_TIMEOUT };
+""" + hdr[i:hdr.index('};', i)+2] + '\n' +
+              function('static void cnss_kiwi_recovery_failed(') +
+              function('static void cnss_kiwi_abort_restart(') +
+              function('static bool cnss_kiwi_can_restart(') +
+              function('void cnss_recovery_handler(') + r"""
 int main(void) {
-    for (int i = 0; i < 4; ++i) {
-        struct platform p = {0, i >> 1, 2 | (i & 1)};
-        step = 0;
-        fail(&p);
-        assert(step == 2 && p.driver_state == (i & 1));
+    unsigned long ready = BIT(CNSS_DRIVER_REGISTER) | BIT(CNSS_DRIVER_REGISTERED) |
+                          BIT(CNSS_DRIVER_PROBED) | BIT(CNSS_FW_READY);
+    struct cnss_plat_data p = {ready, 1, 1};
+    assert(cnss_kiwi_can_restart(&p, CNSS_REASON_RDDM));
+    assert(cnss_kiwi_can_restart(&p, CNSS_REASON_FATAL_ERROR));
+    assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_TIMEOUT));
+    int blocked[] = {CNSS_DRIVER_PROBED, CNSS_FW_READY, CNSS_DRIVER_REGISTER,
+        CNSS_DRIVER_REGISTERED, CNSS_DRIVER_LOADING, CNSS_DRIVER_UNLOADING,
+        CNSS_DRIVER_IDLE_RESTART, CNSS_DRIVER_IDLE_SHUTDOWN, CNSS_IN_SUSPEND_RESUME,
+        CNSS_IN_REBOOT, CNSS_IN_COLD_BOOT_CAL, CNSS_FW_BOOT_RECOVERY};
+    for (unsigned i = 0; i < sizeof(blocked)/sizeof(*blocked); i++) {
+        p.driver_state = ready ^ BIT(blocked[i]);
+        assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_RDDM));
+    }
+    for (int i = 0; i < 4; i++) {
+        p = (struct cnss_plat_data){(i & 1) ? BIT(CNSS_DRIVER_IDLE_RESTART) : 0, i >> 1};
+        cnss_recovery_handler(&p);
         assert(p.power_up_complete == (i == 3));
         assert(p.power_up_error == (i == 3 ? -EIO : 0));
+        assert(!test_bit(CNSS_DRIVER_RECOVERY, &p.driver_state) && !starts);
     }
+    for (int i = 0; i < 4; i++) {
+        p = (struct cnss_plat_data){ready, 1, 1, 1, 1};
+        assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_RDDM));
+        relaxed = starts = shutdowns = dumps = 0;
+        shutdown_error = i == 0 ? -EBUSY : 0;
+        unloading = i == 1;
+        power_error = i == 2 ? -EIO : 0;
+        cnss_recovery_handler(&p);
+        assert(shutdowns == 1 && dumps == 1 && starts == (i >= 2));
+        if (i == 3) {
+            assert(p.kiwi_restarting && !p.recovery_complete && !relaxed);
+            cnss_kiwi_abort_restart(&p, -ETIMEDOUT);
+            assert(shutdowns == 2 && cancelled == 1);
+        }
+        assert(!test_bit(CNSS_DRIVER_RECOVERY, &p.driver_state));
+        assert(!test_bit(CNSS_FW_BOOT_RECOVERY, &p.driver_state));
+        assert(!p.kiwi_restarting && p.recovery_complete == 1 && relaxed == 1);
+        assert(p.power_up_error == ((int[]){-EBUSY, -ESHUTDOWN, -EIO, -ETIMEDOUT})[i]);
+    }
+}
+""")
+
+    def test_peer_delete_order(self):
+        dp = WLAN / 'qca-wifi-host-cmn/dp/wifi3.0'
+        hdr = (dp / 'dp_peer.h').read_text()
+        types = (dp / 'dp_types.h').read_text()
+        start = types.index('enum dp_peer_state {')
+        i = hdr.index('static inline void dp_peer_mark_deleting(')
+        j = hdr.index('\n}', hdr.index('\ndp_peer_update_state(', i))
+        run_c(r"""
+#include <assert.h>
+#include <stdint.h>
+#define qdf_spin_lock_bh(p) assert(++*(p) == 1)
+#define qdf_spin_unlock_bh(p) assert(--*(p) == 0)
+#define IS_MLO_DP_MLD_PEER(p) ((p)->mld)
+#define DP_PEER_STATE_ASSERT(p,s,cond) assert(cond)
+#define dp_info(...)
+#define dp_alert(...) assert(0)
+struct dp_soc;
+struct dp_peer { int peer_state, peer_state_lock, sta_self_peer, mld; };
+""" + types[start:types.index('};', start)+2] + '\n' + hdr[i:j+2] + r"""
+int main(void) {
+    for (int mapped = 0; mapped <= 1; mapped++) {
+        struct dp_peer p = {mapped ? DP_PEER_STATE_ACTIVE : DP_PEER_STATE_INIT};
+        dp_peer_mark_deleting(&p);
+        assert(p.peer_state == DP_PEER_STATE_LOGICAL_DELETE);
+        if (mapped) {
+            dp_peer_update_state(0, &p, DP_PEER_STATE_ACTIVE);
+            assert(p.peer_state == DP_PEER_STATE_LOGICAL_DELETE);
+            dp_peer_update_state(0, &p, DP_PEER_STATE_INACTIVE);
+            dp_peer_mark_deleting(&p);
+            assert(p.peer_state == DP_PEER_STATE_INACTIVE);
+        }
+        dp_peer_update_state(0, &p, DP_PEER_STATE_FREED);
+        assert(!p.peer_state_lock);
+    }
+    struct dp_peer self = {DP_PEER_STATE_INIT, 0, 1, 0};
+    dp_peer_mark_deleting(&self);
+    dp_peer_update_state(0, &self, DP_PEER_STATE_FREED);
+    struct dp_peer mld = {DP_PEER_STATE_ACTIVE, 0, 0, 1};
+    dp_peer_mark_deleting(&mld);
+    dp_peer_update_state(0, &mld, DP_PEER_STATE_INACTIVE);
 }
 """)
 
@@ -538,5 +635,93 @@ int main(void) {
     dp_rx_tm_thread_napi_deinit(&t);
     dp_rx_tm_thread_napi_deinit(&t);
     assert(step == 5 && !t.netdev);
+}
+""")
+
+    def test_qrtr_m3_callbacks(self):
+        root = WLAN.parents[4]
+        board = (root / 'drivers/platform/xiaomi/vermeer/pwrctrl.c').read_text()
+        qrtr = (root / 'net/qrtr/mhi.c').read_text()
+        i = board.index('bool vermeer_pcie_mhi_suspended(')
+        j = qrtr.index('static int __maybe_unused qcom_mhi_qrtr_pm_suspend_late(')
+        end = qrtr.index('\n}', qrtr.index('qcom_mhi_qrtr_pm_resume_early(', j))
+        run_c(r"""
+#include <stdbool.h>
+#include <assert.h>
+#include <string.h>
+enum mhi_state { MHI_STATE_M0, MHI_STATE_M3 };
+struct device { int pci; };
+struct pci_dev { struct device dev; int vendor, device; };
+struct mhi_controller { struct device *cntrl_dev; enum mhi_state dev_state; };
+struct mhi_device { struct device dev; struct mhi_controller *mhi_cntrl; };
+int vermeer, reads, stops, starts, queues;
+#define __maybe_unused
+#define container_of(p,t,m) ((t *)(p))
+#define dev_is_pci(d) ((d)->pci)
+#define to_pci_dev(d) ((struct pci_dev *)(d))
+#define of_machine_is_compatible(s) (vermeer && !strcmp(s,"xiaomi,vermeer"))
+#define READ_ONCE(x) (x)
+#define mhi_get_mhi_state(c) (++reads, MHI_STATE_M0)
+#define mhi_unprepare_from_transfer(d) (++stops)
+#define mhi_prepare_for_transfer(d) (++starts, 0)
+#define qcom_mhi_qrtr_queue_dl_buffers(d) (++queues, 0)
+#define dev_err(...)
+""" + board[i:board.index('\n}', i)+2] + '\n' + qrtr[j:end+2] + r"""
+int main(void) {
+    for (int flags = 0; flags < 32; flags++) {
+        vermeer = flags & 1;
+        struct pci_dev pci = {{flags & 2}, flags & 4 ? 0x17cb : 0, flags & 8 ? 0x1107 : 0};
+        struct mhi_controller ctrl = {&pci.dev, flags & 16 ? MHI_STATE_M3 : MHI_STATE_M0};
+        struct mhi_device mhi = {{0}, &ctrl};
+        reads = stops = starts = queues = 0;
+        assert(!qcom_mhi_qrtr_pm_suspend_late(&mhi.dev));
+        assert(!qcom_mhi_qrtr_pm_resume_early(&mhi.dev));
+        int expected = flags != 31;
+        assert(reads == 2 * expected && stops == expected);
+        assert(starts == expected && queues == expected);
+    }
+}
+""")
+
+    def test_runtime_pm_pairing(self):
+        src = (WLAN / 'qca-wifi-host-cmn/hif/src/hif_runtime_pm.c').read_text()
+        i = src.index('void hif_rtpm_start(')
+        end = src.index('\n}', src.index('void hif_rtpm_stop(', i))
+        run_c(r"""
+#include <stdint.h>
+#include <assert.h>
+struct hif_softc { struct { int runtime_pm_delay; } hif_config; };
+struct pm { int enable_rpm, pm_state, cfg_delay, delay; } ctx, *gp_hif_rtpm_ctx = &ctx;
+static int starts, stops, mode_id, single;
+#define hif_get_conparam(s) mode_id
+#define pld_is_one_msi(d) single
+#define QDF_GLOBAL_FTM_MODE 1
+#define QDF_GLOBAL_MONITOR_MODE 2
+#define QDF_IS_EPPING_ENABLED(m) ((m) == 3)
+#define hif_info_high(...)
+#define hif_info(...)
+#define HIF_RTPM_STATE_ON 1
+#define HIF_RTPM_STATE_NONE 0
+#define qdf_atomic_read(p) (*(p))
+#define qdf_atomic_set(p,v) (*(p) = (v))
+#define hif_rtpm_init(dev,delay) do { assert((delay) == 500); starts++; } while (0)
+#define hif_rtpm_exit(dev) (++stops)
+#define hif_rtpm_debugfs_create()
+#define hif_rtpm_debugfs_remove()
+#define hif_rtpm_sync_resume()
+""" + src[i:end+2] + r"""
+int main(void) {
+    struct hif_softc scn = {{500}};
+    for (int i = 0; i < 16; ++i) {
+        mode_id = i >> 2;
+        single = i & 2;
+        ctx.enable_rpm = i & 1;
+        starts = stops = 0;
+        hif_rtpm_start(&scn);
+        assert(starts == (i == 1));
+        hif_rtpm_stop(&scn);
+        hif_rtpm_stop(&scn);
+        assert(starts == stops && !ctx.pm_state);
+    }
 }
 """)

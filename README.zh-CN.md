@@ -327,7 +327,11 @@ Vermeer 使用 PCI pwrseq 管理 Kiwi v2 供电时，接口创建后应见 `boot
 
 冷启动后测试首次开启、扫描和联网，再关闭 Wi-Fi，等待一分钟后重新开启。关闭期间 `last=accepted` 可能保留上次开启的结果。用 `cmd wifi status` 核对系统开关，用 `cat /sys/class/net/wlan0/operstate` 核对链路。内核日志中 `psoc idle timer is disabled` 表示本次未启动空闲关机计时器。重开后检查新的 `ON accepted`、扫描结果、关联和 Wi-Fi 网络的 `VALIDATED` 标记。保留固件可能增加 Wi-Fi 关闭时的待机耗电，需单独测量。
 
-待机测试时关闭热点、拔掉 USB，在 WPA2 和 WPA3 网络上分别测量空闲耗电、定向消息到达时间和热点短暂中断后的重连时间。对比唤醒前后的启动 ID、`/sys/power/suspend_stats/` 和中断计数。
+在 OS4.0.2.0.XNKCNXM 的匹配 vendor 上，`vermeer-wifi-hal` 的 `Kiwi vendor HAL table installed` 表示原厂接口表已加载。若显示 `nl80211 HAL initialized`，当前使用兼容实现。分开检查 `enableLinkLayerStatsCollection`、`getBackgroundScanCapabilities`、`getApfPacketFilterCapabilities` 和 `enableNdOffload` 的返回值。原厂接口存在仍需驱动、固件和当前接口模式支持。
+
+保留固件时，分别记录连接状态及关闭 Wi-Fi 后 `/sys/class/net/wlan0/device/power/` 下的 `control`、`runtime_status` 和 `runtime_suspended_time`。观察计数变化，读取 ADB 本身可能唤醒系统。另查 `dmesg` 的 `Kiwi recovery starting`、`Kiwi recovery completed after host reinit` 和 `Kiwi recovery stopped`，完成后还需检查扫描、重连和网络验证。无需主动触发固件断言。
+
+待机测试时关闭热点、拔掉 USB，在 WPA2 和 WPA3 网络上分别测量空闲耗电、定向消息到达时间和热点短暂中断后的重连时间。对比唤醒前后的启动 ID、`/sys/power/suspend_stats/` 和中断计数。用同一 ROM、网络、信号和屏幕状态做等时长对照，记录电量计 `charge_counter` 差值和实际离线时长。排除充电、重启和持续 ADB 轮询的样本。
 
 ### WALT 调频与选核
 

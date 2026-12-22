@@ -87,7 +87,37 @@ static void check(int err, int deadline, int result, int sleeps,
     assert(ticks == sleeps && on == requests && off == rollbacks);
     assert(opens == closes && opens == on + off);
 }
+static int FakeInit(void **table) {
+    for (size_t i = 0; i < kWifiHalFnSlots; ++i)
+        table[i] = reinterpret_cast<void *>(&FakeInit);
+    table[0x40 / 8] = nullptr; // optional slot
+    return 0;
+}
+static int MissingApf(void **table) {
+    FakeInit(table);
+    table[0x2b0 / 8] = nullptr;
+    return 0;
+}
+static int FailedInit(void **table) {
+    FakeInit(table);
+    return -1;
+}
+static void check_table() {
+    void *table[kWifiHalFnSlots] = {};
+    assert(!InstallKiwiTable(table, nullptr));
+    assert(!InstallKiwiTable(table, MissingApf));
+    assert(!InstallKiwiTable(table, FailedInit));
+    for (void *entry : table) assert(!entry);
+    assert(InstallKiwiTable(table, FakeInit));
+    for (size_t i = 0; i < kWifiHalFnSlots; ++i) {
+        void *expected = i == 0x40 / 8 ? reinterpret_cast<void *>(&HalStubNotSupported)
+                                       : reinterpret_cast<void *>(&FakeInit);
+        assert(table[i] == expected);
+    }
+}
+
 int main() {
+    check_table();
     busy_ticks = 100;
     check(EAGAIN, 0, -1, 100, 100, 0); // stale wlan0 while shutdown stays busy
     busy_ticks = 99;
@@ -103,3 +133,23 @@ int main() {
 }
 """)
             subprocess.run([exe], check=True, timeout=5)
+
+    def test_rom_pair(self):
+        import hashlib
+        from unittest.mock import patch
+        import overlay
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        with patch.object(overlay, "KIWI_SERVICE_SHA", digest(b"service")), \
+             patch.object(overlay, "KIWI_HAL_SHA", digest(b"library")), \
+             patch.object(overlay, "read_vendor_file") as read:
+            self.assertIsNone(overlay.kiwi_backend(None))
+            read.assert_not_called()
+            read.side_effect = [b"other"]
+            self.assertIsNone(overlay.kiwi_backend("image"))
+            read.side_effect = [b"service", b"mismatch"]
+            self.assertIsNone(overlay.kiwi_backend("image"))
+            read.side_effect = [b"service", b"library"]
+            self.assertEqual(overlay.kiwi_backend("image"), b"library")

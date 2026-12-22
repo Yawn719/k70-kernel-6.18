@@ -12,7 +12,7 @@ STUBS = (
     ("libc.so", "LIBC", (
         "__cxa_finalize", "__cxa_atexit", "__register_atfork",
         "if_nametoindex", "usleep", "calloc", "malloc", "free",
-        "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock",
+        "pthread_once", "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock",
         "pthread_mutex_destroy", "socket", "setsockopt", "bind", "__errno",
         "open", "close", "pipe2", "write", "read", "poll", "snprintf", "strlen",
         "memcpy", "memset", "strcmp", "sendto", "recv",
@@ -21,7 +21,7 @@ STUBS = (
     ("liblog.so", "", ("__android_log_print",)),
     ("libc++.so", "", ("_ZdlPv",)),
     ("libm.so", "", ("__vermeer_stub_m",)),
-    ("libdl.so", "", ("__vermeer_stub_dl",)),
+    ("libdl.so", "LIBC", ("dlopen", "dlsym", "dlclose", "dlerror")),
 )
 
 REQUIRED_EXPORTS = (

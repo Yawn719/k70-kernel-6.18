@@ -639,6 +639,8 @@ struct cnss_plat_data {
 	unsigned long device_id;
 	enum cnss_driver_status driver_status;
 	u32 recovery_count;
+	bool kiwi_recovery_used;
+	bool kiwi_restarting;
 	u8 recovery_enabled;
 	u8 recovery_pcss_enabled;
 	u8 hds_enabled;

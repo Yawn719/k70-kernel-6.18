@@ -2649,6 +2649,25 @@ void dp_peer_rx_bufq_resources_deinit(struct dp_txrx_peer *txrx_peer)
 }
 #endif
 
+/*
+ * Without host AST, teardown does not issue LOGICAL_DELETE. Publish it
+ * before removing the hash reference, even if the first map is still
+ * pending. STA self peers and MLD peers have separate release paths.
+ */
+static inline void dp_peer_mark_deleting(struct dp_peer *peer)
+{
+#ifndef FEATURE_AST
+	if (peer->sta_self_peer || IS_MLO_DP_MLD_PEER(peer))
+		return;
+
+	qdf_spin_lock_bh(&peer->peer_state_lock);
+	if (peer->peer_state == DP_PEER_STATE_INIT ||
+	    peer->peer_state == DP_PEER_STATE_ACTIVE)
+		peer->peer_state = DP_PEER_STATE_LOGICAL_DELETE;
+	qdf_spin_unlock_bh(&peer->peer_state_lock);
+#endif
+}
+
 /**
  * dp_peer_update_state() - update dp peer state
  *
@@ -2676,6 +2695,15 @@ dp_peer_update_state(struct dp_soc *soc,
 		break;
 
 	case DP_PEER_STATE_ACTIVE:
+#ifndef FEATURE_AST
+		/* A map already holding a reference can finish after delete.
+		 * Keep the ID for unmap without reviving the peer.
+		 */
+		if (peer_state == DP_PEER_STATE_LOGICAL_DELETE) {
+			qdf_spin_unlock_bh(&peer->peer_state_lock);
+			return;
+		}
+#endif
 		DP_PEER_STATE_ASSERT(peer, state,
 				     (peer_state == DP_PEER_STATE_INIT));
 		break;

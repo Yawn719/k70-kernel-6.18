@@ -474,7 +474,8 @@ void hif_rtpm_stop(struct hif_softc *scn)
 {
 	uint32_t mode = hif_get_conparam(scn);
 
-	if (!gp_hif_rtpm_ctx->enable_rpm)
+	if (!gp_hif_rtpm_ctx->enable_rpm ||
+	    qdf_atomic_read(&gp_hif_rtpm_ctx->pm_state) == HIF_RTPM_STATE_NONE)
 		return;
 
 	if (mode == QDF_GLOBAL_FTM_MODE || QDF_IS_EPPING_ENABLED(mode) ||

@@ -14,7 +14,7 @@ from camera_compat import (P010_SHA256, WIDE_FIXED, EIS_SHA256, LIBRARIES, OPENC
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from overlay_labels import verify_labels
 from config import read, verify_overlay_capacity
-from overlay import (ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
+from overlay import (KIWI_HAL, kiwi_backend, ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
                      hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file, SF_NAME, SF_PQ, SF_STOCK)
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
@@ -129,6 +129,9 @@ def verify_slotselect(data):
 
 def verify_overlay_compat(overlay, out, vendor_image=None):
     if overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
+        backend = kiwi_backend(vendor_image)
+        if backend and read_vendor_file(overlay, "/lib64/" + KIWI_HAL) != backend:
+            raise ValueError("Kiwi HAL differs from selected ROM")
         snpe = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + SNPE_LIB, overlay])
         if hashlib.sha256(snpe).hexdigest() != SNPE_FIXED_SHA256:
             raise ValueError("Unexpected Vermeer SNPE runtime library")

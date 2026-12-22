@@ -292,6 +292,26 @@ def read_vendor_file(image, path):
     return subprocess.check_output(["dump.erofs", "--cat", "--path=" + path, image])
 
 
+# The legacy callback table is private to the ROM's HIDL service. Only
+# package the byte-identical pair whose arm64 table size was checked.
+KIWI_HAL = "libwifi-kiwi.so"
+KIWI_HAL_SHA = "d5e848f645b9212d5f2533c63996dd7d6c03ee5360b6ed91759b27d69df04a61"
+KIWI_SERVICE_SHA = "a7400d3cc34b8f61af111e125677fc34de59b079c78983b7acc7668419053f8c"
+
+
+def kiwi_backend(image):
+    if not image:
+        return None
+    try:
+        service = read_vendor_file(image, "/bin/hw/android.hardware.wifi@1.0-service")
+        if hashlib.sha256(service).hexdigest() != KIWI_SERVICE_SHA:
+            return None
+        library = read_vendor_file(image, "/lib64/libwifi-hal.so")
+    except subprocess.CalledProcessError:
+        return None
+    return library if hashlib.sha256(library).hexdigest() == KIWI_HAL_SHA else None
+
+
 def preserve_boot_control(root, image):
     # Keep Bluetooth off the Boot HAL path even with the bundled vendor files.
     boot = "android.hardware.boot@1.2-service"
@@ -665,6 +685,15 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
         if not hal_target.is_file() or hal_target.is_symlink():
             raise ValueError("Missing lib64/libwifi-hal.so in overlay")
         # Preserve original inode, ownership (1000:1000), mode (0644) and security.selinux xattr.
+        backend = kiwi_backend(vendor_image)
+        if backend:
+            target = hal_target.with_name(KIWI_HAL)
+            if target.exists() or target.is_symlink():
+                raise ValueError(f"Unexpected existing Wi-Fi backend: {target}")
+            subprocess.run(["cp", "-a", hal_target, target], check=True)
+            target.write_bytes(backend)
+        else:
+            print("No matching Kiwi HAL pair, using nl80211 fallback", file=sys.stderr)
         hal_target.write_bytes(hal_bytes)
 
     if bt_shim is not None:

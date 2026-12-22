@@ -71,7 +71,11 @@ Vermeer 的 Kiwi 端点使用 `power-ctrl-mode = <2>`，由 PCI pwrseq 管理 WC
 
 QCACLD 读取 ROM 的 INI 后，仅在 Vermeer 的 Kiwi v2 启用 `qcom,cnss-kiwi` 节点、`power-ctrl-mode = <2>` 且无 `firmware-managed-resources` 时，设置 `shutdown_bootskip=true` 和 `iface_change_wait_time=0`。这样首次注册和最后一个接口关闭后均不安排 PSOC 空闲关机。保留接口关闭和运行时电源管理。通过 `/sys/module/kiwi_v2/parameters/on_status` 核对 `boot_skip=1 keep_fw=1`。DDK 不生成 INI 覆盖副本。不得把 persist 中的设备 MAC 文件打包到覆盖层。
 
-PCI pwrseq 管理供电且禁用固件恢复时，若空闲重启进入失败处理，CNSS2 在关机和转储后以 `-EIO` 唤醒等待者。HAL 仅在驱动接受 `ON` 且能查询到接口时返回成功。该结果不能证明后续打开接口、扫描或关联已经成功。
+Vermeer 的 PCI pwrseq 模式默认允许每次 CNSS2 探测后最多一次自动恢复。仅已完成注册、HDD 探测及固件就绪的运行期 RDDM 或 MHI 致命错误可进入重启流程。卸载、启动、空闲重开、休眠切换和关机均不重试。保留转储和显式禁用恢复的设置。空闲重启失败以 `-EIO` 唤醒等待者。重启完成以固件就绪和主机驱动重新初始化为准，失败后不循环复位。
+
+Kiwi 构建打开 `CONFIG_BUS_AUTO_SUSPEND` 和 `CONFIG_FEATURE_WLAN_EXTSCAN`。运行时挂起仍受 ROM 的 `gRuntimePM`、MSI 数量、工作模式和总线活动约束。系统休眠时，若 Vermeer 的 WCN7850 已进入 MHI M3，QRTR 的晚期挂起和早期恢复回调沿用控制器记录的状态，避免在 PCI D3hot 时读取寄存器或重建 IPCR 通道。
+
+默认 HAL 保留 DriverTool 的非阻塞开关。DDK 构建只在所选 vendor 的 64 位 Wi-Fi 库和 HIDL 服务摘要均匹配时，才将原厂库原样放入 `/vendor/lib64/libwifi-kiwi.so`。接口表整组加载，句柄和事件线程归同一实现所有。库缺失、入口初始化失败或关键槽位不全时回退到内置 nl80211 实现。回退模式不提供完整链路层统计、后台扫描、APF 和 ND 卸载。不能以接口表加载成功代替功能实测。
 
 ## Android 服务与硬件验证
 
@@ -80,7 +84,7 @@ PCI pwrseq 管理供电且禁用固件恢复时，若空闲重启进入失败处
 | [Composer3](prebuilts/composer3-service) | 预编译 ARM64 PIE，来自旧 Route-B 覆盖层，保留缩放、60/90/120 Hz 适配，并修正自定义色轮 `0xFFRRGGBB` 色温的无符号判断。仓库没有服务的 C++ 源码，默认文件校验 SHA-256。`COMPOSER3_SERVICE` 可指定兼容的 AIDL Composer3 服务 | 首屏、旋转、三档刷新率、色温预设与色轮调节、熄屏恢复 |
 | [DisplayFeature](prebuilts/displayfeature-service) | 预编译 ARM64 PIE，来自基础覆盖层，同步色彩模式与色温状态，并修正切换色彩风格（`mode=0/1/2`）时忽略负值 `0xFFRRGGBB` 色轮色温的问题。默认文件校验 SHA-256，可通过 `DISPLAYFEATURE_SERVICE` 覆盖 | 色彩风格切换、自定义色轮色温同步与重启恢复 |
 | [N11 面板驱动](../../../drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c) | 刷新率切换后按 ≥ 1 帧间隔恢复 Novatek 自动 Gamma 更新（`0xCC=0x00`），并在 `DBV <= 0x62`（98）边界切换 32-pulse 3840 Hz PWM 与 16-pulse EM 周期（含 LHBM 退出恢复） | 高/中/低亮度连续拖动色彩一致性、60/90/120 Hz 切换后低亮度 Gamma 与指纹 LHBM 恢复 |
-| [Wi-Fi HAL](hal/wifi/vermeer_wifi_hal.cpp) | 配合 WCN7850、QCACLD Kiwi v2 和 nl80211，提供双 STA、AP+STA 及并发组合。`WIFI_HAL_LIB` 可覆盖自动生成的 `libwifi-hal.so` | 双 WLAN、热点、MAC 随机化和待机重连 |
+| [Wi-Fi HAL](hal/wifi/vermeer_wifi_hal.cpp) | 匹配的原厂接口表优先，内置 nl80211 实现用于回退。`WIFI_HAL_LIB` 可覆盖自动生成的 `libwifi-hal.so` | 双 WLAN、热点、MAC 随机化和待机重连 |
 | [蓝牙与音频](hal/bluetooth/) | 生成 A2DP 软件编码适配库及 `audio.primary.kalama.so` 包装库，保留原始音频 HAL。使用 `BT_SHIM_LIB`、`BTAUDIO_FIX_LIB` 选择自定义输入 | 音频路由、通话切换、LHDC/LDAC 播放和重连 |
 | [视频适配](hal/video/qc2.cpp) | `libvermeer_qc2.so` 使用当次内核导出的 DMA-BUF UAPI，配合线性 NV12，统一编码器预处理插件路径 | 编解码、首帧和长时间录制 |
 

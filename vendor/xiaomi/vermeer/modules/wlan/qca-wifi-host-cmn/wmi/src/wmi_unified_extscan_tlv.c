@@ -215,9 +215,7 @@ static QDF_STATUS send_set_epno_network_list_cmd_tlv(wmi_unified_t wmi_handle,
 			qdf_mem_copy(nlo_list[i].ssid.ssid.ssid,
 				     req->networks[i].ssid.ssid,
 				     nlo_list[i].ssid.ssid.ssid_len);
-			wmi_debug("index: %d ssid: " QDF_SSID_FMT " len: %d", i,
-				  QDF_SSID_REF(nlo_list[i].ssid.ssid.ssid_len,
-					       nlo_list[i].ssid.ssid.ssid),
+			wmi_debug("PNO network %u length %u", i,
 				  nlo_list[i].ssid.ssid.ssid_len);
 
 			/* Copy pno flags */
@@ -359,7 +357,7 @@ static QDF_STATUS send_extscan_get_cached_results_cmd_tlv(wmi_unified_t wmi_hand
 
 	if (wmi_unified_cmd_send(wmi_handle, wmi_buf, len,
 				 WMI_EXTSCAN_GET_CACHED_RESULTS_CMDID)) {
-		wmi_err("failed to  command", __func__);
+		wmi_err("Failed to request cached scan results");
 		wmi_buf_free(wmi_buf);
 		return QDF_STATUS_E_FAILURE;
 	}
