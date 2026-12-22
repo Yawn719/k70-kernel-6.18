@@ -311,12 +311,27 @@ static DECLARE_COMPLETION(wlan_start_comp);
 static const char *hdd_last_on = "none";
 static bool hdd_boot_skip;
 static bool hdd_keep_fw;
+static bool hdd_wifi_requested;
+
+/*
+ * The HAL can send ON more than once before opening the first adapter.
+ * Keep the bus awake through scanning, association and link statistics.
+ * An OFF must not allow runtime suspend underneath a remaining AP or P2P
+ * interface. System suspend uses a separate WoW path.
+ */
+bool hdd_kiwi_runtime_pm_busy(struct hdd_context *hdd_ctx)
+{
+	return READ_ONCE(hdd_keep_fw) &&
+	       (READ_ONCE(hdd_wifi_requested) || hdd_is_any_interface_open(hdd_ctx));
+}
 
 static int hdd_on_status_get(char *buf, const struct kernel_param *kp)
 {
-	return scnprintf(buf, PAGE_SIZE, "last=%s boot_skip=%u keep_fw=%u\n",
+	return scnprintf(buf, PAGE_SIZE,
+			 "last=%s boot_skip=%u keep_fw=%u requested=%u recovering=%u\n",
 			 READ_ONCE(hdd_last_on), READ_ONCE(hdd_boot_skip),
-			 READ_ONCE(hdd_keep_fw));
+			 READ_ONCE(hdd_keep_fw), READ_ONCE(hdd_wifi_requested),
+			 cds_is_driver_recovering());
 }
 
 static const struct kernel_param_ops hdd_on_status_ops = {
@@ -20859,6 +20874,7 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 	case WLAN_OFF_STR:
 		hdd_info("Wifi turning off from UI\n");
 		hdd_inform_wifi_off();
+		WRITE_ONCE(hdd_wifi_requested, false);
 		#ifdef OPLUS_FEATURE_WIFI_DCS_SWITCH
 		//Add for wifi switch monitor
 		wlan_driver_send_uevent("TURN_OFF");
@@ -20971,8 +20987,10 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 		hdd_ctx->is_wlan_disabled = false;
 	}
 
-	if (id == WLAN_ON_STR)
+	if (id == WLAN_ON_STR) {
+		WRITE_ONCE(hdd_wifi_requested, true);
 		hdd_inform_wifi_on();
+	}
 	if (nonblock_on)
 		WRITE_ONCE(hdd_last_on, "accepted");
 exit:

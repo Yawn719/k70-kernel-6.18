@@ -3369,7 +3369,8 @@ static bool cnss_kiwi_can_restart(struct cnss_plat_data *plat_priv,
 
 	return plat_priv->pwrseq_managed && READ_ONCE(plat_priv->recovery_enabled) &&
 	       !plat_priv->kiwi_recovery_used && !plat_priv->pm_suspend_in_progress &&
-	       (reason == CNSS_REASON_RDDM || reason == CNSS_REASON_FATAL_ERROR) &&
+	       (reason == CNSS_REASON_RDDM || reason == CNSS_REASON_FATAL_ERROR ||
+		reason == CNSS_REASON_FW_ASSERTION_FAIL) &&
 	       (state & ready) == ready && !(state & busy);
 }
 
@@ -3437,6 +3438,7 @@ static int cnss_do_recovery(struct cnss_plat_data *plat_priv,
 	case CNSS_REASON_FATAL_ERROR:
 		cnss_bus_soc_reset_cause_reg_dump(plat_priv);
 		break;
+	case CNSS_REASON_FW_ASSERTION_FAIL:
 	case CNSS_REASON_DEFAULT:
 		break;
 	case CNSS_REASON_TIMEOUT:

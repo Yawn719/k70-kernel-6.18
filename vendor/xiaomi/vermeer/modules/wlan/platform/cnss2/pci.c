@@ -7249,7 +7249,12 @@ int cnss_pci_force_fw_assert_hdlr(struct cnss_pci_data *pci_priv)
 		}
 
 		cnss_pci_dump_debug_reg(pci_priv);
+		/* The device was running but could not enter RDDM. Preserve
+		 * that distinction from an initial MHI power-up failure.
+		 */
 		cnss_schedule_recovery(&pci_priv->pci_dev->dev,
+				       plat_priv->pwrseq_managed ?
+				       CNSS_REASON_FW_ASSERTION_FAIL :
 				       CNSS_REASON_DEFAULT);
 		ret = 0;
 		goto runtime_pm_put;

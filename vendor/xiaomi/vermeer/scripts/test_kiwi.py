@@ -342,6 +342,8 @@ int main(void) {
         hdr = (hdd / 'inc/wlan_hdd_main.h').read_text()
         i = hdr.index('enum wlan_state_ctrl_str_id {')
         j = src.index('static ssize_t wlan_hdd_state_ctrl_param_write(')
+        busy_start = src.index('bool hdd_kiwi_runtime_pm_busy(')
+        guard = src[busy_start:src.index('\n}', busy_start)+2]
         run_c(r"""
 #include <assert.h>
 #include <errno.h>
@@ -366,7 +368,10 @@ int main(void) {
 #define hdd_psoc_idle_timer_stop(c) (++stops)
 #define wait_for_completion_timeout(c,t) (++waits)
 #define WRITE_ONCE(dst, val) ((dst) = (val))
-#define hdd_validate_wlan_string(buf, size) WLAN_ON_STR
+#define hdd_validate_wlan_string(buf, size) ((size) == 3 ? WLAN_OFF_STR : WLAN_ON_STR)
+#define READ_ONCE(val) (val)
+static bool hdd_keep_fw, hdd_wifi_requested, interface_open;
+#define hdd_is_any_interface_open(c) interface_open
 struct file { int f_flags; };
 struct hdd_context { bool is_wlan_disabled; };
 enum cds_driver_state { CDS_DRIVER_STATE_LOADED = 1, CDS_DRIVER_STATE_RECOVERING = 8 };
@@ -379,7 +384,7 @@ static int accepted, waits, busy, stops;
 #define cds_is_driver_loaded() (flags & CDS_DRIVER_STATE_LOADED)
 #define cds_is_driver_recovering() (flags & CDS_DRIVER_STATE_RECOVERING)
 #define hdd_try_stop_idle_shutdown(c) (!(c) || busy ? -EAGAIN : 0)
-""" + hdr[i:hdr.index('};', i)+2] + '\n' + src[j:src.index('\n}', j)+2] + r"""
+""" + hdr[i:hdr.index('};', i)+2] + '\n' + guard + '\n' + src[j:src.index('\n}', j)+2] + r"""
 static void check(const char *reason, int result) {
     struct file f = {O_NONBLOCK};
     assert(wlan_hdd_state_ctrl_param_write(&f, "ON", 2, NULL) == result);
@@ -395,14 +400,25 @@ int main(void) {
     ctx = &h;
     busy = 1;
     check("idle_busy", -EAGAIN);
-    assert(!accepted);
+    assert(!accepted && !hdd_wifi_requested);
     busy = 0;
+    hdd_keep_fw = true;
+    assert(!hdd_kiwi_runtime_pm_busy(ctx));
     check("accepted", 2);
-    assert(accepted == 1);
+    assert(accepted == 1 && hdd_kiwi_runtime_pm_busy(ctx));
+    hdd_keep_fw = false;
+    assert(!hdd_kiwi_runtime_pm_busy(ctx));
+    hdd_keep_fw = true;
     flags = 0;
     struct file f = {0};
     assert(wlan_hdd_state_ctrl_param_write(&f, "ON", 2, NULL) == 2);
     assert(accepted == 2 && waits == 1 && stops == 1);
+    assert(hdd_kiwi_runtime_pm_busy(ctx));
+    interface_open = true;
+    assert(wlan_hdd_state_ctrl_param_write(&f, "OFF", 3, NULL) == 3);
+    assert(!hdd_wifi_requested && hdd_kiwi_runtime_pm_busy(ctx));
+    interface_open = false;
+    assert(!hdd_kiwi_runtime_pm_busy(ctx));
 }
 """)
 
@@ -503,7 +519,8 @@ struct cnss_plat_data {
     int pwrseq_managed, recovery_enabled, kiwi_recovery_used, kiwi_restarting;
     int pm_suspend_in_progress, power_up_error, power_up_complete, recovery_complete;
 };
-enum cnss_recovery_reason { CNSS_REASON_RDDM, CNSS_REASON_FATAL_ERROR, CNSS_REASON_TIMEOUT };
+enum cnss_recovery_reason { CNSS_REASON_RDDM, CNSS_REASON_FATAL_ERROR, CNSS_REASON_TIMEOUT,
+                            CNSS_REASON_DEFAULT, CNSS_REASON_FW_ASSERTION_FAIL };
 """ + hdr[i:hdr.index('};', i)+2] + '\n' +
               function('static void cnss_kiwi_recovery_failed(') +
               function('static void cnss_kiwi_abort_restart(') +
@@ -516,6 +533,14 @@ int main(void) {
     assert(cnss_kiwi_can_restart(&p, CNSS_REASON_RDDM));
     assert(cnss_kiwi_can_restart(&p, CNSS_REASON_FATAL_ERROR));
     assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_TIMEOUT));
+    assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_DEFAULT));
+    assert(cnss_kiwi_can_restart(&p, CNSS_REASON_FW_ASSERTION_FAIL));
+    p.recovery_enabled = 0;
+    assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_FW_ASSERTION_FAIL));
+    p.recovery_enabled = 1;
+    p.pwrseq_managed = 0;
+    assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_FW_ASSERTION_FAIL));
+    p.pwrseq_managed = 1;
     int blocked[] = {CNSS_DRIVER_PROBED, CNSS_FW_READY, CNSS_DRIVER_REGISTER,
         CNSS_DRIVER_REGISTERED, CNSS_DRIVER_LOADING, CNSS_DRIVER_UNLOADING,
         CNSS_DRIVER_IDLE_RESTART, CNSS_DRIVER_IDLE_SHUTDOWN, CNSS_IN_SUSPEND_RESUME,
@@ -523,6 +548,7 @@ int main(void) {
     for (unsigned i = 0; i < sizeof(blocked)/sizeof(*blocked); i++) {
         p.driver_state = ready ^ BIT(blocked[i]);
         assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_RDDM));
+        assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_FW_ASSERTION_FAIL));
     }
     for (int i = 0; i < 4; i++) {
         p = (struct cnss_plat_data){(i & 1) ? BIT(CNSS_DRIVER_IDLE_RESTART) : 0, i >> 1};
@@ -534,6 +560,7 @@ int main(void) {
     for (int i = 0; i < 4; i++) {
         p = (struct cnss_plat_data){ready, 1, 1, 1, 1};
         assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_RDDM));
+        assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_FW_ASSERTION_FAIL));
         relaxed = starts = shutdowns = dumps = 0;
         shutdown_error = i == 0 ? -EBUSY : 0;
         unloading = i == 1;
@@ -550,6 +577,64 @@ int main(void) {
         assert(!p.kiwi_restarting && p.recovery_complete == 1 && relaxed == 1);
         assert(p.power_up_error == ((int[]){-EBUSY, -ESHUTDOWN, -EIO, -ETIMEDOUT})[i]);
     }
+}
+""")
+
+    def test_pending_peer_unmap(self):
+        src = (WLAN / 'qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c').read_text()
+        types = src[src.index('#define K618_EARLY_KEEP'):src.index('static uint32_t k618_early_seq')]
+        drop = src[src.index('static bool dp_k618_map_drop('):src.index('/* the vdev (or, K618_ALL_VDEVS')]
+        i = src.index('void\ndp_rx_peer_unmap_handler(')
+        handler = src[i:src.index('vdev = peer->vdev;', i)]
+        run_c(r"""
+#include <stdint.h>
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+#define QDF_MAC_ADDR_SIZE 6
+#define qdf_mem_cmp memcmp
+#define spin_lock_bh(p) assert(++locked == 1)
+#define spin_unlock_bh(p) assert(--locked == 0)
+#define dp_k618_addba_flush(s,id,apply) do { assert(!locked); flushed++; } while (0)
+#define DP_STATS_INC(s,name,n) ((s)->name += (n))
+#define dp_err(...) ((void)0)
+#define __dp_peer_get_ref_by_id(s,id,mod) ((s)->live)
+struct dp_soc {
+    struct { int peer_unmap, invalid_peer_unmap; } t2h_msg_stats;
+    int ast_offload_support, host_ast_db_enable;
+    struct dp_peer *live;
+};
+static int locked, flushed, released;
+""" + types + drop + handler + r"""
+    (void)vdev;
+    released++;
+}
+int main(void)
+{
+    struct dp_soc s = {0}, other = {0};
+    uint8_t a[6] = {1}, b[6] = {2}, zero[6] = {0};
+    struct k618_early_map *e = &k618_early_maps[1];
+    e->soc = &s;
+    e->peer_id = 7;
+    e->vdev_id = 2;
+    memcpy(e->mac, a, sizeof(a));
+    dp_rx_peer_unmap_handler(&other, 7, 2, a, 0, 0);
+    assert(other.t2h_msg_stats.invalid_peer_unmap == 1);
+    dp_rx_peer_unmap_handler(&s, 7, 3, a, 0, 0);
+    dp_rx_peer_unmap_handler(&s, 7, 2, b, 0, 0);
+    dp_rx_peer_unmap_handler(&s, 7, 2, a, 1, 0);
+    assert(e->soc == &s && flushed == 1);
+    dp_rx_peer_unmap_handler(&s, 7, 2, a, 0, 0);
+    assert(!e->soc && flushed == 2 && s.t2h_msg_stats.invalid_peer_unmap == 3);
+    dp_rx_peer_unmap_handler(&s, 7, 2, a, 0, 0);
+    assert(s.t2h_msg_stats.invalid_peer_unmap == 4);
+    e->soc = &s;
+    dp_rx_peer_unmap_handler(&s, 7, 2, zero, 0, 0);
+    assert(!e->soc && s.t2h_msg_stats.invalid_peer_unmap == 4);
+    e->soc = &s;
+    s.live = (struct dp_peer *)&s;
+    dp_rx_peer_unmap_handler(&s, 7, 2, a, 0, 0);
+    assert(!locked && released == 1 && s.t2h_msg_stats.peer_unmap == 7);
 }
 """)
 

@@ -325,11 +325,13 @@ adb logcat -b all -d | Select-String 'vermeer-wlan|vermeer-wifi-hal|cnss_pci|kiw
 
 Vermeer 使用 PCI pwrseq 管理 Kiwi v2 供电时，接口创建后应见 `boot_skip=1 keep_fw=1`。若为零，核对模块版本和设备树供电模式。若 HAL 报 `ON rc=-11` 且 `last=recovering`，向前查找首次 `ON accepted`、`hdd_psoc_idle_timeout_callback` 和 `Timeout waiting for FW ready indication`。即使 `boot_status` 各项为零，后续固件重启也可能失败。若 HAL 报 `timed out waiting for wlan0 after ON`，则检查接受请求后的接口注册。
 
-冷启动后测试首次开启、扫描和联网，再关闭 Wi-Fi，等待一分钟后重新开启。关闭期间 `last=accepted` 可能保留上次开启的结果。用 `cmd wifi status` 核对系统开关，用 `cat /sys/class/net/wlan0/operstate` 核对链路。内核日志中 `psoc idle timer is disabled` 表示本次未启动空闲关机计时器。重开后检查新的 `ON accepted`、扫描结果、关联和 Wi-Fi 网络的 `VALIDATED` 标记。保留固件可能增加 Wi-Fi 关闭时的待机耗电，需单独测量。
+冷启动后测试首次开启、扫描和联网，再关闭 Wi-Fi，等待一分钟后重新开启。关闭期间 `last=accepted` 可能保留上次开启的结果。`requested` 表示驱动最近接受的开关请求，`recovering` 单独读取当前驱动恢复标志。用 `cmd wifi status` 核对系统开关，用 `cat /sys/class/net/wlan0/operstate` 核对链路。内核日志中 `psoc idle timer is disabled` 表示本次未启动空闲关机计时器。重开后检查新的 `ON accepted`、扫描结果、关联和 Wi-Fi 网络的 `VALIDATED` 标记。保留固件可能增加 Wi-Fi 关闭时的待机耗电，需单独测量。
 
-在 OS4.0.2.0.XNKCNXM 的匹配 vendor 上，`vermeer-wifi-hal` 的 `Kiwi vendor HAL table installed` 表示原厂接口表已加载。若显示 `nl80211 HAL initialized`，当前使用兼容实现。分开检查 `enableLinkLayerStatsCollection`、`getBackgroundScanCapabilities`、`getApfPacketFilterCapabilities` 和 `enableNdOffload` 的返回值。原厂接口存在仍需驱动、固件和当前接口模式支持。
+在 OS4.0.2.0.XNKCNXM 的匹配 vendor 上，`vermeer-wifi-hal` 的 `Kiwi vendor HAL table installed` 表示原厂接口表已加载。若显示 `nl80211 HAL initialized`，当前使用兼容实现。启动日志已滚动时，可在权限允许的情况下核对 Wi-Fi 服务的 `/proc/<pid>/maps` 中的 `libwifi-kiwi.so`，结合原厂 `WifiHAL` 的实际请求确认调用路径。分开检查 `enableLinkLayerStatsCollection`、`getBackgroundScanCapabilities`、`getApfPacketFilterCapabilities` 和 `enableNdOffload` 的返回值。原厂接口存在仍需驱动、固件和当前接口模式支持。
 
-保留固件时，分别记录连接状态及关闭 Wi-Fi 后 `/sys/class/net/wlan0/device/power/` 下的 `control`、`runtime_status` 和 `runtime_suspended_time`。观察计数变化，读取 ADB 本身可能唤醒系统。另查 `dmesg` 的 `Kiwi recovery starting`、`Kiwi recovery completed after host reinit` 和 `Kiwi recovery stopped`，完成后还需检查扫描、重连和网络验证。无需主动触发固件断言。
+用 `dumpsys wifi` 检查 `mWifiLinkLayerUsageStats` 的收发时间是否递增。用 `dumpsys network_stack` 核对 wlan0 的 APF 版本、程序更新次数和包计数。若显示 `OBSOLETE PROGRAM`，回读计数只能说明先前程序处理过流量，需按程序 ID 区分。后台扫描次数为零时无法验证实际扫描。
+
+保留固件时，分别记录连接状态及关闭 Wi-Fi 后 `/sys/class/net/wlan0/device/power/` 下的 `control`、`runtime_status` 和 `runtime_suspended_time`。在匹配的 Vermeer 上，驱动收到开启请求后会拒绝新的运行时挂起，关闭后所有接口均已关闭才允许自动挂起。整机休眠另看 `/sys/power/suspend_stats/`。若息屏后成功与失败计数都未增加，先用 `dumpsys power` 和 `dumpsys suspend_control_internal` 检查跨越测试窗口的唤醒锁。读取 ADB 本身可能唤醒系统。若链路统计超时，结合 `Timeout waiting for resume event from FW` 和 `PMO Runtime resume failed` 检查之前的唤醒请求。另查 `dmesg` 的 `Kiwi recovery starting`、`Kiwi recovery completed after host reinit` 和 `Kiwi recovery stopped`，完成后还需检查扫描、重连和网络验证。无需主动触发固件断言。
 
 待机测试时关闭热点、拔掉 USB，在 WPA2 和 WPA3 网络上分别测量空闲耗电、定向消息到达时间和热点短暂中断后的重连时间。对比唤醒前后的启动 ID、`/sys/power/suspend_stats/` 和中断计数。用同一 ROM、网络、信号和屏幕状态做等时长对照，记录电量计 `charge_counter` 差值和实际离线时长。排除充电、重启和持续 ADB 轮询的样本。
 

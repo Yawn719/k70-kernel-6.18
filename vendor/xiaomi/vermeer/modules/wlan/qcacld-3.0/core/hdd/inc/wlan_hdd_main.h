@@ -4847,6 +4847,7 @@ void wlan_hdd_deinit_chan_info(struct hdd_context *hdd_ctx);
  * Return: true if any interface is open
  */
 bool hdd_is_any_interface_open(struct hdd_context *hdd_ctx);
+bool hdd_kiwi_runtime_pm_busy(struct hdd_context *hdd_ctx);
 
 #ifdef WIFI_POS_CONVERGED
 /**

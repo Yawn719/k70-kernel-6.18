@@ -3425,17 +3425,35 @@ static void dp_k618_map_stash(struct dp_soc *soc, uint16_t peer_id,
 		   evicted ? " (table full, the oldest dropped)" : "");
 }
 
-static void dp_k618_map_drop(struct dp_soc *soc, uint16_t peer_id)
+/* Older HTT unmaps supply an all-zero address. An ID alone cannot
+ * identify a pending map after firmware recycles it on a different vdev.
+ */
+static bool dp_k618_map_drop(struct dp_soc *soc, uint16_t peer_id,
+			     uint8_t vdev_id, const uint8_t *mac)
 {
+	static const uint8_t zero[QDF_MAC_ADDR_SIZE];
+	bool dropped = false;
 	int i;
 
 	spin_lock_bh(&k618_early_map_lock);
-	for (i = 0; i < K618_EARLY_KEEP; i++)
-		if (k618_early_maps[i].soc == soc &&
-			k618_early_maps[i].peer_id == peer_id)
-			k618_early_maps[i].soc = NULL;
+	for (i = 0; i < K618_EARLY_KEEP; i++) {
+		struct k618_early_map *e = &k618_early_maps[i];
+
+		if (e->soc != soc || e->peer_id != peer_id)
+			continue;
+		if (e->vdev_id != vdev_id ||
+		    (mac && qdf_mem_cmp(mac, zero, sizeof(zero)) &&
+		     qdf_mem_cmp(mac, e->mac, sizeof(e->mac)))) {
+			spin_unlock_bh(&k618_early_map_lock);
+			return false;
+		}
+		e->soc = NULL;
+		dropped = true;
+		break;
+	}
 	spin_unlock_bh(&k618_early_map_lock);
 	dp_k618_addba_flush(soc, peer_id, false);
+	return dropped;
 }
 
 /* the vdev (or, K618_ALL_VDEVS, the whole DP soc) goes away: its kept maps with it */
@@ -3664,12 +3682,10 @@ dp_rx_peer_unmap_handler(struct dp_soc *soc, uint16_t peer_id,
 {
 	struct dp_peer *peer;
 	struct dp_vdev *vdev = NULL;
+	bool cancelled;
 
 	DP_STATS_INC(soc, t2h_msg_stats.peer_unmap, 1);
-	/* k618: Wi-Fi 1 -- every unmap is logged; a kept early map of this id is void */
-	dp_err("k618: peer unmap peer_id %u vdev %u is_wds %u", peer_id,
-		   vdev_id, is_wds);
-	dp_k618_map_drop(soc, peer_id);
+	cancelled = !is_wds && dp_k618_map_drop(soc, peer_id, vdev_id, mac_addr);
 
 	/*
 	 * If FW AST offload is enabled and host AST DB is enabled,
@@ -3688,6 +3704,10 @@ dp_rx_peer_unmap_handler(struct dp_soc *soc, uint16_t peer_id,
 	 * in peer_id_to_obj_map will be NULL.
 	 */
 	if (!peer) {
+		/* Firmware cancelled the map before host peer creation. */
+		if (cancelled)
+			return;
+
 		dp_err("Received unmap event for invalid peer_id %u",
 		       peer_id);
 		DP_STATS_INC(soc, t2h_msg_stats.invalid_peer_unmap, 1);

@@ -1760,6 +1760,9 @@ static int wlan_hdd_runtime_suspend(struct device *dev)
 	if (!hdd_is_runtime_pm_enabled(hdd_ctx))
 		return 0;
 
+	if (hdd_kiwi_runtime_pm_busy(hdd_ctx))
+		return -EBUSY;
+
 	if (ucfg_scan_get_pdev_status(hdd_ctx->pdev) !=
 	    SCAN_NOT_IN_PROGRESS) {
 		hdd_debug("Scan in progress, ignore runtime suspend");
