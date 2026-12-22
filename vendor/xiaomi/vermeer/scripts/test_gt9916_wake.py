@@ -50,7 +50,7 @@ static int last, keys, wake, syncs, press, fail_read;
 #define goodix_update_fod_press(cd,d,x,y) (press = (d))
 static int goodix_cmd(struct goodix_berlin_core *cd, int op, int a, int b, int n)
 {
-    assert(op == 0xa6 && a == 0xff && b == 0xcf && n == 6);
+    assert(op == 0xa6 && a == (cd->xt_mode_cur[14] ? 0x7f : 0xff) && b == 0xcf && n == 6);
     return 0;
 }
 '''
@@ -81,6 +81,14 @@ int main(void)
     assert(keys == 2 && last == 354 && syncs == 2 && wake == 1000);
     send(&cd, 0xcc);
     assert(!keys && !wake);
+    cd.xt_mode_cur[14] = 1;
+    cd.gesture_mask = goodix_gesture_mask(&cd);
+    assert(cd.gesture_mask == 7 && !goodix_enter_gesture(&cd, cd.gesture_mask));
+    send(&cd, 0xcc);
+    assert(keys == 2 && last == KEY_WAKEUP && syncs == 2 && wake == 1000);
+    send(&cd, 0x4c);
+    assert(keys == 2 && last == KEY_GOTO);
+    cd.xt_mode_cur[14] = 0;
     send(&cd, 0x46);
     assert(keys == 1 && press && last == 99);
     send(&cd, 0x55);
@@ -125,13 +133,22 @@ int main(void)
 #include <stdlib.h>
 typedef uint8_t u8;
 typedef uint16_t u16;
+#define KEY_GOTO 354
+#define KEY_WAKEUP 143
+#define BIT(x) (1U << (x))
 #define msecs_to_jiffies(x) (x)
 #define time_before_eq(a,b) ((long)((a)-(b)) <= 0)
 #define time_after(a,b) (!time_before_eq(a,b))
 '''
         code += section('struct goodix_doze_tap {', 'struct goodix_berlin_core {')
-        code += section('static bool goodix_track_tap(', 'static u8 goodix_gesture_mask(')
+        code += section('#define GOODIX_GESTURE_SINGLE_TAP_BIT', '#define GOODIX_GESTURE_FOD_BIT')
+        code += section('static unsigned int goodix_track_tap(', 'static u8 goodix_gesture_mask(')
         code += r'''
+static unsigned int do_tap(struct goodix_doze_tap *t, u8 mask, u16 x, unsigned long ms)
+{
+    assert(!goodix_track_tap(t, mask, 1, 2, x, 100, ms));
+    return goodix_track_tap(t, mask, 0, 255, 0, 0, ms + 40);
+}
 #define down() assert(!goodix_track_tap(&t, true, 1, 2, 100, 100, 0))
 #define up(ms) goodix_track_tap(&t, true, 0, 255, 0, 0, ms)
 int main(void)
@@ -157,7 +174,29 @@ int main(void)
     t.down = false;
     assert(!up(100));
     assert(!goodix_track_tap(&t, true, 1, 2, 100, 100, ~0UL - 50));
-    assert(up(50));
+    assert(up(50) == KEY_GOTO);
+
+#define tap(mask, x, ms) do_tap(&t, mask, x, ms)
+    assert(tap(3, 100, 100) == KEY_GOTO);
+    assert(tap(3, 244, 440) == KEY_WAKEUP);
+    assert(tap(3, 244, 520) == KEY_GOTO); /* third tap starts a new pair */
+    assert(tap(3, 244, 861) == KEY_GOTO); /* 301 ms since release */
+    assert(tap(3, 389, 950) == KEY_GOTO); /* too far */
+    assert(tap(1, 389, 1050) == KEY_GOTO);
+    assert(!tap(2, 389, 1150));
+    assert(tap(2, 389, 1250) == KEY_WAKEUP);
+    assert(!tap(2, 389, 1350));
+    assert(!tap(0, 389, 1450));
+    assert(!tap(2, 389, 1550));
+    t.eligible = 0; /* bad checksum between taps */
+    assert(!tap(2, 389, 1650));
+    assert(!goodix_track_tap(&t, 3, 2, 1, 389, 100, 1750));
+    assert(!goodix_track_tap(&t, 3, 0, 255, 0, 0, 1790));
+    assert(tap(3, 389, 1850) == KEY_GOTO);
+    assert(!goodix_track_tap(&t, 3, 1, 1, 389, 100, 1950));
+    assert(!goodix_track_tap(&t, 3, 1, 1, 440, 100, 1960));
+    assert(!goodix_track_tap(&t, 3, 0, 255, 0, 0, 1990));
+    assert(tap(3, 389, 2050) == KEY_GOTO);
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

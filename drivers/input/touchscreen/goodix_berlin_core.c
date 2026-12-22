@@ -205,8 +205,8 @@ struct xt_common_data {
 };
 
 struct goodix_doze_tap {
-	bool down, eligible;
-	u8 id;
+	bool down, paired;
+	u8 id, eligible;
 	u16 x, y;
 	unsigned long deadline;
 };
@@ -1161,37 +1161,54 @@ static int goodix_berlin_get_remaining_contacts(struct goodix_berlin_core *cd,
 /* IRQ thread only. A rejected contact stays rejected until all fingers lift.
  * Coordinates are panel pixels, before the Android 10x input conversion.
  */
-static bool goodix_track_tap(struct goodix_doze_tap *tap, bool allow,
-			     int n, u8 id, u16 x, u16 y, unsigned long now)
+static unsigned int goodix_track_tap(struct goodix_doze_tap *tap, u8 mask,
+				     int n, u8 id, u16 x, u16 y, unsigned long now)
 {
-	if (!n) {
-		bool emit = tap->down && tap->eligible && allow &&
-			    time_before_eq(now, tap->deadline);
-
-		tap->down = false;
-		return emit;
-	}
-	if (!tap->down) {
+	mask &= GOODIX_GESTURE_SINGLE_TAP_BIT | GOODIX_GESTURE_DOUBLE_TAP_BIT;
+	if (!tap->down && n) {
+		/* While idle, x/y and deadline describe the previous release. */
+		tap->paired = (tap->eligible & mask & GOODIX_GESTURE_DOUBLE_TAP_BIT) &&
+			      time_before_eq(now, tap->deadline) &&
+			      abs((int)x - tap->x) <= 144 && abs((int)y - tap->y) <= 144;
 		tap->down = true;
-		tap->eligible = allow && n == 1;
+		tap->eligible = n == 1 ? mask : 0;
 		tap->id = id;
 		tap->x = x;
 		tap->y = y;
 		tap->deadline = now + msecs_to_jiffies(300);
-	} else if (!allow || n != 1 || id != tap->id ||
-		   abs((int)x - tap->x) > 48 || abs((int)y - tap->y) > 48 ||
-		   time_after(now, tap->deadline)) {
-		tap->eligible = false;
+		return 0;
 	}
-	return false;
+
+	tap->eligible &= mask;
+	if (time_after(now, tap->deadline))
+		tap->eligible = 0;
+	if (!tap->down)
+		return 0;
+	if (n) {
+		if (n != 1 || id != tap->id ||
+		    abs((int)x - tap->x) > 48 || abs((int)y - tap->y) > 48)
+			tap->eligible = 0;
+		return 0;
+	}
+
+	tap->down = false;
+	if (tap->paired && (tap->eligible & GOODIX_GESTURE_DOUBLE_TAP_BIT)) {
+		tap->eligible = 0;
+		return KEY_WAKEUP;
+	}
+
+	/* Show the icon immediately, even when waiting for a second tap. */
+	tap->deadline = now + msecs_to_jiffies(300);
+	return tap->eligible & GOODIX_GESTURE_SINGLE_TAP_BIT ? KEY_GOTO : 0;
 }
 
 static u8 goodix_gesture_mask(struct goodix_berlin_core *cd);
 
 static void goodix_pulse_key(struct goodix_berlin_core *cd, unsigned int key)
 {
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_BOOT_LOG) && key == KEY_GOTO)
-		dev_info_ratelimited(cd->dev, "single tap via %s\n",
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_BOOT_LOG))
+		dev_info_ratelimited(cd->dev, "%s tap via %s\n",
+				     key == KEY_WAKEUP ? "double" : "single",
 				     cd->gesture_mask ? "firmware" : "Doze");
 	pm_wakeup_event(cd->dev, 1000);
 	input_report_key(cd->input_dev, key, 1);
@@ -1290,14 +1307,18 @@ static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n, boo
 	 * Never turn a synthetic release during reset/suspend into a tap.
 	 */
 	if (!from_irq) {
-		cd->tap.down = false;
+		cd->tap = (struct goodix_doze_tap){};
 	} else if (cd->doze_taps) {
-		bool allow = !fod_hit && (!n || tap_id != U8_MAX) &&
-			     vermeer_screen_off() && device_may_wakeup(cd->dev) &&
-			     (goodix_gesture_mask(cd) & GOODIX_GESTURE_SINGLE_TAP_BIT);
+		unsigned int key;
+		u8 mask = 0;
 
-		if (goodix_track_tap(&cd->tap, allow, n, tap_id, tap_x, tap_y, jiffies))
-			goodix_pulse_key(cd, KEY_GOTO);
+		if (!fod_hit && (!n || tap_id != U8_MAX) &&
+		    vermeer_screen_off() && device_may_wakeup(cd->dev))
+			mask = goodix_gesture_mask(cd);
+
+		key = goodix_track_tap(&cd->tap, mask, n, tap_id, tap_x, tap_y, jiffies);
+		if (key)
+			goodix_pulse_key(cd, key);
 	}
 }
 
@@ -1309,7 +1330,7 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 	touch_num = FIELD_GET(GOODIX_BERLIN_TOUCH_COUNT_MASK,
 			      cd->event.hdr.request_type);
 	if (touch_num > GOODIX_BERLIN_MAX_TOUCH) {
-		cd->tap.eligible = false;
+		cd->tap.eligible = 0;
 		dev_warn(cd->dev, "invalid touch num %d\n", touch_num);
 		return;
 	}
@@ -1318,7 +1339,7 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 		/* read additional contact data if more than 2 touch events */
 		error = goodix_berlin_get_remaining_contacts(cd, touch_num);
 		if (error) {
-			cd->tap.eligible = false;
+			cd->tap.eligible = 0;
 			return;
 		}
 	}
@@ -1327,7 +1348,7 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 		int len = touch_num * GOODIX_BERLIN_TOUCH_SIZE +
 			  GOODIX_BERLIN_CHECKSUM_SIZE;
 		if (!goodix_berlin_checksum_valid(cd->event.data, len)) {
-			cd->tap.eligible = false;
+			cd->tap.eligible = 0;
 			pr_emerg("K70TOUCH: touch csum err n=%u len=%d data=%*ph\n",
 				 touch_num, len, min(len, 24), cd->event.data);
 			return;
@@ -1506,7 +1527,7 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
 					2 * GOODIX_BERLIN_TOUCH_SIZE +
 					GOODIX_BERLIN_CHECKSUM_SIZE);
 	if (error) {
-		cd->tap.eligible = false;
+		cd->tap.eligible = 0;
 		dev_warn_ratelimited(cd->dev,
 				     "failed get event head data: %d\n", error);
 		goto out;
@@ -1527,7 +1548,7 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
 
 	if (!goodix_berlin_checksum_valid((u8 *)&cd->event.hdr,
 					  GOODIX_BERLIN_HEADER_SIZE)) {
-		cd->tap.eligible = false;
+		cd->tap.eligible = 0;
 		if (cd->irq_log_cnt < 16) {
 			cd->irq_log_cnt++;
 			pr_emerg("K70TOUCH: hdr csum err: %*ph\n",
