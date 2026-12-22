@@ -7,7 +7,6 @@
 #include <net/mac80211.h>
 #include <net/cfg80211.h>
 #include <linux/etherdevice.h>
-#include <linux/vermeer_wifi.h>
 
 #include "mac.h"
 #include "core.h"
@@ -1766,7 +1765,6 @@ static int ath12k_mac_setup_bcn_tmpl(struct ath12k_link_vif *arvif)
 		}
 	}
 
-	vermeer_wifi_filter_ap_vht(vif, bcn, &offs);
 	ret = ath12k_wmi_bcn_tmpl(arvif, &offs, bcn, NULL);
 
 	if (ret)
@@ -3862,7 +3860,6 @@ static void ath12k_bss_assoc(struct ath12k *ar,
 
 	arvif->is_up = true;
 	arvif->rekey_data.enable_offload = false;
-	vermeer_wifi_assoc_wake(ar->ab->dev, vif);
 
 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC,
 		   "mac vdev %d up (associated) bssid %pM aid %d\n",
@@ -3914,8 +3911,6 @@ static void ath12k_bss_disassoc(struct ath12k *ar,
 			    arvif->vdev_id, ret);
 
 	arvif->is_up = false;
-	arvif->pairwise_key_done = false;
-	arvif->group_key_valid = false;
 
 	memset(&arvif->rekey_data, 0, sizeof(arvif->rekey_data));
 
@@ -4230,8 +4225,6 @@ static int ath12k_mac_fils_discovery(struct ath12k_link_vif *arvif,
 	return ret;
 }
 
-static void ath12k_mac_vif_setup_ps(struct ath12k_link_vif *arvif);
-
 static void ath12k_mac_op_vif_cfg_changed(struct ieee80211_hw *hw,
 					  struct ieee80211_vif *vif,
 					  u64 changed)
@@ -4299,22 +4292,6 @@ static void ath12k_mac_op_vif_cfg_changed(struct ieee80211_hw *hw,
 			} else {
 				ath12k_bss_disassoc(ar, arvif);
 			}
-		}
-	}
-
-	/* PS is a vif notification. Association handling may have removed
-	 * the primary link from the local iteration mask above.
-	 */
-	if (changed & BSS_CHANGED_PS && vif->type == NL80211_IFTYPE_STATION) {
-		ahvif->ps = vif->cfg.ps;
-		links = ahvif->links_map;
-		for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
-			arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
-			if (!arvif || !arvif->is_created || !arvif->ar ||
-			    !arvif->ar->ab->hw_params->supports_sta_ps)
-				continue;
-
-			ath12k_mac_vif_setup_ps(arvif);
 		}
 	}
 }
@@ -4393,6 +4370,7 @@ static void ath12k_mac_bss_info_changed(struct ath12k *ar,
 {
 	struct ath12k_vif *ahvif = arvif->ahvif;
 	struct ieee80211_vif *vif = ath12k_ahvif_to_vif(ahvif);
+	struct ieee80211_vif_cfg *vif_cfg = &vif->cfg;
 	struct cfg80211_chan_def def;
 	u32 param_id, param_value;
 	enum nl80211_band band;
@@ -4679,6 +4657,12 @@ static void ath12k_mac_bss_info_changed(struct ath12k *ar,
 	}
 
 	ath12k_mac_fils_discovery(arvif, info);
+
+	if (changed & BSS_CHANGED_PS &&
+	    ar->ab->hw_params->supports_sta_ps) {
+		ahvif->ps = vif_cfg->ps;
+		ath12k_mac_vif_setup_ps(arvif);
+	}
 }
 
 static struct ath12k_vif_cache *ath12k_ahvif_get_link_cache(struct ath12k_vif *ahvif,
@@ -4815,8 +4799,7 @@ void ath12k_mac_scan_finish(struct ath12k *ar)
 	spin_unlock_bh(&ar->data_lock);
 }
 
-static int ath12k_scan_stop(struct ath12k *ar,
-			    const struct ath12k_wmi_scan_req_arg *start)
+static int ath12k_scan_stop(struct ath12k *ar)
 {
 	struct ath12k_wmi_scan_cancel_arg arg = {
 		.req_type = WLAN_SCAN_CANCEL_SINGLE,
@@ -4826,11 +4809,7 @@ static int ath12k_scan_stop(struct ath12k *ar,
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
-	if (start) {
-		arg.requester = start->scan_req_id;
-		arg.vdev_id = start->vdev_id;
-		arg.scan_id = start->scan_id;
-	}
+	/* TODO: Fill other STOP Params */
 	arg.pdev_id = ar->pdev->pdev_id;
 
 	ret = ath12k_wmi_send_scan_stop_cmd(ar, &arg);
@@ -4843,13 +4822,6 @@ static int ath12k_scan_stop(struct ath12k *ar,
 	if (ret == 0) {
 		ath12k_warn(ar->ab,
 			    "failed to receive scan abort comple: timed out\n");
-		/* Only a submitted cancellation with no reply indicates
-		 * that the firmware may still own this scan.
-		 */
-		if (start && !completion_done(&ar->scan.completed) &&
-		    !test_bit(ATH12K_FLAG_UNREGISTERING, &ar->ab->dev_flags) &&
-		    !test_and_set_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags))
-			queue_work(ar->ab->workqueue_aux, &ar->ab->reset_work);
 		ret = -ETIMEDOUT;
 	} else if (ret > 0) {
 		ret = 0;
@@ -4894,7 +4866,7 @@ static void ath12k_scan_abort(struct ath12k *ar)
 		ar->scan.state = ATH12K_SCAN_ABORTING;
 		spin_unlock_bh(&ar->data_lock);
 
-		ret = ath12k_scan_stop(ar, NULL);
+		ret = ath12k_scan_stop(ar);
 		if (ret)
 			ath12k_warn(ar->ab, "failed to abort scan: %d\n", ret);
 
@@ -4950,8 +4922,7 @@ static void ath12k_scan_vdev_clean_work(struct wiphy *wiphy, struct wiphy_work *
 	 * arvif is already deleted. Alternatively, if the scan vdev is not
 	 * being used as an actual vdev, then do not delete it.
 	 */
-	if (!arvif || arvif->is_started ||
-	    ar->wow.sched_vdev_plus_one == arvif->vdev_id + 1)
+	if (!arvif || arvif->is_started)
 		goto work_complete;
 
 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac clean scan vdev (link id %u)",
@@ -4993,26 +4964,7 @@ static int ath12k_start_scan(struct ath12k *ar,
 
 	ret = wait_for_completion_timeout(&ar->scan.started, 1 * HZ);
 	if (ret == 0) {
-		bool vermeer = !ar->scan.is_roc && vermeer_wifi_is_wcn7850(ar->ab->dev);
-
-		if (vermeer) {
-			/* CANCELLED events are routed by scan state and vdev.
-			 * A late STARTED may already have arrived at the deadline.
-			 */
-			spin_lock_bh(&ar->data_lock);
-			if (ar->scan.state == ATH12K_SCAN_RUNNING) {
-				spin_unlock_bh(&ar->data_lock);
-				return 0;
-			}
-			if (completion_done(&ar->scan.completed)) {
-				spin_unlock_bh(&ar->data_lock);
-				return -EINVAL;
-			}
-			ar->scan.state = ATH12K_SCAN_ABORTING;
-			spin_unlock_bh(&ar->data_lock);
-		}
-
-		ret = ath12k_scan_stop(ar, vermeer ? arg : NULL);
+		ret = ath12k_scan_stop(ar);
 		if (ret)
 			ath12k_warn(ar->ab, "failed to stop scan: %d\n", ret);
 
@@ -5024,10 +4976,7 @@ static int ath12k_start_scan(struct ath12k *ar,
 	 * firmware, but no need to wedge the driver due to that...
 	 */
 	spin_lock_bh(&ar->data_lock);
-	if (ar->scan.state == ATH12K_SCAN_IDLE ||
-	    (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
-	     ar->scan.state == ATH12K_SCAN_STARTING && !ar->scan.is_roc &&
-	     completion_done(&ar->scan.completed) && vermeer_wifi_is_wcn7850(ar->ab->dev))) {
+	if (ar->scan.state == ATH12K_SCAN_IDLE) {
 		spin_unlock_bh(&ar->data_lock);
 		return -EINVAL;
 	}
@@ -5306,8 +5255,6 @@ static int ath12k_mac_initiate_hw_scan(struct ieee80211_hw *hw,
 	ath12k_wmi_start_scan_init(ar, arg);
 	arg->vdev_id = arvif->vdev_id;
 	arg->scan_id = ATH12K_SCAN_ID;
-	if (vermeer_wifi_is_wcn7850(ar->ab->dev))
-		arg->scan_ev_start_failed = 1;
 
 	if (req->ie_len) {
 		arg->extraie.ptr = kmemdup(req->ie, req->ie_len, GFP_KERNEL);
@@ -5337,13 +5284,6 @@ static int ath12k_mac_initiate_hw_scan(struct ieee80211_hw *hw,
 
 		for (i = 0; i < arg->num_chan; i++)
 			arg->chan_list[i] = chan_list[i]->center_freq;
-	}
-
-	if ((req->flags & NL80211_SCAN_FLAG_RANDOM_ADDR) &&
-	    test_bit(WMI_TLV_SERVICE_SPOOF_MAC_SUPPORT, ar->wmi->wmi_ab->svc_map)) {
-		arg->scan_f_add_spoofed_mac_in_probe = 1;
-		ether_addr_copy(arg->mac_addr.addr, req->mac_addr);
-		ether_addr_copy(arg->mac_mask.addr, req->mac_addr_mask);
 	}
 
 	ret = ath12k_start_scan(ar, arg);
@@ -5670,11 +5610,6 @@ static int ath12k_clear_peer_keys(struct ath12k_link_vif *arvif,
 		spin_unlock_bh(&ab->base_lock);
 	}
 
-	if (arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
-		arvif->pairwise_key_done = false;
-		arvif->group_key_valid = false;
-	}
-
 	return first_errno;
 }
 
@@ -5723,12 +5658,6 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
 		/* if the peer doesn't exist there is no key to disable
 		 * anymore
 		 */
-		if (arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
-			if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)
-				arvif->pairwise_key_done = false;
-			else
-				arvif->group_key_valid = false;
-		}
 		return 0;
 	}
 
@@ -5834,25 +5763,7 @@ static int ath12k_mac_update_key_cache(struct ath12k_vif_cache *cache,
 	return 0;
 }
 
-static atomic_t k70wifi_budget = ATOMIC_INIT(4000);
-
-static int ath12k_mac_op_set_key_inner(struct ieee80211_hw *hw, enum set_key_cmd cmd,
-				 struct ieee80211_vif *vif, struct ieee80211_sta *sta,
-				 struct ieee80211_key_conf *key);
-
 static int ath12k_mac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
-				 struct ieee80211_vif *vif, struct ieee80211_sta *sta,
-				 struct ieee80211_key_conf *key)
-{
-	int r = ath12k_mac_op_set_key_inner(hw, cmd, vif, sta, key);
-
-	if (atomic_dec_if_positive(&k70wifi_budget) >= 0)
-		pr_emerg("K70WIFI: setkey cmd=%d idx=%d cipher=%#x flags=%#x sta=%d ret=%d\n",
-			 cmd, key->keyidx, key->cipher, key->flags, sta ? 1 : 0, r);
-	return r;
-}
-
-static int ath12k_mac_op_set_key_inner(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 				 struct ieee80211_vif *vif, struct ieee80211_sta *sta,
 				 struct ieee80211_key_conf *key)
 {
@@ -5867,9 +5778,8 @@ static int ath12k_mac_op_set_key_inner(struct ieee80211_hw *hw, enum set_key_cmd
 
 	lockdep_assert_wiphy(hw->wiphy);
 
-	/* IGTK and BIGTK need to be done in host software */
-	if (key->keyidx == 4 || key->keyidx == 5 ||
-	    key->keyidx == 6 || key->keyidx == 7)
+	/* IGTK needs to be done in host software */
+	if (key->keyidx == 4 || key->keyidx == 5)
 		return 1;
 
 	if (key->keyidx > WMI_MAX_KEY_INDEX)
@@ -5883,7 +5793,6 @@ static int ath12k_mac_op_set_key_inner(struct ieee80211_hw *hw, enum set_key_cmd
 		 */
 		if (sta->mlo) {
 			links = ahsta->links_map;
-			ret = 0;
 			for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
 				arvif = wiphy_dereference(hw->wiphy,
 							  ahvif->link[link_id]);
@@ -5896,24 +5805,19 @@ static int ath12k_mac_op_set_key_inner(struct ieee80211_hw *hw, enum set_key_cmd
 					 */
 					continue;
 
-				if (!arvif->is_created || !arvif->ar)
-					continue;
-
 				ret = ath12k_mac_set_key(arvif->ar, cmd, arvif,
 							 arsta, key);
 				if (ret)
 					break;
 			}
 
-			return ret;
+			return 0;
 		}
 
 		arsta = &ahsta->deflink;
 		arvif = arsta->arvif;
 		if (WARN_ON(!arvif))
 			return -EINVAL;
-		if (!arvif->is_created || !arvif->ar)
-			return cmd == DISABLE_KEY ? 0 : -EINVAL;
 
 		ret = ath12k_mac_set_key(arvif->ar, cmd, arvif, arsta, key);
 		if (ret)
@@ -8624,7 +8528,6 @@ static int ath12k_mac_mgmt_tx_wmi(struct ath12k *ar, struct ath12k_link_vif *arv
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
-	vermeer_wifi_filter_ap_vht(arvif->ahvif->vif, skb, NULL);
 	skb_cb->ar = ar;
 	spin_lock_bh(&ar->txmgmt_idr_lock);
 	buf_id = idr_alloc(&ar->txmgmt_idr, skb, 0,
@@ -9439,32 +9342,6 @@ static void ath12k_drain_tx(struct ath12k_hw *ah)
 		ath12k_mac_drain_tx(ar);
 }
 
-static void ath12k_mac_nlo_results(struct wiphy *wiphy, struct wiphy_work *work)
-{
-	struct ath12k *ar = container_of(work, struct ath12k, wow.match_work.work);
-	bool report;
-
-	spin_lock_bh(&ar->data_lock);
-	report = ar->wow.match_pending && ar->wow.sched_vdev_plus_one;
-	ar->wow.match_pending = false;
-	spin_unlock_bh(&ar->data_lock);
-
-	if (report)
-		ieee80211_sched_scan_results(ath12k_ar_to_hw(ar));
-}
-
-static void ath12k_mac_clear_sched_scan(struct ath12k *ar)
-{
-	struct wiphy *wiphy = ath12k_ar_to_hw(ar)->wiphy;
-
-	lockdep_assert_wiphy(wiphy);
-	spin_lock_bh(&ar->data_lock);
-	ar->wow.sched_vdev_plus_one = 0;
-	ar->wow.match_pending = false;
-	spin_unlock_bh(&ar->data_lock);
-	wiphy_delayed_work_cancel(wiphy, &ar->wow.match_work);
-}
-
 static int ath12k_mac_op_start(struct ieee80211_hw *hw)
 {
 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
@@ -9498,8 +9375,6 @@ static int ath12k_mac_op_start(struct ieee80211_hw *hw)
 	}
 
 	for_each_ar(ah, ar, i) {
-		/* Firmware restart invalidates the previous scan owner. */
-		ath12k_mac_clear_sched_scan(ar);
 		ret = ath12k_mac_start(ar);
 		if (ret) {
 			ah->state = ATH12K_HW_STATE_OFF;
@@ -9595,7 +9470,6 @@ static void ath12k_mac_stop(struct ath12k *ar)
 
 	clear_bit(ATH12K_FLAG_CAC_RUNNING, &ar->dev_flags);
 
-	ath12k_mac_clear_sched_scan(ar);
 	cancel_delayed_work_sync(&ar->scan.timeout);
 	wiphy_work_cancel(ath12k_ar_to_hw(ar)->wiphy, &ar->scan.vdev_clean_wk);
 	cancel_work_sync(&ar->regd_channel_update_work);
@@ -9772,7 +9646,6 @@ static void ath12k_mac_update_vif_offload(struct ath12k_link_vif *arvif)
 	u32 param_id, param_value;
 	int ret;
 
-	vermeer_wifi_sta_tx(ab->dev, vif);
 	param_id = WMI_VDEV_PARAM_TX_ENCAP_TYPE;
 	if (vif->type != NL80211_IFTYPE_STATION &&
 	    vif->type != NL80211_IFTYPE_AP)
@@ -9856,20 +9729,6 @@ static bool ath12k_mac_vif_ap_active_any(struct ath12k_base *ab)
 	return false;
 }
 
-static bool ath12k_mac_vif_sta_active_any(struct ath12k *ar)
-{
-	struct ath12k_link_vif *arvif;
-
-	list_for_each_entry(arvif, &ar->arvifs, list) {
-		if (arvif->is_up &&
-		    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
-		    arvif->ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_NONE)
-			return true;
-	}
-
-	return false;
-}
-
 void ath12k_mac_11d_scan_start(struct ath12k *ar, u32 vdev_id)
 {
 	struct wmi_11d_scan_start_arg arg;
@@ -9886,8 +9745,7 @@ void ath12k_mac_11d_scan_start(struct ath12k *ar, u32 vdev_id)
 	if (!test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ar->ab->wmi_ab.svc_map))
 		goto fin;
 
-	if (ath12k_mac_vif_ap_active_any(ar->ab) ||
-	    ath12k_mac_vif_sta_active_any(ar))
+	if (ath12k_mac_vif_ap_active_any(ar->ab))
 		goto fin;
 
 	arg.vdev_id = vdev_id;
@@ -10425,7 +10283,6 @@ static int ath12k_mac_op_add_interface(struct ieee80211_hw *hw,
 	arvif = &ahvif->deflink;
 
 	ath12k_mac_init_arvif(ahvif, arvif, -1);
-	vermeer_wifi_sta_tx(ath12k_ah_to_ar(ah, 0)->ab->dev, vif);
 
 	/* Allocate Default Queue now and reassign during actual vdev create */
 	vif->cab_queue = ATH12K_HW_DEFAULT_QUEUE;
@@ -10490,11 +10347,6 @@ static int ath12k_mac_vdev_delete(struct ath12k *ar, struct ath12k_link_vif *arv
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
-	if (ar->wow.sched_vdev_plus_one == arvif->vdev_id + 1) {
-		ath12k_mac_clear_sched_scan(ar);
-		ieee80211_sched_scan_stopped(ath12k_ar_to_hw(ar));
-	}
-
 	reinit_completion(&ar->vdev_delete_done);
 
 	ret = ath12k_wmi_vdev_delete(ar, arvif->vdev_id);
@@ -10541,8 +10393,6 @@ err_vdev_del:
 
 	/* TODO: recal traffic pause state based on the available vdevs */
 	arvif->is_created = false;
-	arvif->pairwise_key_done = false;
-	arvif->group_key_valid = false;
 	arvif->ar = NULL;
 
 	return ret;
@@ -11947,7 +11797,6 @@ ath12k_mac_op_unassign_vif_chanctx(struct ieee80211_hw *hw,
 	if (test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ab->wmi_ab.svc_map) &&
 	    ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
 	    ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_NONE &&
-	    !ath12k_mac_vif_sta_active_any(ar) &&
 	    ar->state_11d != ATH12K_11D_PREPARING) {
 		reinit_completion(&ar->completed_11d_scan);
 		ar->state_11d = ATH12K_11D_PREPARING;
@@ -13061,36 +12910,12 @@ ath12k_mac_update_bss_chan_survey(struct ath12k *ar,
 		ath12k_warn(ar->ab, "bss channel survey timed out\n");
 }
 
-/* WMI stores survey samples across all bands supported by this radio. */
-int ath12k_mac_survey_idx(struct ath12k *ar, int freq)
-{
-	struct ieee80211_supported_band *sband;
-	struct ieee80211_hw *hw = ath12k_ar_to_hw(ar);
-	int band, ch, idx = 0;
-
-	for (band = NL80211_BAND_2GHZ; band < NUM_NL80211_BANDS; band++) {
-		if (!ar->mac.sbands[band].channels)
-			continue;
-
-		sband = hw->wiphy->bands[band];
-		if (!sband)
-			continue;
-
-		for (ch = 0; ch < sband->n_channels; ch++, idx++)
-			if (sband->channels[ch].center_freq == freq)
-				return idx;
-	}
-
-	return ARRAY_SIZE(ar->survey);
-}
-
 static int ath12k_mac_op_get_survey(struct ieee80211_hw *hw, int idx,
 				    struct survey_info *survey)
 {
 	struct ath12k *ar;
 	struct ieee80211_supported_band *sband;
 	struct survey_info *ar_survey;
-	int survey_idx;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
@@ -13125,11 +12950,7 @@ static int ath12k_mac_op_get_survey(struct ieee80211_hw *hw, int idx,
 		return -ENOENT;
 	}
 
-	survey_idx = ath12k_mac_survey_idx(ar, sband->channels[idx].center_freq);
-	if (survey_idx >= ARRAY_SIZE(ar->survey))
-		return -ENOENT;
-
-	ar_survey = &ar->survey[survey_idx];
+	ar_survey = &ar->survey[idx];
 
 	ath12k_mac_update_bss_chan_survey(ar, &sband->channels[idx]);
 
@@ -13164,15 +12985,6 @@ static void ath12k_mac_put_chain_rssi(struct station_info *sinfo,
 			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_CHAIN_SIGNAL);
 		}
 	}
-}
-
-/* mac80211 collects final statistics after removing the station from
- * its lookup table. Firmware RSSI replies can no longer find it then.
- */
-static bool ath12k_mac_sta_can_query_stats(struct ath12k_sta *ahsta)
-{
-	return ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
-	       ahsta->state >= IEEE80211_STA_ASSOC;
 }
 
 static void ath12k_mac_op_sta_statistics(struct ieee80211_hw *hw,
@@ -13228,13 +13040,13 @@ static void ath12k_mac_op_sta_statistics(struct ieee80211_hw *hw,
 	params.stats_id = WMI_REQUEST_VDEV_STAT;
 
 	if (!signal &&
-	    ath12k_mac_sta_can_query_stats(ahsta) &&
+	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
 	    !(ath12k_mac_get_fw_stats(ar, &params)))
 		signal = arsta->rssi_beacon;
 
 	params.stats_id = WMI_REQUEST_RSSI_PER_CHAIN_STAT;
 	if (!(sinfo->filled & BIT_ULL(NL80211_STA_INFO_CHAIN_SIGNAL)) &&
-	    ath12k_mac_sta_can_query_stats(ahsta) &&
+	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
 	    !(ath12k_mac_get_fw_stats(ar, &params)))
 		ath12k_mac_put_chain_rssi(sinfo, arsta);
 
@@ -13319,7 +13131,7 @@ static void ath12k_mac_op_link_sta_statistics(struct ieee80211_hw *hw,
 	params.stats_id = WMI_REQUEST_VDEV_STAT;
 
 	if (!signal &&
-	    ath12k_mac_sta_can_query_stats(ahsta) &&
+	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
 	    !(ath12k_mac_get_fw_stats(ar, &params)))
 		signal = arsta->rssi_beacon;
 
@@ -13492,7 +13304,7 @@ static int ath12k_mac_op_remain_on_channel(struct ieee80211_hw *hw,
 	ret = wait_for_completion_timeout(&ar->scan.on_channel, 3 * HZ);
 	if (ret == 0) {
 		ath12k_warn(ar->ab, "failed to switch to channel for roc scan\n");
-		ret = ath12k_scan_stop(ar, NULL);
+		ret = ath12k_scan_stop(ar);
 		if (ret)
 			ath12k_warn(ar->ab, "failed to stop scan: %d\n", ret);
 		return -ETIMEDOUT;
@@ -13513,40 +13325,11 @@ static void ath12k_mac_op_set_rekey_data(struct ieee80211_hw *hw,
 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
 	struct ath12k *ar = ath12k_ah_to_ar(ah, 0);
 	struct ath12k_link_vif *arvif;
-	struct ieee80211_sta *sta;
-	bool mfp = false;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
 	arvif = &ahvif->deflink;
 	rekey_data = &arvif->rekey_data;
-
-	rcu_read_lock();
-	sta = ieee80211_find_sta(vif, vif->cfg.ap_addr);
-	if (sta)
-		mfp = sta->mfp;
-	rcu_read_unlock();
-
-	/* Legacy WMI_GTK_OFFLOAD_CMDID only supports 16-byte SHA-1 KCK/KEK
-	 * and cannot update host-software IGTK/BIGTK or MLO link GTKs.
-	 * Disable firmware offload for WPA3/PMF/MLO/extended-key sessions so
-	 * WoW wakes the host via WOW_EAPOL_RECVD_EVENT to let wpa_supplicant
-	 * process group rekeys cleanly.
-	 */
-	if (ieee80211_vif_is_mld(vif) || mfp ||
-	    data->kck_len != NL80211_KCK_LEN ||
-	    data->kek_len != NL80211_KEK_LEN ||
-	    (data->akm &&
-	     data->akm != WLAN_AKM_SUITE_PSK &&
-	     data->akm != WLAN_AKM_SUITE_8021X)) {
-		memset(rekey_data, 0, sizeof(*rekey_data));
-		ath12k_dbg(ar->ab, ATH12K_DBG_MAC,
-			   "mac disable gtk rekey offload vdev %d akm %#x mfp %d mld %d kck %u kek %u\n",
-			   arvif->vdev_id, data->akm, mfp,
-			   ieee80211_vif_is_mld(vif),
-			   data->kck_len, data->kek_len);
-		return;
-	}
 
 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac set rekey data vdev %d\n",
 		   arvif->vdev_id);
@@ -13564,93 +13347,10 @@ static void ath12k_mac_op_set_rekey_data(struct ieee80211_hw *hw,
 	ath12k_dbg_dump(ar->ab, ATH12K_DBG_MAC, "kck", NULL,
 			rekey_data->kck, NL80211_KCK_LEN);
 	ath12k_dbg_dump(ar->ab, ATH12K_DBG_MAC, "kek", NULL,
-			rekey_data->kek, NL80211_KEK_LEN);
+			rekey_data->kck, NL80211_KEK_LEN);
 	ath12k_dbg_dump(ar->ab, ATH12K_DBG_MAC, "replay ctr", NULL,
 			&rekey_data->replay_ctr, sizeof(rekey_data->replay_ctr));
 }
-
-#if defined(CONFIG_PM) && defined(CONFIG_XIAOMI_VERMEER)
-static int ath12k_mac_op_sched_scan_start(struct ieee80211_hw *hw,
-					  struct ieee80211_vif *vif,
-					  struct cfg80211_sched_scan_request *req,
-					  struct ieee80211_scan_ies *ies)
-{
-	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
-	struct ath12k *ar = ath12k_ah_to_ar(ah, 0);
-	struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(vif);
-	struct ath12k_link_vif *arvif;
-	bool created = false;
-	int ret;
-
-	lockdep_assert_wiphy(hw->wiphy);
-	if (!hw->wiphy->max_sched_scan_reqs ||
-	    vif->type != NL80211_IFTYPE_STATION || vif->p2p ||
-	    ieee80211_vif_is_mld(vif) || vif->cfg.assoc || req->ie_len)
-		return -EOPNOTSUPP;
-	if (ar->wow.sched_vdev_plus_one || ar->nlo_enabled)
-		return -EBUSY;
-
-	/* Channel unassign retains the STA vdev after connection loss.
-	 * Reuse it, or create link zero for a cold disconnected scan.
-	 */
-	arvif = &ahvif->deflink;
-	if (arvif->is_created) {
-		if (arvif->ar != ar || arvif->is_started || arvif->is_up)
-			return -EBUSY;
-	} else {
-		if (ahvif->links_map)
-			return -EBUSY;
-		arvif = ath12k_mac_assign_link_vif(ah, vif, 0);
-		if (!arvif)
-			return -ENOMEM;
-		ret = ath12k_mac_vdev_create(ar, arvif);
-		if (ret) {
-			ath12k_mac_unassign_link_vif(arvif);
-			return ret;
-		}
-		created = true;
-	}
-
-	spin_lock_bh(&ar->data_lock);
-	ar->wow.sched_vdev_plus_one = arvif->vdev_id + 1;
-	spin_unlock_bh(&ar->data_lock);
-	ret = ath12k_wow_sched_scan(ar, arvif->vdev_id, req);
-	if (!ret) {
-		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
-			ath12k_info(ar->ab, "PNO started vdev %u networks %u channels %u\n",
-				    arvif->vdev_id, req->n_match_sets, req->n_channels);
-		return 0;
-	}
-
-	ath12k_mac_clear_sched_scan(ar);
-	if (created) {
-		ath12k_mac_remove_link_interface(hw, arvif);
-		ath12k_mac_unassign_link_vif(arvif);
-	}
-	return ret;
-}
-
-static int ath12k_mac_op_sched_scan_stop(struct ieee80211_hw *hw,
-					 struct ieee80211_vif *vif)
-{
-	struct ath12k_link_vif *arvif = &ath12k_vif_to_ahvif(vif)->deflink;
-	struct ath12k *ar = ath12k_ah_to_ar(ath12k_hw_to_ah(hw), 0);
-	int ret;
-
-	lockdep_assert_wiphy(hw->wiphy);
-	if (!arvif->is_created || ar->wow.sched_vdev_plus_one != arvif->vdev_id + 1)
-		return 0;
-
-	ret = ath12k_wow_sched_scan(ar, arvif->vdev_id, NULL);
-	if (ret)
-		return ret;
-	ath12k_mac_clear_sched_scan(ar);
-	/* Leave the default STA vdev to chanctx assignment, ordinary scan
-	 * cleanup or remove_interface, just as after disassociation.
-	 */
-	return 0;
-}
-#endif
 
 static const struct ieee80211_ops ath12k_ops = {
 	.tx				= ath12k_mac_op_tx,
@@ -13696,10 +13396,6 @@ static const struct ieee80211_ops ath12k_ops = {
 	.change_sta_links               = ath12k_mac_op_change_sta_links,
 	.can_activate_links             = ath12k_mac_op_can_activate_links,
 #ifdef CONFIG_PM
-#ifdef CONFIG_XIAOMI_VERMEER
-	.sched_scan_start		= ath12k_mac_op_sched_scan_start,
-	.sched_scan_stop		= ath12k_mac_op_sched_scan_stop,
-#endif
 	.suspend			= ath12k_wow_op_suspend,
 	.resume				= ath12k_wow_op_resume,
 	.set_wakeup			= ath12k_wow_op_set_wakeup,
@@ -14014,13 +13710,10 @@ ath12k_mac_setup_radio_iface_comb(struct ath12k *ar,
 	u16 interface_modes = ar->ab->hw_params->interface_modes;
 	struct ieee80211_iface_limit *limits;
 	int n_limits, max_interfaces;
-	u32 max_sta;
 	bool ap, mesh, p2p;
 
 	ap = interface_modes & BIT(NL80211_IFTYPE_AP);
 	p2p = interface_modes & BIT(NL80211_IFTYPE_P2P_DEVICE);
-	max_sta = ar->ab->hw_params->single_pdev_only ?
-		  vermeer_wifi_max_sta_ifaces(ar->ab->dev) : 1;
 
 	mesh = IS_ENABLED(CONFIG_MAC80211_MESH) &&
 	       (interface_modes & BIT(NL80211_IFTYPE_MESH_POINT));
@@ -14036,14 +13729,14 @@ ath12k_mac_setup_radio_iface_comb(struct ath12k *ar,
 			max_interfaces = 3;
 	} else {
 		n_limits = 1;
-		max_interfaces = max_sta;
+		max_interfaces = 1;
 	}
 
 	limits = kcalloc(n_limits, sizeof(*limits), GFP_KERNEL);
 	if (!limits)
 		return -ENOMEM;
 
-	limits[0].max = max_sta;
+	limits[0].max = 1;
 	limits[0].types |= BIT(NL80211_IFTYPE_STATION);
 
 	if (ap || mesh || p2p)
@@ -14064,8 +13757,6 @@ ath12k_mac_setup_radio_iface_comb(struct ath12k *ar,
 
 	comb[0].limits = limits;
 	comb[0].n_limits = n_limits;
-	if (p2p && vermeer_wifi_legacy_p2p(ar->ab->dev))
-		comb[0].n_limits--;
 	comb[0].max_interfaces = max_interfaces;
 	comb[0].beacon_int_infra_match = true;
 	comb[0].beacon_int_min_gcd = 100;
@@ -14440,8 +14131,6 @@ static int ath12k_mac_hw_register(struct ath12k_hw *ah)
 	wiphy->available_antennas_rx = antennas_rx;
 	wiphy->available_antennas_tx = antennas_tx;
 
-	if (ah->num_radio == 1 && ah->radio[0].ab->hw_params->single_pdev_only)
-		vermeer_wifi_setup_wiphy_addrs(ab->dev, wiphy, mac_addr);
 	SET_IEEE80211_PERM_ADDR(hw, mac_addr);
 	SET_IEEE80211_DEV(hw, ab->dev);
 
@@ -14452,8 +14141,6 @@ static int ath12k_mac_hw_register(struct ath12k_hw *ah)
 	}
 
 	wiphy->interface_modes = ath12k_mac_get_ifmodes(ah);
-	if (vermeer_wifi_legacy_p2p(ab->dev))
-		wiphy->interface_modes &= ~BIT(NL80211_IFTYPE_P2P_DEVICE);
 
 	if (ah->num_radio == 1 &&
 	    wiphy->bands[NL80211_BAND_2GHZ] &&
@@ -14578,20 +14265,10 @@ static int ath12k_mac_hw_register(struct ath12k_hw *ah)
 		ieee80211_hw_set(hw, SUPPORT_FAST_XMIT);
 	}
 
-	wiphy->features |= NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR;
-
 	if (test_bit(WMI_TLV_SERVICE_NLO, ar->wmi->wmi_ab->svc_map)) {
-		if (IS_ENABLED(CONFIG_PM) && ah->num_radio == 1 &&
-		    ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
-		    vermeer_wifi_is_wcn7850(ab->dev) &&
-		    test_bit(WMI_TLV_SERVICE_WOW, ab->wmi_ab.svc_map)) {
-			wiphy->max_sched_scan_reqs = 1;
-			wiphy->features |= NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR;
-		}
 		wiphy->max_sched_scan_ssids = WMI_PNO_MAX_SUPP_NETWORKS;
 		wiphy->max_match_sets = WMI_PNO_MAX_SUPP_NETWORKS;
-		wiphy->max_sched_scan_ie_len = wiphy->max_sched_scan_reqs ?
-					       0 : WMI_PNO_MAX_IE_LENGTH;
+		wiphy->max_sched_scan_ie_len = WMI_PNO_MAX_IE_LENGTH;
 		wiphy->max_sched_scan_plans = WMI_PNO_MAX_SCHED_SCAN_PLANS;
 		wiphy->max_sched_scan_plan_interval =
 					WMI_PNO_MAX_SCHED_SCAN_PLAN_INT;
@@ -14722,7 +14399,6 @@ static void ath12k_mac_setup(struct ath12k *ar)
 
 	INIT_DELAYED_WORK(&ar->scan.timeout, ath12k_scan_timeout_work);
 	wiphy_work_init(&ar->scan.vdev_clean_wk, ath12k_scan_vdev_clean_work);
-	wiphy_delayed_work_init(&ar->wow.match_work, ath12k_mac_nlo_results);
 	INIT_WORK(&ar->regd_channel_update_work, ath12k_regd_update_chan_list_work);
 	INIT_LIST_HEAD(&ar->regd_channel_update_queue);
 	INIT_WORK(&ar->regd_update_work, ath12k_regd_update_work);
@@ -15123,14 +14799,6 @@ int ath12k_mac_vif_set_keepalive(struct ath12k_link_vif *arvif,
 
 	if (arvif->ahvif->vdev_type != WMI_VDEV_TYPE_STA)
 		return 0;
-
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && interval &&
-	    vermeer_wifi_is_wcn7850(ar->ab->dev))
-		dev_info_ratelimited(ar->ab->dev,
-				     "WoW STA %u ps %u dtim %u keepalive %u s supported %d\n",
-				     arvif->vdev_id, arvif->ahvif->ps, arvif->dtim_period,
-				     interval, !!test_bit(WMI_TLV_SERVICE_STA_KEEP_ALIVE,
-							  ar->ab->wmi_ab.svc_map));
 
 	if (!test_bit(WMI_TLV_SERVICE_STA_KEEP_ALIVE, ar->ab->wmi_ab.svc_map))
 		return 0;

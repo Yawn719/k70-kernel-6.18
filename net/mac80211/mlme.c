@@ -3321,11 +3321,6 @@ static bool ieee80211_powersave_allowed(struct ieee80211_sub_if_data *sdata)
 	if (!mgd->powersave)
 		return false;
 
-#ifdef CONFIG_XIAOMI_VERMEER
-	if (mgd->vermeer_monitor.awake)
-		return false;
-#endif
-
 	if (mgd->broken_ap)
 		return false;
 
@@ -3803,14 +3798,6 @@ static void __ieee80211_stop_poll(struct ieee80211_sub_if_data *sdata)
 	lockdep_assert_wiphy(sdata->local->hw.wiphy);
 
 	sdata->u.mgd.flags &= ~IEEE80211_STA_CONNECTION_POLL;
-#ifdef CONFIG_XIAOMI_VERMEER
-	/* Scan completion can stop polling under RCU. Defer driver calls. */
-	if (sdata->u.mgd.vermeer_monitor.awake &&
-	    !wiphy_delayed_work_pending(sdata->local->hw.wiphy,
-					&sdata->u.mgd.vermeer_restore_ps))
-		wiphy_work_queue(sdata->local->hw.wiphy,
-				 &sdata->u.mgd.vermeer_restore_ps.work);
-#endif
 	ieee80211_run_deferred_scan(sdata->local);
 }
 
@@ -4006,11 +3993,6 @@ static void ieee80211_set_associated(struct ieee80211_sub_if_data *sdata,
 		ieee80211_recalc_smps(sdata, &sdata->deflink);
 	ieee80211_recalc_ps_vif(sdata);
 
-#ifdef CONFIG_XIAOMI_VERMEER
-	if (!sdata->vif.p2p && !ieee80211_vif_is_mld(&sdata->vif))
-		vermeer_wifi_monitor_start(&sdata->u.mgd.vermeer_monitor,
-					   sdata->dev, &sdata->u.mgd.monitor_work);
-#endif
 	netif_carrier_on(sdata->dev);
 }
 
@@ -4077,9 +4059,6 @@ static void ieee80211_set_disassoc(struct ieee80211_sub_if_data *sdata,
 
 	ieee80211_stop_poll(sdata);
 
-#ifdef CONFIG_XIAOMI_VERMEER
-	vermeer_wifi_monitor_stop(&ifmgd->vermeer_monitor, &ifmgd->vermeer_restore_ps);
-#endif
 	ifmgd->associated = false;
 
 	if (tx) {
@@ -5025,37 +5004,6 @@ const char *ieee80211_get_reason_code_string(u16 reason_code)
 	}
 }
 
-static void ieee80211_record_handshake_timeout(struct ieee80211_sub_if_data *sdata,
-					       u16 reason)
-{
-#ifdef CONFIG_XIAOMI_VERMEER
-	if (reason == WLAN_REASON_4WAY_HANDSHAKE_TIMEOUT &&
-	    sdata->deflink.u.mgd.conn.mode == IEEE80211_CONN_MODE_EHT)
-		vermeer_wifi_handshake_timeout(wiphy_dev(sdata->local->hw.wiphy),
-					       &sdata->vif, &sdata->u.mgd.vermeer_retry);
-#endif
-}
-
-/* Apply the same limits before channel selection in auth and association. */
-static void ieee80211_limit_retry_mode(struct ieee80211_sub_if_data *sdata,
-				       const struct cfg80211_bss *bss,
-				       struct ieee80211_conn_settings *conn)
-{
-#ifdef CONFIG_XIAOMI_VERMEER
-	struct vermeer_wifi_retry *retry = &sdata->u.mgd.vermeer_retry;
-
-	if (conn->mode != IEEE80211_CONN_MODE_EHT ||
-	    bss->channel->band != NL80211_BAND_5GHZ ||
-	    !ether_addr_equal(retry->bssid, bss->bssid) ||
-	    !time_before(jiffies, retry->expires))
-		return;
-
-	conn->mode = IEEE80211_CONN_MODE_HE;
-	conn->bw_limit = min_t(enum ieee80211_conn_bw_limit, conn->bw_limit,
-			       IEEE80211_CONN_BW_LIMIT_80);
-#endif
-}
-
 static void ieee80211_rx_mgmt_deauth(struct ieee80211_sub_if_data *sdata,
 				     struct ieee80211_mgmt *mgmt, size_t len)
 {
@@ -5080,7 +5028,6 @@ static void ieee80211_rx_mgmt_deauth(struct ieee80211_sub_if_data *sdata,
 			   sdata->vif.cfg.ap_addr, reason_code,
 			   ieee80211_get_reason_code_string(reason_code));
 
-		ieee80211_record_handshake_timeout(sdata, reason_code);
 		ieee80211_set_disassoc(sdata, 0, 0, false, NULL);
 
 		ieee80211_report_disconnect(sdata, (u8 *)mgmt, len, false,
@@ -5129,7 +5076,6 @@ static void ieee80211_rx_mgmt_disassoc(struct ieee80211_sub_if_data *sdata,
 		   sdata->vif.cfg.ap_addr, reason_code,
 		   ieee80211_get_reason_code_string(reason_code));
 
-	ieee80211_record_handshake_timeout(sdata, reason_code);
 	ieee80211_set_disassoc(sdata, 0, 0, false, NULL);
 
 	ieee80211_report_disconnect(sdata, (u8 *)mgmt, len, false, reason_code,
@@ -8786,25 +8732,6 @@ static void ieee80211_sta_conn_mon_timer(struct timer_list *t)
 	wiphy_work_queue(local->hw.wiphy, &sdata->u.mgd.monitor_work);
 }
 
-#ifdef CONFIG_XIAOMI_VERMEER
-static void ieee80211_vermeer_restore_ps(struct wiphy *wiphy, struct wiphy_work *work)
-{
-	struct ieee80211_sub_if_data *sdata =
-		container_of(work, struct ieee80211_sub_if_data,
-			     u.mgd.vermeer_restore_ps.work);
-	struct ieee80211_if_managed *mgd = &sdata->u.mgd;
-
-	/* Poll completion will queue us again. A new recovery may have
-	 * rearmed the timer while this work was waiting for the wiphy.
-	 */
-	if ((mgd->flags & IEEE80211_STA_CONNECTION_POLL) ||
-	    wiphy_delayed_work_pending(wiphy, &mgd->vermeer_restore_ps))
-		return;
-	mgd->vermeer_monitor.awake = false;
-	ieee80211_recalc_ps_vif(sdata);
-}
-#endif
-
 static void ieee80211_sta_monitor_work(struct wiphy *wiphy,
 				       struct wiphy_work *work)
 {
@@ -8812,21 +8739,6 @@ static void ieee80211_sta_monitor_work(struct wiphy *wiphy,
 		container_of(work, struct ieee80211_sub_if_data,
 			     u.mgd.monitor_work);
 
-#ifdef CONFIG_XIAOMI_VERMEER
-	struct ieee80211_if_managed *mgd = &sdata->u.mgd;
-
-	if (mgd->vermeer_monitor.netdev) {
-		if (ieee80211_is_csa_in_progress(sdata) || sdata->local->suspending ||
-		    !ieee80211_sdata_running(sdata) || !mgd->associated) {
-			WRITE_ONCE(mgd->vermeer_monitor.pending, false);
-			return;
-		}
-		/* Global PS recalculation skips SUPPORTS_DYNAMIC_PS drivers. */
-		if (vermeer_wifi_monitor_recover(&mgd->vermeer_monitor,
-						 &mgd->vermeer_restore_ps))
-			ieee80211_recalc_ps_vif(sdata);
-	}
-#endif
 	ieee80211_mgd_probe_ap(sdata, false);
 }
 
@@ -8966,9 +8878,6 @@ void ieee80211_sta_setup_sdata(struct ieee80211_sub_if_data *sdata)
 {
 	struct ieee80211_if_managed *ifmgd = &sdata->u.mgd;
 
-#ifdef CONFIG_XIAOMI_VERMEER
-	wiphy_delayed_work_init(&ifmgd->vermeer_restore_ps, ieee80211_vermeer_restore_ps);
-#endif
 	wiphy_work_init(&ifmgd->monitor_work, ieee80211_sta_monitor_work);
 	wiphy_work_init(&ifmgd->beacon_connection_loss_work,
 			ieee80211_beacon_connection_loss_work);
@@ -9498,9 +9407,6 @@ int ieee80211_mgd_auth(struct ieee80211_sub_if_data *sdata,
 	ieee80211_determine_our_sta_mode_auth(sdata, sband, req, wmm_used,
 					      &conn);
 
-	if (req->link_id < 0)
-		ieee80211_limit_retry_mode(sdata, req->bss, &conn);
-
 	err = ieee80211_prep_connection(sdata, req->bss, req->link_id,
 					req->ap_mld_addr, cont_auth,
 					&conn, false,
@@ -9960,8 +9866,6 @@ int ieee80211_mgd_assoc(struct ieee80211_sub_if_data *sdata,
 		ieee80211_determine_our_sta_mode_assoc(sdata, sband, req,
 						       assoc_data->wmm, 0,
 						       &assoc_data->link[0].conn);
-
-		ieee80211_limit_retry_mode(sdata, cbss, &assoc_data->link[0].conn);
 
 		uapsd_supported = bss->uapsd_supported;
 

@@ -90,10 +90,6 @@ enum ath12k_pci_flags {
 	ATH12K_PCI_FLAG_IS_MSI_64,
 	ATH12K_PCI_ASPM_RESTORE,
 	ATH12K_PCI_FLAG_MULTI_MSI_VECTORS,
-	ATH12K_PCI_FLAG_IDLE_M3,
-	ATH12K_PCI_FLAG_IDLE_M3_FAILED,
-	ATH12K_PCI_FLAG_WOW_M3,
-	ATH12K_PCI_FLAG_WOW_MC_FAILED,
 };
 
 struct ath12k_pci_ops {
@@ -106,7 +102,6 @@ struct ath12k_pci {
 	struct ath12k_base *ab;
 	u16 dev_id;
 	char amss_path[100];
-	const struct firmware *amss_fw;
 	u32 msi_ep_base_data;
 	struct mhi_controller *mhi_ctrl;
 	const struct ath12k_msi_config *msi_config;

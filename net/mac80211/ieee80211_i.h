@@ -14,7 +14,6 @@
 #include <linux/kernel.h>
 #include <linux/device.h>
 #include <linux/if_ether.h>
-#include <linux/vermeer_wifi.h>
 #include <linux/interrupt.h>
 #include <linux/list.h>
 #include <linux/netdevice.h>
@@ -519,11 +518,6 @@ struct ieee80211_adv_ttlm_info {
 DECLARE_EWMA(beacon_signal, 4, 4)
 
 struct ieee80211_if_managed {
-#ifdef CONFIG_XIAOMI_VERMEER
-	struct vermeer_wifi_retry vermeer_retry;
-	struct vermeer_wifi_monitor vermeer_monitor;
-	struct wiphy_delayed_work vermeer_restore_ps;
-#endif
 	struct timer_list timer;
 	struct timer_list conn_mon_timer;
 	struct timer_list bcn_mon_timer;

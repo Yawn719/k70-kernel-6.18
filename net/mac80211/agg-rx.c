@@ -38,7 +38,6 @@
 #include <linux/ieee80211.h>
 #include <linux/slab.h>
 #include <linux/export.h>
-#include <linux/vermeer_wifi.h>
 #include <net/mac80211.h>
 #include "ieee80211_i.h"
 #include "driver-ops.h"
@@ -322,16 +321,6 @@ void __ieee80211_start_rx_ba_session(struct sta_info *sta,
 		max_buf_size = IEEE80211_MAX_AMPDU_BUF_HE;
 	else
 		max_buf_size = IEEE80211_MAX_AMPDU_BUF_HT;
-
-	/* HyperOS can register a Wi-Fi Direct peer as VHT even though the
-	 * peer requests an HE Block Ack window. Offer the smaller negotiated
-	 * window so the peer can still aggregate frames.
-	 */
-	if (buf_size == IEEE80211_MAX_AMPDU_BUF_HE &&
-	    max_buf_size == IEEE80211_MAX_AMPDU_BUF_HT &&
-	    sta->sdata->vif.type == NL80211_IFTYPE_AP && sta->sdata->vif.p2p &&
-	    vermeer_wifi_legacy_p2p(wiphy_dev(local->hw.wiphy)))
-		buf_size = max_buf_size;
 
 	/* sanity check for incoming parameters:
 	 * check if configuration can support the BA policy

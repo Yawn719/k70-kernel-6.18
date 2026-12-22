@@ -12,10 +12,8 @@
 #include <linux/types.h>
 #include <linux/pci.h>
 #include <linux/uuid.h>
-#include <linux/unaligned.h>
 #include <linux/time.h>
 #include <linux/of.h>
-#include <linux/vermeer_wifi.h>
 #include "core.h"
 #include "debugfs.h"
 #include "debug.h"
@@ -2724,8 +2722,6 @@ int ath12k_wmi_send_scan_start_cmd(struct ath12k *ar,
 		arg->scan_priority = WMI_SCAN_PRIORITY_MEDIUM;
 	else
 		arg->scan_priority = WMI_SCAN_PRIORITY_LOW;
-	if (!ar->scan.is_roc && vermeer_wifi_is_wcn7850(ar->ab->dev))
-		cmd->scan_priority = cpu_to_le32(arg->scan_priority);
 	cmd->notify_scan_events = cpu_to_le32(arg->notify_scan_events);
 
 	ath12k_wmi_copy_scan_event_cntrl_flags(cmd, arg);
@@ -2748,8 +2744,6 @@ int ath12k_wmi_send_scan_start_cmd(struct ath12k *ar,
 	cmd->num_ssids = cpu_to_le32(arg->num_ssids);
 	cmd->ie_len = cpu_to_le32(arg->extraie.len);
 	cmd->n_probes = cpu_to_le32(arg->n_probes);
-	ether_addr_copy(cmd->mac_addr.addr, arg->mac_addr.addr);
-	ether_addr_copy(cmd->mac_mask.addr, arg->mac_mask.addr);
 
 	ptr += sizeof(*cmd);
 
@@ -6565,6 +6559,29 @@ static int ath12k_pull_roam_ev(struct ath12k_base *ab, struct sk_buff *skb,
 	return 0;
 }
 
+static int freq_to_idx(struct ath12k *ar, int freq)
+{
+	struct ieee80211_supported_band *sband;
+	struct ieee80211_hw *hw = ath12k_ar_to_hw(ar);
+	int band, ch, idx = 0;
+
+	for (band = NL80211_BAND_2GHZ; band < NUM_NL80211_BANDS; band++) {
+		if (!ar->mac.sbands[band].channels)
+			continue;
+
+		sband = hw->wiphy->bands[band];
+		if (!sband)
+			continue;
+
+		for (ch = 0; ch < sband->n_channels; ch++, idx++)
+			if (sband->channels[ch].center_freq == freq)
+				goto exit;
+	}
+
+exit:
+	return idx;
+}
+
 static int ath12k_pull_chan_info_ev(struct ath12k_base *ab, struct sk_buff *skb,
 				    struct wmi_chan_info_event *ch_info_ev)
 {
@@ -7327,12 +7344,6 @@ static void ath12k_scan_event(struct ath12k_base *ab, struct sk_buff *skb)
 		ath12k_wmi_event_scan_start_failed(ar);
 		break;
 	case WMI_SCAN_EVENT_DEQUEUED:
-		/* A queued scan can be removed before STARTED. The cleanup
-		 * work cannot acquire the wiphy lock held by the starter.
-		 */
-		if (ar->scan.state == ATH12K_SCAN_STARTING && !ar->scan.is_roc &&
-		    vermeer_wifi_is_wcn7850(ab->dev))
-			complete(&ar->scan.started);
 		__ath12k_mac_scan_finish(ar);
 		break;
 	case WMI_SCAN_EVENT_PREEMPTED:
@@ -7516,7 +7527,7 @@ static void ath12k_chan_info_event(struct ath12k_base *ab, struct sk_buff *skb)
 		break;
 	}
 
-	idx = ath12k_mac_survey_idx(ar, le32_to_cpu(ch_info_ev.freq));
+	idx = freq_to_idx(ar, le32_to_cpu(ch_info_ev.freq));
 	if (idx >= ARRAY_SIZE(ar->survey)) {
 		ath12k_warn(ab, "chan info: invalid frequency %d (idx %d out of bounds)\n",
 			    ch_info_ev.freq, idx);
@@ -7591,7 +7602,7 @@ ath12k_pdev_bss_chan_info_event(struct ath12k_base *ab, struct sk_buff *skb)
 	}
 
 	spin_lock_bh(&ar->data_lock);
-	idx = ath12k_mac_survey_idx(ar, le32_to_cpu(bss_ch_info_ev.freq));
+	idx = freq_to_idx(ar, le32_to_cpu(bss_ch_info_ev.freq));
 	if (idx >= ARRAY_SIZE(ar->survey)) {
 		ath12k_warn(ab, "bss chan info: invalid frequency %d (idx %d out of bounds)\n",
 			    bss_ch_info_ev.freq, idx);
@@ -9006,14 +9017,10 @@ static int ath12k_wmi_wow_wakeup_host_parse(struct ath12k_base *ab,
 
 	switch (tag) {
 	case WMI_TAG_WOW_EVENT_INFO:
-		if (len < sizeof(*param))
-			return -EINVAL;
 		param = ptr;
-		arg->vdev_id = le32_to_cpu(param->vdev_id);
 		arg->wake_reason = le32_to_cpu(param->wake_reason);
-		ath12k_dbg(ab, ATH12K_DBG_WMI, "wow wakeup host vdev %u reason %d %s\n",
-			   arg->vdev_id, arg->wake_reason,
-			   wow_reason(arg->wake_reason));
+		ath12k_dbg(ab, ATH12K_DBG_WMI, "wow wakeup host reason %d %s\n",
+			   arg->wake_reason, wow_reason(arg->wake_reason));
 		break;
 
 	case WMI_TAG_ARRAY_BYTE:
@@ -9042,67 +9049,9 @@ static int ath12k_wmi_wow_wakeup_host_parse(struct ath12k_base *ab,
 	return 0;
 }
 
-/* NLO matches are delivered either as a WMI event while awake or as
- * the wake reason in WoW. Ignore events for cancelled and foreign vdevs.
- */
-static void ath12k_wmi_report_nlo(struct ath12k_base *ab, u32 vdev_id, bool match)
-{
-	struct ath12k *ar;
-
-	if (vdev_id >= 64 || !vermeer_wifi_is_wcn7850(ab->dev))
-		return;
-
-	rcu_read_lock();
-	ar = ath12k_mac_get_ar_by_vdev_id(ab, vdev_id);
-	if (!ar)
-		goto out;
-
-	/* A match can precede the actual probe responses. Prefer scan
-	 * completion, with a bounded fallback for WoW-only indications.
-	 */
-	spin_lock_bh(&ar->data_lock);
-	if (ar->wow.sched_vdev_plus_one == vdev_id + 1) {
-		if (match && !ar->wow.match_pending) {
-			ar->wow.match_pending = true;
-			if (device_may_wakeup(ab->dev))
-				pm_wakeup_event(ab->dev, 4500);
-			wiphy_delayed_work_queue(ath12k_ar_to_hw(ar)->wiphy,
-						 &ar->wow.match_work, HZ);
-			if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
-				ath12k_info(ab, "PNO match vdev %u\n", vdev_id);
-		} else if (!match && ar->wow.match_pending) {
-			wiphy_delayed_work_queue(ath12k_ar_to_hw(ar)->wiphy,
-						 &ar->wow.match_work, 0);
-		}
-	}
-	spin_unlock_bh(&ar->data_lock);
-out:
-	rcu_read_unlock();
-}
-
-static void ath12k_wmi_event_nlo(struct ath12k_base *ab, struct sk_buff *skb,
-				 bool match)
-{
-	const struct wmi_tlv *tlv = (const void *)skb->data;
-	u16 len;
-
-	if (skb->len < sizeof(*tlv) ||
-	    le32_get_bits(tlv->header, WMI_TLV_TAG) != WMI_TAG_NLO_EVENT)
-		return;
-
-	len = le32_get_bits(tlv->header, WMI_TLV_LEN);
-	if (len < sizeof(__le32) || len > skb->len - sizeof(*tlv))
-		return;
-
-	ath12k_wmi_report_nlo(ab, get_unaligned_le32(tlv->value), match);
-}
-
 static void ath12k_wmi_event_wow_wakeup_host(struct ath12k_base *ab, struct sk_buff *skb)
 {
-	struct wmi_wow_ev_arg arg = {
-		.wake_reason = WOW_REASON_UNSPECIFIED,
-	};
-	struct ath12k_link_vif *arvif;
+	struct wmi_wow_ev_arg arg = { };
 	int ret;
 
 	ret = ath12k_wmi_tlv_iter(ab, skb->data, skb->len,
@@ -9115,62 +9064,6 @@ static void ath12k_wmi_event_wow_wakeup_host(struct ath12k_base *ab, struct sk_b
 	}
 
 	complete(&ab->wow.wakeup_completed);
-
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) &&
-	    vermeer_wifi_is_wcn7850(ab->dev) &&
-	    arg.wake_reason != WOW_REASON_UNSPECIFIED)
-		ath12k_info(ab, "WoW vdev %u reason %d (%s)\n", arg.vdev_id,
-			    arg.wake_reason, wow_reason(arg.wake_reason));
-
-	switch (arg.wake_reason) {
-	case WOW_REASON_NLOD:
-		ath12k_wmi_report_nlo(ab, arg.vdev_id, true);
-		break;
-	case WOW_REASON_PATTERN_MATCH_FOUND:
-	case WOW_REASON_RECV_MAGIC_PATTERN:
-	case WOW_REASON_EAP_REQ:
-	case WOW_REASON_FOURWAY_HS_RECV:
-		/* The GPIO hold can expire during a slow bus resume. Cover
-		 * delivery from firmware without extending ordinary RX traffic.
-		 */
-		if (vermeer_wifi_is_wcn7850(ab->dev) && device_may_wakeup(ab->dev))
-			pm_wakeup_event(ab->dev, 1000);
-		break;
-	case WOW_REASON_CSA_EVENT:
-		if (!vermeer_wifi_is_wcn7850(ab->dev) || arg.vdev_id >= 64)
-			break;
-		/* The wake indication carries no target channel. Keep the host
-		 * awake for the following beacons and mac80211's CSA countdown.
-		 */
-		rcu_read_lock();
-		arvif = ath12k_mac_get_arvif_by_vdev_id(ab, arg.vdev_id);
-		if (arvif && arvif->is_created && arvif->is_up && arvif->ahvif)
-			vermeer_wifi_assoc_wake(ab->dev, arvif->ahvif->vif);
-		rcu_read_unlock();
-		break;
-	case WOW_REASON_AP_ASSOC_LOST:
-	case WOW_REASON_DEAUTH_RECVD:
-	case WOW_REASON_DISASSOC_RECVD:
-	case WOW_REASON_GTK_HS_ERR:
-		if (arg.vdev_id >= 64)
-			break;
-		ath12k_info(ab, "wow wakeup vdev %u reason %d (%s), reporting connection loss\n",
-			    arg.vdev_id, arg.wake_reason,
-			    wow_reason(arg.wake_reason));
-		rcu_read_lock();
-		arvif = ath12k_mac_get_arvif_by_vdev_id(ab, arg.vdev_id);
-		if (arvif && arvif->is_created && arvif->is_up &&
-		    arvif->ahvif &&
-		    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
-			/* Give userspace a bounded window to arm disconnected PNO. */
-			vermeer_wifi_assoc_wake(ab->dev, arvif->ahvif->vif);
-			ieee80211_connection_loss(ath12k_ahvif_to_vif(arvif->ahvif));
-		}
-		rcu_read_unlock();
-		break;
-	default:
-		break;
-	}
 }
 
 static void ath12k_wmi_gtk_offload_status_event(struct ath12k_base *ab,
@@ -10023,10 +9916,6 @@ static void ath12k_wmi_op_rx(struct ath12k_base *ab, struct sk_buff *skb)
 	case WMI_DIAG_EVENTID:
 		ath12k_wmi_diag_event(ab, skb);
 		break;
-	case WMI_NLO_MATCH_EVENTID:
-	case WMI_NLO_SCAN_COMPLETE_EVENTID:
-		ath12k_wmi_event_nlo(ab, skb, id == WMI_NLO_MATCH_EVENTID);
-		break;
 	case WMI_WOW_WAKEUP_HOST_EVENTID:
 		ath12k_wmi_event_wow_wakeup_host(ab, skb);
 		break;
@@ -10381,7 +10270,6 @@ int ath12k_wmi_wow_host_wakeup_ind(struct ath12k *ar)
 {
 	struct wmi_wow_host_wakeup_cmd *cmd;
 	struct sk_buff *skb;
-	int ret;
 	size_t len;
 
 	len = sizeof(*cmd);
@@ -10395,18 +10283,13 @@ int ath12k_wmi_wow_host_wakeup_ind(struct ath12k *ar)
 
 	ath12k_dbg(ar->ab, ATH12K_DBG_WMI, "wmi tlv wow host wakeup ind\n");
 
-	ret = ath12k_wmi_cmd_send(ar->wmi, skb, WMI_WOW_HOSTWAKEUP_FROM_SLEEP_CMDID);
-	if (ret)
-		dev_kfree_skb(skb);
-
-	return ret;
+	return ath12k_wmi_cmd_send(ar->wmi, skb, WMI_WOW_HOSTWAKEUP_FROM_SLEEP_CMDID);
 }
 
 int ath12k_wmi_wow_enable(struct ath12k *ar)
 {
 	struct wmi_wow_enable_cmd *cmd;
 	struct sk_buff *skb;
-	int ret;
 	int len;
 
 	len = sizeof(*cmd);
@@ -10422,11 +10305,7 @@ int ath12k_wmi_wow_enable(struct ath12k *ar)
 	cmd->pause_iface_config = cpu_to_le32(WOW_IFACE_PAUSE_ENABLED);
 	ath12k_dbg(ar->ab, ATH12K_DBG_WMI, "wmi tlv wow enable\n");
 
-	ret = ath12k_wmi_cmd_send(ar->wmi, skb, WMI_WOW_ENABLE_CMDID);
-	if (ret)
-		dev_kfree_skb(skb);
-
-	return ret;
+	return ath12k_wmi_cmd_send(ar->wmi, skb, WMI_WOW_ENABLE_CMDID);
 }
 
 int ath12k_wmi_wow_add_wakeup_event(struct ath12k *ar, u32 vdev_id,
@@ -10704,7 +10583,6 @@ int ath12k_wmi_wow_config_pno(struct ath12k *ar, u32 vdev_id,
 			      struct wmi_pno_scan_req_arg  *pno_scan)
 {
 	struct sk_buff *skb;
-	int ret;
 
 	if (pno_scan->enable)
 		skb = ath12k_wmi_op_gen_config_pno_start(ar, vdev_id, pno_scan);
@@ -10714,11 +10592,7 @@ int ath12k_wmi_wow_config_pno(struct ath12k *ar, u32 vdev_id,
 	if (IS_ERR_OR_NULL(skb))
 		return -ENOMEM;
 
-	ret = ath12k_wmi_cmd_send(ar->wmi, skb, WMI_NETWORK_LIST_OFFLOAD_CONFIG_CMDID);
-	if (ret)
-		dev_kfree_skb(skb);
-
-	return ret;
+	return ath12k_wmi_cmd_send(ar->wmi, skb, WMI_NETWORK_LIST_OFFLOAD_CONFIG_CMDID);
 }
 
 static void ath12k_wmi_fill_ns_offload(struct ath12k *ar,

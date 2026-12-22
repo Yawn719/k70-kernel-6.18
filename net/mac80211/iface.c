@@ -16,7 +16,6 @@
 #include <linux/netdevice.h>
 #include <linux/rtnetlink.h>
 #include <linux/kcov.h>
-#include <linux/vermeer_wifi.h>
 #include <net/mac80211.h>
 #include <net/ieee80211_radiotap.h>
 #include "ieee80211_i.h"
@@ -970,9 +969,6 @@ static int ieee80211_netdev_setup_tc(struct net_device *dev,
 }
 
 static const struct net_device_ops ieee80211_dataif_ops = {
-#ifdef CONFIG_XIAOMI_VERMEER
-	.ndo_siocdevprivate	= vermeer_wifi_private_cmd,
-#endif
 	.ndo_open		= ieee80211_open,
 	.ndo_stop		= ieee80211_stop,
 	.ndo_uninit		= ieee80211_uninit,
@@ -1079,9 +1075,6 @@ out:
 }
 
 static const struct net_device_ops ieee80211_dataif_8023_ops = {
-#ifdef CONFIG_XIAOMI_VERMEER
-	.ndo_siocdevprivate	= vermeer_wifi_private_cmd,
-#endif
 	.ndo_open		= ieee80211_open,
 	.ndo_stop		= ieee80211_stop,
 	.ndo_uninit		= ieee80211_uninit,

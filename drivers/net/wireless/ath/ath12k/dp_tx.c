@@ -200,18 +200,6 @@ static int ath12k_dp_tx_align_payload(struct ath12k_base *ab,
 		ath12k_dp_tx_move_payload(skb, delta1, true);
 	} else if (tailroom >= delta2) {
 		ath12k_dp_tx_move_payload(skb, delta2, false);
-	} else if (ab->tx_align_in_place) {
-		/* The caller still owns skb on error, and its control block
-		 * carries the DMA mapping through completion. Only grow the
-		 * backing allocation, never replace the skb itself.
-		 */
-		ret = skb_cow(skb, iova_mask);
-		if (ret)
-			return ret;
-
-		offset = (unsigned long)skb->data & iova_mask;
-		if (offset)
-			ath12k_dp_tx_move_payload(skb, offset, true);
 	} else {
 		skb2 = skb_realloc_headroom(skb, iova_mask);
 		if (!skb2) {
@@ -265,14 +253,6 @@ int ath12k_dp_tx(struct ath12k *ar, struct ath12k_link_vif *arvif,
 	if (!(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
 	    !ieee80211_is_data(hdr->frame_control))
 		return -EOPNOTSUPP;
-
-	/* Alignment moves the whole frame and DMA maps it as one segment. */
-	if (ab->tx_align_in_place) {
-		ret = skb_linearize_cow(skb);
-		if (ret)
-			return ret;
-		hdr = (void *)skb->data;
-	}
 
 	pool_id = skb_get_queue_mapping(skb) & (ATH12K_HW_MAX_QUEUES - 1);
 
@@ -368,8 +348,6 @@ tcl_ring_sel:
 			msdu_ext_desc = true;
 		} else {
 			ath12k_dp_tx_encap_nwifi(skb);
-			if (ab->tx_align_in_place)
-				hdr = (void *)skb->data;
 		}
 		break;
 	case HAL_TCL_ENCAP_TYPE_RAW:
@@ -393,8 +371,6 @@ tcl_ring_sel:
 	    (unsigned long)skb->data & iova_mask) {
 		ret = ath12k_dp_tx_align_payload(ab, &skb);
 		if (ret) {
-			if (ab->tx_align_in_place)
-				goto fail_remove_tx_buf;
 			ath12k_warn(ab, "failed to align TX buffer %d\n", ret);
 			/* don't bail out, give original buffer
 			 * a chance even unaligned.
@@ -659,14 +635,15 @@ ath12k_dp_tx_htt_tx_complete_buf(struct ath12k_base *ab,
 	rcu_read_lock();
 	spin_lock_bh(&ab->base_lock);
 	peer = ath12k_peer_find_by_id(ab, peer_id);
-	if (!peer) {
+	if (!peer || !peer->sta) {
 		ath12k_dbg(ab, ATH12K_DBG_DATA,
 			   "dp_tx: failed to find the peer with peer_id %d\n", peer_id);
 		spin_unlock_bh(&ab->base_lock);
 		ieee80211_free_txskb(ath12k_ar_to_hw(ar), msdu);
 		goto exit;
+	} else {
+		status.sta = peer->sta;
 	}
-	status.sta = peer->sta;
 	spin_unlock_bh(&ab->base_lock);
 
 	status.info = info;
@@ -905,12 +882,6 @@ static void ath12k_dp_tx_complete_msdu(struct ath12k *ar,
 	/* skip tx rate update from ieee80211_status*/
 	info->status.rates[0].idx = -1;
 
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && ab->tx_align_in_place &&
-	    msdu->protocol == cpu_to_be16(ETH_P_PAE))
-		dev_info_ratelimited(ab->dev, "EAPOL TX ring %d status %u ack %d\n",
-				     ring, ts->status,
-				     ts->status == HAL_WBM_TQM_REL_REASON_FRAME_ACKED);
-
 	switch (ts->status) {
 	case HAL_WBM_TQM_REL_REASON_FRAME_ACKED:
 		if (!(info->flags & IEEE80211_TX_CTL_NO_ACK)) {
@@ -959,28 +930,29 @@ static void ath12k_dp_tx_complete_msdu(struct ath12k *ar,
 
 	spin_lock_bh(&ab->base_lock);
 	peer = ath12k_peer_find_by_id(ab, ts->peer_id);
-	if (!peer) {
-		ath12k_dbg(ab, ATH12K_DBG_DATA,
+	if (!peer || !peer->sta) {
+		ath12k_err(ab,
 			   "dp_tx: failed to find the peer with peer_id %d\n",
 			   ts->peer_id);
 		spin_unlock_bh(&ab->base_lock);
 		ieee80211_free_txskb(ath12k_ar_to_hw(ar), msdu);
 		goto exit;
 	}
-	status.sta = peer->sta;
-	if (status.sta) {
-		ahsta = ath12k_sta_to_ahsta(status.sta);
-		arsta = &ahsta->deflink;
-		rate = arsta->last_txrate;
-		status_rate.rate_idx = rate;
-		status_rate.try_count = 1;
-		status.rates = &status_rate;
-		status.n_rates = 1;
-	}
+	ahsta = ath12k_sta_to_ahsta(peer->sta);
+	arsta = &ahsta->deflink;
+
 	spin_unlock_bh(&ab->base_lock);
 
+	status.sta = peer->sta;
 	status.info = info;
 	status.skb = msdu;
+	rate = arsta->last_txrate;
+
+	status_rate.rate_idx = rate;
+	status_rate.try_count = 1;
+
+	status.rates = &status_rate;
+	status.n_rates = 1;
 	ieee80211_tx_status_ext(ath12k_ar_to_hw(ar), &status);
 
 exit:

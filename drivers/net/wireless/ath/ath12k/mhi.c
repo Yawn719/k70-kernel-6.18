@@ -5,7 +5,6 @@
  */
 
 #include <linux/msi.h>
-#include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/firmware.h>
 
@@ -273,11 +272,9 @@ static void ath12k_mhi_op_status_cb(struct mhi_controller *mhi_cntrl,
 
 	switch (cb) {
 	case MHI_CB_SYS_ERROR:
-		set_bit(ATH12K_PCI_FLAG_WOW_MC_FAILED, &ab_pci->flags);
 		ath12k_warn(ab, "firmware crashed: MHI_CB_SYS_ERROR\n");
 		break;
 	case MHI_CB_EE_RDDM:
-		set_bit(ATH12K_PCI_FLAG_WOW_MC_FAILED, &ab_pci->flags);
 		if (ab_pci->mhi_pre_cb == MHI_CB_EE_RDDM) {
 			ath12k_dbg(ab, ATH12K_DBG_BOOT,
 				   "do not queue again for consecutive RDDM event\n");
@@ -394,30 +391,11 @@ int ath12k_mhi_register(struct ath12k_pci *ab_pci)
 	ret = mhi_register_controller(mhi_ctrl, ab->hw_params->mhi_config);
 	if (ret) {
 		ath12k_err(ab, "failed to register to mhi bus, err = %d\n", ret);
-		goto free_mhi_irq;
-	}
-
-	/* Resume can restart MHI while the firmware userspace helper is
-	 * unavailable. Keep the standalone AMSS image for that path, just
-	 * as we already do when it is part of firmware-N.bin.
-	 */
-	if (ab->hw_params->supports_suspend && mhi_ctrl->fw_image) {
-		ret = request_firmware(&ab_pci->amss_fw, mhi_ctrl->fw_image,
-				       &mhi_ctrl->mhi_dev->dev);
-		if (ret)
-			goto unregister_controller;
-
-		mhi_ctrl->fw_data = ab_pci->amss_fw->data;
-		mhi_ctrl->fw_sz = ab_pci->amss_fw->size;
-		mhi_ctrl->fw_image = NULL;
+		goto free_controller;
 	}
 
 	return 0;
 
-unregister_controller:
-	mhi_unregister_controller(mhi_ctrl);
-free_mhi_irq:
-	kfree(mhi_ctrl->irq);
 free_controller:
 	mhi_free_controller(mhi_ctrl);
 	ab_pci->mhi_ctrl = NULL;
@@ -429,8 +407,6 @@ void ath12k_mhi_unregister(struct ath12k_pci *ab_pci)
 	struct mhi_controller *mhi_ctrl = ab_pci->mhi_ctrl;
 
 	mhi_unregister_controller(mhi_ctrl);
-	release_firmware(ab_pci->amss_fw);
-	ab_pci->amss_fw = NULL;
 	kfree(mhi_ctrl->irq);
 	mhi_free_controller(mhi_ctrl);
 	ab_pci->mhi_ctrl = NULL;
@@ -482,7 +458,6 @@ static void ath12k_mhi_set_state_bit(struct ath12k_pci *ab_pci,
 	case ATH12K_MHI_POWER_OFF:
 	case ATH12K_MHI_POWER_OFF_KEEP_DEV:
 	case ATH12K_MHI_FORCE_POWER_OFF:
-		clear_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state);
 		clear_bit(ATH12K_MHI_POWER_ON, &ab_pci->mhi_state);
 		clear_bit(ATH12K_MHI_TRIGGER_RDDM, &ab_pci->mhi_state);
 		clear_bit(ATH12K_MHI_RDDM_DONE, &ab_pci->mhi_state);
@@ -594,12 +569,7 @@ static int ath12k_mhi_set_state(struct ath12k_pci *ab_pci,
 		ret = 0;
 		break;
 	case ATH12K_MHI_POWER_OFF_KEEP_DEV:
-		/* Vermeer's uevent listener aborts suspend on the MHI event. */
-		if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
-		    of_machine_is_compatible("xiaomi,vermeer"))
-			mhi_power_down_suspend(ab_pci->mhi_ctrl);
-		else
-			mhi_power_down_keep_dev(ab_pci->mhi_ctrl, true);
+		mhi_power_down_keep_dev(ab_pci->mhi_ctrl, true);
 		ret = 0;
 		break;
 	case ATH12K_MHI_FORCE_POWER_OFF:
@@ -643,31 +613,25 @@ int ath12k_mhi_start(struct ath12k_pci *ab_pci)
 
 	ret = ath12k_mhi_set_state(ab_pci, ATH12K_MHI_INIT);
 	if (ret)
-		return ret;
+		goto out;
 
 	ret = ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_ON);
-	if (ret) {
-		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
-	} else if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
-		   ab_pci->ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
-		   of_machine_is_compatible("xiaomi,vermeer")) {
-		/* Mission mode includes QRTR channel teardown and SYS_ERR work
-		 * outside ath12k_mhi_pm(). Only firmware boot needs 90 seconds.
-		 */
-		WRITE_ONCE(ab_pci->mhi_ctrl->timeout_ms, ath12k_mhi_config_wcn7850.timeout_ms);
-	}
+	if (ret)
+		goto out;
 
+	return 0;
+
+out:
 	return ret;
 }
 
 void ath12k_mhi_stop(struct ath12k_pci *ab_pci, bool is_suspend)
 {
-	/* Retain the MHI channel devices across suspend so that
-	 * ath12k_core_resume() can complete on resume.
+	/* During suspend we need to use mhi_power_down_keep_dev()
+	 * workaround, otherwise ath12k_core_resume() will timeout
+	 * during resume.
 	 */
-	if (test_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state))
-		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_FORCE_POWER_OFF);
-	else if (is_suspend)
+	if (is_suspend)
 		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_OFF_KEEP_DEV);
 	else
 		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_OFF);
@@ -675,33 +639,14 @@ void ath12k_mhi_stop(struct ath12k_pci *ab_pci, bool is_suspend)
 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
 }
 
-static int ath12k_mhi_pm(struct ath12k_pci *ab_pci, enum ath12k_mhi_state state)
+void ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 {
-	struct mhi_controller *ctrl = ab_pci->mhi_ctrl;
-	u32 saved = READ_ONCE(ctrl->timeout_ms);
-	int ret;
-
-	/* WoWLAN and idle M3 must not inherit the 90s firmware timeout. */
-	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) ||
-	    ab_pci->ab->hw_rev != ATH12K_HW_WCN7850_HW20 ||
-	    !of_machine_is_compatible("xiaomi,vermeer"))
-		return ath12k_mhi_set_state(ab_pci, state);
-
-	WRITE_ONCE(ctrl->timeout_ms, ath12k_mhi_config_wcn7850.timeout_ms);
-	ret = ath12k_mhi_set_state(ab_pci, state);
-	WRITE_ONCE(ctrl->timeout_ms, saved);
-
-	return ret;
+	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
 }
 
-int ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
+void ath12k_mhi_resume(struct ath12k_pci *ab_pci)
 {
-	return ath12k_mhi_pm(ab_pci, ATH12K_MHI_SUSPEND);
-}
-
-int ath12k_mhi_resume(struct ath12k_pci *ab_pci)
-{
-	return ath12k_mhi_pm(ab_pci, ATH12K_MHI_RESUME);
+	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_RESUME);
 }
 
 void ath12k_mhi_coredump(struct mhi_controller *mhi_ctrl, bool in_panic)

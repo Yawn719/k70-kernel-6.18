@@ -21,7 +21,6 @@
 #include <linux/rtnetlink.h>
 #include <linux/bitmap.h>
 #include <linux/inetdevice.h>
-#include <linux/vermeer_wifi.h>
 #include <net/net_namespace.h>
 #include <net/dropreason.h>
 #include <net/cfg80211.h>
@@ -1622,10 +1621,6 @@ int ieee80211_register_hw(struct ieee80211_hw *hw)
 		if (result)
 			wiphy_warn(local->hw.wiphy,
 				   "Failed to add default virtual iface\n");
-		else if (vermeer_wifi_legacy_p2p(wiphy_dev(hw->wiphy)) &&
-			 ieee80211_if_add(local, "p2p0", NET_NAME_ENUM, NULL,
-					  NL80211_IFTYPE_STATION, &params))
-			wiphy_warn(hw->wiphy, "Failed to add p2p0\n");
 	}
 
 	wiphy_unlock(hw->wiphy);
