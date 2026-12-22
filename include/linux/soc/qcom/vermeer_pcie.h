@@ -9,12 +9,27 @@ struct mhi_controller;
 struct pci_host_bridge;
 struct pci_dev;
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+struct clk;
+struct phy;
+
+int vermeer_pcie_phy_clks(struct phy *phy, struct clk **aux,
+			  struct clk **rchng, struct clk **pipe);
+int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
+			 struct phy *phy, struct clk *aux);
+int vermeer_pcie_resume(struct device *dev, void __iomem *parf);
+int vermeer_pcie_check_link(struct device *dev, void __iomem *parf,
+			    void __iomem *status);
+#endif
+
 
 #ifdef CONFIG_XIAOMI_VERMEER_PCIE
 bool vermeer_pcie_mhi_suspended(struct mhi_controller *cntrl);
 bool qcom_pcie_host_ready(struct device *controller, struct pci_host_bridge *bridge);
 bool vermeer_pcie_defer_power(struct device *dev);
 struct pci_dev *vermeer_pcie_rescan_bridge(struct device *dev);
+bool vermeer_wlan_in_system_sleep(void);
+void vermeer_wlan_set_system_sleep(bool active);
 #else
 static inline bool vermeer_pcie_mhi_suspended(struct mhi_controller *cntrl)
 {
@@ -25,6 +40,8 @@ static inline struct pci_dev *vermeer_pcie_rescan_bridge(struct device *dev)
 {
 	return NULL;
 }
+static inline bool vermeer_wlan_in_system_sleep(void) { return false; }
+static inline void vermeer_wlan_set_system_sleep(bool active) { }
 #endif
 
 #endif

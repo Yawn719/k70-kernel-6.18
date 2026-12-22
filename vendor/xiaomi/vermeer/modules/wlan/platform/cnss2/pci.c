@@ -17,6 +17,7 @@
 #include <linux/sched.h>
 #include <linux/nmi.h>
 #include <linux/stacktrace.h>
+#include <linux/soc/qcom/vermeer_pcie.h>
 #include "main.h"
 #include "bus.h"
 #include "debug.h"
@@ -4819,6 +4820,8 @@ static int cnss_pci_suspend(struct device *dev)
 	if (!pci_priv)
 		goto out;
 
+	vermeer_wlan_set_system_sleep(false);
+
 	plat_priv = pci_priv->plat_priv;
 	if (!plat_priv)
 		goto out;
@@ -4884,6 +4887,7 @@ static int cnss_pci_suspend(struct device *dev)
 	cnss_pr_info("WoW Entry. pcie_time_sync_offset = %llu",
 		     plat_priv->pcie_time_sync_offset);
 
+	vermeer_wlan_set_system_sleep(true);
 	return 0;
 
 resume_driver:
@@ -4904,6 +4908,8 @@ static int cnss_pci_resume(struct device *dev)
 
 	if (!pci_priv)
 		goto out;
+
+	vermeer_wlan_set_system_sleep(false);
 
 	plat_priv = pci_priv->plat_priv;
 	if (!plat_priv)
@@ -8902,6 +8908,7 @@ static void cnss_pci_remove(struct pci_dev *pci_dev)
 	struct cnss_plat_data *plat_priv =
 		cnss_bus_dev_to_plat_priv(&pci_dev->dev);
 
+	vermeer_wlan_set_system_sleep(false);
 	clear_bit(CNSS_PCI_PROBE_DONE, &plat_priv->driver_state);
 	cnss_pci_unregister_driver_hdlr(pci_priv);
 	cnss_pci_free_aux_mem(pci_priv);

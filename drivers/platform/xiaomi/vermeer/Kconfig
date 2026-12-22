@@ -127,4 +127,15 @@ config XIAOMI_VERMEER_PCIE
 	depends on PCIE_QCOM=y && HAVE_PWRCTRL
 	select PCI_PWRCTRL_PWRSEQ
 
+config PCIE_QCOM_VERMEER_DRV
+	bool "Vermeer PCIe0 LPASS handoff"
+	depends on PCIE_QCOM=y && PM_SLEEP && RPMSG_QCOM_GLINK_SMEM=y
+	depends on QCOM_RPMH=y && PHY_QCOM_QMP_PCIE=y
+	depends on QCOM_CLK_RPMH=y && SM_TCSRCC_8550=y
+	help
+	  Keep RC0 CLKREF suppressible on Xiaomi Vermeer. Verify the LPASS
+	  pcie_drv service on the first eligible s2idle of each channel,
+	  then hand over clocks while WLAN is in WoW sleep. Protocol failures
+	  block further handoffs until reboot.
+
 endif # XIAOMI_VERMEER

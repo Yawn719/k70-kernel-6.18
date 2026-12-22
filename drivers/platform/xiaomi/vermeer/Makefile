@@ -14,6 +14,7 @@ endif
 obj-$(CONFIG_QCOM_SMCINVOKE) += smcinvoke/
 obj-$(CONFIG_GOODIX_FOD) += goodix_fod.o
 obj-$(CONFIG_XIAOMI_VERMEER_PCIE) += pwrctrl.o
+obj-$(CONFIG_PCIE_QCOM_VERMEER_DRV) += pcie-qcom-vermeer.o
 ifeq ($(CONFIG_XIAOMI_VERMEER_PCIE),y)
 obj-$(CONFIG_BOOT_CONFIG) += wlan.o
 endif

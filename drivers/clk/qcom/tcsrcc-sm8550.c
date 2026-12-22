@@ -5,12 +5,14 @@
  * Copyright (c) 2022, Linaro Limited
  */
 
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 
+#include <dt-bindings/clock/qcom,rpmh.h>
 #include <dt-bindings/clock/qcom,sm8550-tcsr.h>
 
 #include "clk-alpha-pll.h"
@@ -27,6 +29,10 @@ enum {
 	DT_BI_TCXO_PAD,
 };
 
+static struct clk_parent_data pcie0_ref_parent = {
+	.index = DT_BI_TCXO_PAD,
+};
+
 static struct clk_branch tcsr_pcie_0_clkref_en = {
 	.halt_reg = 0x15100,
 	.halt_check = BRANCH_HALT_SKIP,
@@ -35,9 +41,7 @@ static struct clk_branch tcsr_pcie_0_clkref_en = {
 		.enable_mask = BIT(0),
 		.hw.init = &(struct clk_init_data){
 			.name = "tcsr_pcie_0_clkref_en",
-			.parent_data = &(const struct clk_parent_data){
-				.index = DT_BI_TCXO_PAD,
-			},
+			.parent_data = &pcie0_ref_parent,
 			.num_parents = 1,
 			.ops = &clk_branch2_ops,
 		},
@@ -172,9 +176,52 @@ static const struct of_device_id tcsr_cc_sm8550_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, tcsr_cc_sm8550_match_table);
 
+/*
+ * Vermeer RC0 CLKREF is suppressible. Keep the gate and wake vote while
+ * LPASS owns RC0. The AP AUX and RCHNG clocks retain the full XO vote
+ * until the handoff, as do any independent users of the normal XO.
+ */
+static int vermeer_pcie0_ref_init(struct device *dev)
+{
+	struct of_phandle_args spec;
+	struct clk *xo;
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_PCIE_QCOM_VERMEER_DRV) ||
+	    !of_machine_is_compatible("xiaomi,vermeer") ||
+	    !of_device_is_compatible(dev->of_node, "qcom,sm8550-tcsr"))
+		return 0;
+
+	ret = of_parse_phandle_with_args(dev->of_node, "clocks", "#clock-cells",
+					 DT_BI_TCXO_PAD, &spec);
+	if (ret)
+		return ret;
+	if (!of_device_is_compatible(spec.np, "qcom,sm8550-rpmh-clk") ||
+	    spec.args_count != 1 || spec.args[0] != RPMH_CXO_CLK) {
+		of_node_put(spec.np);
+		return 0;
+	}
+
+	spec.args[0] = RPMH_CXO_CLK_A;
+	xo = of_clk_get_from_provider(&spec);
+	of_node_put(spec.np);
+	if (IS_ERR(xo))
+		return dev_err_probe(dev, PTR_ERR(xo), "cannot get RC0 active XO\n");
+
+	/* The RPMh provider is built in and its clk_hw has static lifetime. */
+	pcie0_ref_parent.hw = __clk_get_hw(xo);
+	clk_put(xo);
+	return 0;
+}
+
 static int tcsr_cc_sm8550_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
+	int ret;
+
+	ret = vermeer_pcie0_ref_init(&pdev->dev);
+	if (ret)
+		return ret;
 
 	regmap = qcom_cc_map(pdev, of_device_get_match_data(&pdev->dev));
 	if (IS_ERR(regmap))

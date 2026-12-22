@@ -192,7 +192,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | `soc.config` | SM8550 时钟、SMMU、互连、远端处理器和 GLINK |
 | `power.config` | PMIC、电池、充电、热控、Mi Thermal、RPMh、WALT |
 | `storage.config` | UFS、Boot Control 所需的 SCSI 通用字符设备、HWKM、SMCInvoke、MiMD 所用的内存 cgroup v1、zram 和承载 EROFS 的 32 MiB RAM 盘 |
-| `connectivity.config` | PCIe、WCN7850、cfg80211、蓝牙和 NFC |
+| `connectivity.config` | PCIe、RC0 LPASS 交接、WCN7850、cfg80211、蓝牙和 NFC |
 | `usb.config` | USB PHY、UCSI、RNDIS 和 USB 网卡 |
 | `input.config` | Goodix 触控和指纹、按键、红外发射和触觉反馈 |
 | `audio.config` | LPASS、SoundWire、WCD938x、AW88261 和声卡 |
@@ -288,6 +288,8 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 默认 `mem_sleep_default=s2idle`。PSCI `deep` 有卡死重启风险，长时待机功耗需单独测量。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。
 
 拔线进入 s2idle 时，DWC3 在 gadget 挂起和中断同步完成后、关闭 PHY 前检查 PMIC。核心仍处于设备模式且 USB 已离线时，即使 UCSI 角色已变为 NONE，也会清除 HS 和 SS 在位信号，临时允许 USB2 PHY 进入 L2，最多等待 5 ms。检查 `K70USB: unplug` 的寄存器回读，`hs_valid=0 ss_present=0 l2=1` 表示清除成功并观察到 L2 事件。`keep VBUS` 的 online 为正数表示在线，负数表示查询失败。恢复时按原有流程重建核心和设备连接。接回 USB 后检查 ADB 枚举和网络状态。
+
+CNSS2 报告 WoW Entry 后，RC0 在 s2idle 中尝试把 `AUX`、`RCHNG`、`PIPE` 和 `CLKREF` 交接给 LPASS 的 `pcie_drv` 服务。第一次符合条件的休眠执行握手，之后才实际停用 AP 时钟；检查 `DRV handshake mode`、`DRV RC0 handed to LPASS` 和 `DRV RC0 reclaim`。若通道缺失、L1SS 未进入、存在待处理唤醒或协议失败，保留 AP 时钟并在本次开机内停止继续交接。成功交接时 `K70XO` 中的 PCIe 引用应消失，`DRV reclaim` 必须恢复时钟后才能进行 DBI 访问。
 
 启动同步完成后，Vermeer 继续保留 CN0、MC0、SH0、SN0 的最低睡眠票。实机验证，完全释放这些票后会在拔线待机中再次复位，因此当前版本优先保留稳定保护；`K70RPMH(in_susp#...)` 中看到这四个 BCM 的非零票属于预期。有效 USB、存储或其他客户端仍按真实带宽保留请求。
 

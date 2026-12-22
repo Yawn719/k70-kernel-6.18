@@ -56,7 +56,7 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 查找 `Vermeer CDSP boot via init rc=0` 或 `via fallback`。结合 `/sys/class/remoteproc/remoteproc*/name` 和 `state` 判断状态，序号可能变化。若见 `sleep_statsi.c:532`，对照首次上电、异常和重新上线时刻，再查整机的启动计数与休眠记录。CDSP 局部恢复不能单独解释整机重启。
 
-板级 PM 日志复用现有 ramoops 的 4 KiB 专页，在两个位置交替写入阶段号、序号及开机秒数。内核不依据保留数据执行电源操作，校验失败的记录不参与阶段判定。保留 console、dmesg 和 pmsg 的既有分区边界。
+板级 PM 日志从 pmsg 区域末尾缩减出独立 4 KiB 页，在页头附近的镜像和两个远距离槽位写入阶段号、序号、开机秒数及 AOSD/CXSD/DDR 计数。pmsg 起始地址不变，console 与 dmesg 边界不变。内核不依据保留数据执行电源操作，校验失败的记录不参与阶段判定；启动时打印清理前的槽位首字用于核对记录是否真的跨复位保留。
 
 ## WLAN 模块加载
 
@@ -65,6 +65,8 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 板型匹配 `xiaomi,vermeer`、`androidboot.hardware.sku=vermeer` 且 `androidboot.hwc=CN` 时，[wlan.c](../../../drivers/platform/xiaomi/vermeer/wlan.c) 为 CNSS 指定 `bd_n11.elf` 和 `regdb_xiaomi.bin`。排障时核对实际请求的文件名和固件目录。
 
 Vermeer 的 Kiwi 端点使用 `power-ctrl-mode = <2>`，由 PCI pwrseq 管理 WCN7850 共享供电和 WLAN_EN。CNSS2 保留首次 MHI 启动前的 D0 状态。设备树未选择此模式、机型不匹配或由固件管理供电时，不启用这条路径。
+
+当 CNSS2 成功进入系统挂起 WoW 状态时，会通知板级 WLAN 休眠状态。符合条件的 s2idle 中，PCIe RC0 通过 LPASS 的 `pcie_drv` rpmsg 服务握手，第一次验证后，后续在 `AUX`、`RCHNG`、`PIPE`、`CLKREF` 四路时钟仍由 AP 持有时才执行交接。检查 `DRV handshake mode`、`DRV RC0 handed to LPASS` 和 `DRV RC0 reclaim`；通道缺失、未进入 L1SS、存在待处理唤醒或协议失败时，AP 保留时钟并停止本次开机的后续交接。
 
 `/sys/module/cnss2/parameters/boot_status` 在 CNSS2 驻留时提供只读状态。各项可能来自不同的重试，缺项可能表示尚未返回或未走该分支。
 
@@ -79,7 +81,7 @@ Vermeer 的 Kiwi 端点使用 `power-ctrl-mode = <2>`，由 PCI pwrseq 管理 WC
 
 QCACLD 读取 ROM 的 INI 后，仅在 Vermeer 的 Kiwi v2 启用 `qcom,cnss-kiwi` 节点、`power-ctrl-mode = <2>` 且无 `firmware-managed-resources` 时，设置 `shutdown_bootskip=true` 和 `iface_change_wait_time=0`。这样首次注册和最后一个接口关闭后均不安排 PSOC 空闲关机。保留接口关闭和运行时电源管理。通过 `/sys/module/kiwi_v2/parameters/on_status` 核对 `boot_skip=1 keep_fw=1`。DDK 不生成 INI 覆盖副本。不得把 persist 中的设备 MAC 文件打包到覆盖层。
 
-Vermeer 的 PCI pwrseq 模式默认允许每次 CNSS2 探测后最多一次自动恢复。仅在完成注册、HDD 探测及固件就绪后，运行期 RDDM、MHI 致命错误或固件断言触发失败才可进入重启流程。普通启动失败和超时不触发这次重启。卸载、启动、空闲重开、休眠切换和关机均不重试。保留转储和显式禁用恢复的设置。空闲重启失败以 `-EIO` 唤醒等待者。重启完成以固件就绪和主机驱动重新初始化为准，失败后不循环复位。
+Vermeer 的 PCI pwrseq 模式默认允许每次 CNSS2 探测后最多一次自动恢复。仅在完成注册、HDD 探测及固件就绪后，运行期 RDDM、MHI 致命错误或固件断言触发失败才可进入重启流程。普通启动失败和超时不触发这次重启。卸载、启动、空闲重开、休眠切换和关机均不重试。保留转储和显式禁用恢复的设置。空闲重启失败以 `-EIO` 唤醒等待者。重启完成以固件就绪和主机驱动重新初始化为准，失败后不循环复位。当前 ECAM 平台的 `cnss_set_pci_link()` 不为 Kiwi 端点执行 PERST 或链路复位；真实固件断言后的恢复是否可重新启动 MHI 需单独核对。
 
 DP 暂存先于主机 Peer 创建的固件映射。若非 WDS 的 UNMAP 先到，按 SoC、Peer ID、vdev 及可用的 MAC 地址撤销对应映射并清理暂存的 ADDBA。旧格式的全零地址只匹配前三项。已建立的 Peer 仍走正常释放路径。排查 `invalid_peer_unmap` 时核对同一接口的映射、撤销和 ID 复用顺序。
 

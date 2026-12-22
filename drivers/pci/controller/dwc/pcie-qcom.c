@@ -34,6 +34,7 @@
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <linux/units.h>
+#include <linux/vermeer_diag.h>
 #include <linux/soc/qcom/vermeer_pcie.h>
 
 #include "../../pci.h"
@@ -2053,6 +2054,50 @@ err_pm_runtime_put:
 	return ret;
 }
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+static bool qcom_pcie_vermeer_m3(struct device *dev)
+{
+	return pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	       vermeer_wlan_in_system_sleep() &&
+	       of_machine_is_compatible("xiaomi,vermeer") &&
+	       of_device_is_compatible(dev->of_node, "qcom,pcie-sm8550") &&
+	       of_get_pci_domain_nr(dev->of_node) == 0;
+}
+
+static int qcom_pcie_vermeer_check_link(struct qcom_pcie *pcie)
+{
+	struct dw_pcie *pci = pcie->pci;
+	u16 cap = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+
+	if (!cap)
+		return -ENODEV;
+	return vermeer_pcie_check_link(pci->dev, pcie->parf,
+				       pci->dbi_base + cap + PCI_EXP_LNKSTA);
+}
+
+static int qcom_pcie_vermeer_suspend(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
+	struct device *dev = pcie->pci->dev;
+	struct qcom_pcie_port *port;
+	int i;
+
+	if (!pcie->use_pm_opp || pcie->suspended ||
+	    !of_machine_is_compatible("xiaomi,vermeer") ||
+	    !of_device_is_compatible(dev->of_node, "qcom,pcie-sm8550") ||
+	    of_get_pci_domain_nr(dev->of_node) != 0 ||
+	    !list_is_singular(&pcie->ports))
+		return 0;
+
+	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
+	for (i = 0; i < res->num_clks; i++)
+		if (res->clks[i].id && !strcmp(res->clks[i].id, "aux"))
+			return vermeer_pcie_suspend(dev, pcie->parf, port->phy,
+						    res->clks[i].clk);
+	return 0;
+}
+#endif
+
 static int qcom_pcie_suspend_noirq(struct device *dev)
 {
 	struct qcom_pcie *pcie;
@@ -2092,6 +2137,15 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 	 * like NVMe.
 	 */
 	if (!dw_pcie_link_up(pcie->pci)) {
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+		/* Don't assert PERST on a retained M3 endpoint during an abort. */
+		if (qcom_pcie_vermeer_m3(dev)) {
+			ret = qcom_pcie_vermeer_check_link(pcie);
+			if (!ret)
+				qcom_pcie_icc_opp_update(pcie);
+			return ret ?: -EBUSY;
+		}
+#endif
 		qcom_pcie_host_deinit(&pcie->pci->pp);
 		pcie->suspended = true;
 	}
@@ -2117,6 +2171,10 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 		      of_machine_is_compatible("xiaomi,vermeer")))
 			dev_pm_opp_set_opp(pcie->pci->dev, NULL);
 	}
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	if (!ret && pm_suspend_target_state == PM_SUSPEND_TO_IDLE)
+		return qcom_pcie_vermeer_suspend(pcie);
+#endif
 	return ret;
 }
 
@@ -2145,6 +2203,17 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 		pcie->suspended = false;
 	}
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	/* Restore AP access before the first DBI read, including PM aborts. */
+	ret = vermeer_pcie_resume(dev, pcie->parf);
+	if (ret)
+		return ret;
+	if (qcom_pcie_vermeer_m3(dev)) {
+		ret = qcom_pcie_vermeer_check_link(pcie);
+		if (ret)
+			return ret;
+	}
+#endif
 	qcom_pcie_icc_opp_update(pcie);
 
 	return 0;

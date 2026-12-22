@@ -10,6 +10,10 @@
 
 ### 尚未提交
 
+- 启动 233 的 MC0 单变量实验仅加入 `icc_bcm_voter.vermeer_allow_mc0_idle=1`，保留 SH0、SN0、CN0 最低票。约 54.229 秒实际休眠中未复位，`K70RPMH` 确认 MC0 消失而另外三项保留；AOSD/CXSD/DDR 及四个 DDR LPM 仍为零，说明 MC0 不是唯一阻塞项。实验配置已恢复，未提交。
+- 启动 232 保留四项最低票时得到 6 次成功 DWC3 离线回调和 261.295 秒实际休眠，未复位；约 166 秒后 WLAN 固件在 PMO resume 中断言，30 秒转储后 MHI POWER_ON 返回 -EIO，`Kiwi recovery stopped, error -5`，说明当前真实固件恢复仍不完整。
+- 恢复 `77329092b698`/`3a574df09960` 的 RC0 LPASS `pcie_drv` 交接实现，并用 CNSS2 在 WoW Entry/系统唤醒时维护的新 M3 状态替代已删除的 ath12k 通知。仅在 Vermeer、匹配 RC0、LPASS 通道可用、L1SS 已进入且无 pending wakeup 时执行；协议失败保持 AP 时钟并停止后续交接。尚未实机验证。
+
 - 启动 230 去除了 MC0、SH0、SN0、CN0 的最终最低票，开机后 `K70ICC` 已执行、Wi-Fi 验证通过。用户拔线测试后再次死机重启到启动计数 231。启动 230 的复位参数为 `pureason=0x80011/pdreason=0x2`，启动 231 变为 `0x80081/0x80`；`vendor.minidump.crash_reason=Normal`，pstore 没有内核 panic。无法仅凭现有日志判断复位发生在拔线瞬间还是休眠后段，但释放最低互连票与复现相关。
 - 原 PM 页位于 console 区域尾部。启动 231 只保留页头签名，三个槽和镜像均丢失，阶段全部为空；pmsg 页的签名和 62 字节数据仍在。现把 4 KiB PM 页改放在 pmsg 区域尾部，pmsg 起始地址不变，并增加清理前的 `K70STORE pm raw`。实验中的初始化票交接与释放最低保护一并回退到 `e6561e397682` 的稳定实现，下一次先隔离新的 DWC3 回调。
 - 为隔离新的 DWC3 离线回调，在进入清除寄存器前写入 `vermeer_usb_unplug begin`，完成后写 `end`。若再次复位，PM 阶段可直接区分回调内部与休眠后续阶段。尚未实机验证。

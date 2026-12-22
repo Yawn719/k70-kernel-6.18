@@ -13,6 +13,20 @@ static bool vermeer_wcn7850(struct device *dev)
 	       of_device_is_compatible(dev->parent->parent->of_node, "qcom,pcie-sm8550");
 }
 
+static bool vermeer_wlan_system_sleep;
+
+bool vermeer_wlan_in_system_sleep(void)
+{
+	return READ_ONCE(vermeer_wlan_system_sleep);
+}
+EXPORT_SYMBOL_GPL(vermeer_wlan_in_system_sleep);
+
+void vermeer_wlan_set_system_sleep(bool active)
+{
+	WRITE_ONCE(vermeer_wlan_system_sleep, active);
+}
+EXPORT_SYMBOL_GPL(vermeer_wlan_set_system_sleep);
+
 bool vermeer_pcie_defer_power(struct device *dev)
 {
 	/*
