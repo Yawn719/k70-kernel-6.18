@@ -124,19 +124,7 @@ config GOODIX_FOD
 
 config XIAOMI_VERMEER_PCIE
 	def_bool y
-	depends on PCIE_QCOM=y && PCI_PWRCTRL_PWRSEQ=y
-
-config PCIE_QCOM_VERMEER_DRV
-	bool "Vermeer PCIe0 LPASS handoff"
-	depends on PCIE_QCOM && PM_SLEEP && RPMSG_QCOM_GLINK_SMEM=y
-	depends on ATH12K=y && QCOM_RPMH=y && PHY_QCOM_QMP_PCIE=y
-	depends on QCOM_CLK_RPMH=y && SM_TCSRCC_8550=y
-	help
-	  Keep RC0 CLKREF suppressible on Xiaomi Vermeer. Verify the LPASS
-	  pcie_drv service on the first eligible s2idle of each channel,
-	  then hand over clocks while WLAN is in M3. Protocol failures
-	  block further handoffs until reboot. Set auto_handoff=0 to use
-	  only the root-only once parameter (1 verify, 2 hand off).
-	  Leave this disabled on other boards.
+	depends on PCIE_QCOM=y && HAVE_PWRCTRL
+	select PCI_PWRCTRL_PWRSEQ
 
 endif # XIAOMI_VERMEER

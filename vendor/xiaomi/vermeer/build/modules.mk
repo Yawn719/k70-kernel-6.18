@@ -2,7 +2,9 @@
 media := $(board)/modules/media
 network := $(board)/modules/network
 modules := $(out)/vendor-modules
-module_names := ipa-nov28 ipa-dec04 synx cameralog mmrm camera eva video
+wlan := $(board)/modules/wlan
+wlan_groups := platform qcacld-3.0
+module_names := $(wlan_groups) ipa-nov28 ipa-dec04 synx cameralog mmrm camera eva video
 module_targets := $(addprefix module-,$(module_names))
 vendor_warnings := -Wno-error -Wno-error=strict-prototypes -Wno-error=missing-prototypes \
 	-Wno-error=format -Wno-missing-prototypes -Wno-format -Wno-format-extra-args \
@@ -13,6 +15,19 @@ compat := -I$(media)/mmrm/compat -I$(media)/camera/compat
 kalama := CONFIG_ARCH_KALAMA=y BOARD_PLATFORM=kalama
 
 # Each dependency supplies its own Module.symvers to modpost.
+deps-qcacld-3.0 := platform
+args-platform := WLAN_PLATFORM_ROOT=$(wlan)/platform CONFIG_CNSS_OUT_OF_TREE=y \
+	CONFIG_CNSS2=m CONFIG_CNSS2_QMI=y CONFIG_CNSS_UTILS=m CONFIG_CNSS_QMI_SVC=m \
+	CONFIG_CNSS_PLAT_IPC_QMI_SVC=m CONFIG_CNSS_GENL=m CONFIG_WCNSS_MEM_PRE_ALLOC=m \
+	CONFIG_PCIE_QCOM_ECAM=y
+# Use the generic PCI APIs on Vermeer's DesignWare RC0. The vendor IPA
+# extensions and SMEM mailbox are unavailable on ACK.
+args-qcacld-3.0 := WLAN_ROOT=$(wlan)/qcacld-3.0 MODNAME=kiwi_v2 \
+	CHIP_NAME=kiwi_v2 CONFIG_FEATURE_SMEM_MAILBOX=n CONFIG_QCA_CLD_WLAN=m \
+	WLAN_PROFILE=kiwi_v2 DEVNAME=kiwi_v2 WLAN_CTRL_NAME=wlan CONFIG_BUILD_TAG=n \
+	CONFIG_CNSS2=m CONFIG_CNSS_UTILS=m CONFIG_CNSS_GENL=m CONFIG_CNSS_OUT_OF_TREE=y \
+	CONFIG_WCNSS_MEM_PRE_ALLOC=m CONFIG_QCA_WIFI_ISOC=0 CONFIG_QCA_WIFI_2_0=1 \
+	CONFIG_WLAN_FEATURE_IPA=n CONFIG_IPA_OFFLOAD=n CONFIG_DRIVER_PASSTHRU_MODE=n
 deps-camera := mmrm synx cameralog
 deps-eva := mmrm synx
 deps-video := mmrm
@@ -38,12 +53,15 @@ $(modules)/camera/cam_generated_h: $(board)/build/modules.mk
 		'#define CAMERA_COMPILE_BY "vermeer"' '#define CAMERA_COMPILE_HOST "camx-port"' > "$@"
 
 module-camera: $(modules)/camera/cam_generated_h
+module-ipa-nov28 module-ipa-dec04: source_dir := $(network)
+module-platform module-qcacld-3.0: source_dir := $(wlan)
+source_dir := $(media)
 .SECONDEXPANSION:
 $(module_targets): module-%: kernel $$(addprefix module-,$$(deps-$$*))
 	@mkdir -p "$(modules)/$*"
-	+$(kbuild) M=$(if $(filter ipa-%,$*),$(network),$(media))/$* MO=$(modules)/$* \
+	+$(kbuild) M=$(source_dir)/$* MO=$(modules)/$* \
 		KBUILD_EXTRA_SYMBOLS="$(foreach dep,$(deps-$*),$(modules)/$(dep)/Module.symvers)" \
-		KCFLAGS="$(vendor_warnings)" $(if $(filter-out ipa-%,$*),UBSAN_SANITIZE=n) \
+		$(if $(filter-out $(wlan_groups),$*),KCFLAGS="$(vendor_warnings)" $(if $(filter-out ipa-%,$*),UBSAN_SANITIZE=n)) \
 		$(args-$*) modules
 
 # The make variable alone does not enable IS_REACHABLE() in camera.ko.
@@ -59,6 +77,12 @@ release_modules := ipa-nov28/ipa_fmwk/ipa_fmwk.ko ipa-nov28/ipa/ipa_clients/ipa_
 	ipa-dec04/ipa/ipam.ko ipa-dec04/rmnet/rmnet_core.ko \
 	synx/qcom_ipc_lite.ko synx/synx-driver.ko cameralog/cameralog.ko \
 	mmrm/driver/msm-mmrm.ko camera/camera.ko eva/msm/msm-eva.ko video/msm_video.ko
+
+# This order is also the Android insmod sequence.
+release_modules += platform/cnss_utils/wlan_firmware_service.ko \
+	platform/cnss_utils/cnss_plat_ipc_qmi_svc.ko platform/cnss_utils/cnss_utils.ko \
+	platform/cnss_prealloc/cnss_prealloc.ko platform/cnss_genl/cnss_nl.ko \
+	platform/cnss2/cnss2.ko qcacld-3.0/kiwi_v2.ko
 
 .PHONY: verify-modules
 verify-modules:

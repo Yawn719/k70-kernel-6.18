@@ -15,6 +15,8 @@ endif
 $(warning Android may format /data on mount failure; use only for clean installs)
 userdata_args := --allow-userdata-format
 endif
+# Keep the recovery loader available when isolating Android boot failures.
+export WLAN_LOAD ?= ready
 WIFI_HAL_LIB ?= $(out)/hal/libwifi-hal.so
 aod_client := $(out)/hal/vermeer-aod
 qc2_lib := $(out)/hal/libvermeer_qc2.so
@@ -88,7 +90,7 @@ overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
 $(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(aod_client) $(ldc_libs) $(opencl_lib) $(VENDOR_IMAGE) \
 		$(if $(VENDOR_IMAGE),$(wildcard $(dir $(VENDOR_IMAGE))odm.img $(dir $(VENDOR_IMAGE))libsurfaceflinger.so $(dir $(VENDOR_IMAGE))libarcsoft_qnnhtp.so $(dir $(VENDOR_IMAGE))mivivendorstreamconfig.json)) \
-		$(board)/scripts/overlay.py $(board)/scripts/native/pq_target.S $(board)/scripts/camera_compat.py $(board)/scripts/native/camera_patch.c $(board)/build/modules.mk $(board)/build/images.mk \
+		$(board)/scripts/overlay.py $(board)/scripts/overlay_labels.py $(board)/scripts/wlan.py $(board)/scripts/native/pq_target.S $(board)/scripts/camera_compat.py $(board)/scripts/native/camera_patch.c $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools

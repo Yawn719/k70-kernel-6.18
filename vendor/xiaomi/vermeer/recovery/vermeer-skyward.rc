@@ -7,6 +7,7 @@ on property:init.svc.recovery=running
     start vermeer-hwmanager
     start vermeer-vndk
     start vermeer-wifi-stage
+    start vermeer-wlan
     start vermeer-pd
     start vermeer-qsee
 
@@ -24,6 +25,11 @@ service vermeer-qsee /system/bin/sh /vermeer-skyward.sh /vendor/bin/qseecomd
     seclabel u:r:recovery:s0
 
 service vermeer-keymint /system/bin/sh /vermeer-skyward.sh /vendor/bin/hw/android.hardware.security.keymint-service-qti
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+service vermeer-wlan /system/bin/sh /vermeer-skyward.sh wlan
     disabled
     oneshot
     seclabel u:r:recovery:s0

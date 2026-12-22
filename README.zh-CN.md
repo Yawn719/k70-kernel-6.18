@@ -115,7 +115,7 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 分离镜像的 `vendor_boot` 在覆盖层旁携带 [Recovery 服务配置](vendor/xiaomi/vermeer/recovery/)。内核在初始 ramdisk 中识别 Recovery 并核对 `/skyward/device.toml` 的 SHA-256。匹配后在内存中提供 init 规则与 KeyMint VINTF 声明，原有 Recovery 分区保持不变。更换 Skyward 版本时需重新核对配置、启动顺序和依赖。
 
 - Skyward 挂载系统、厂商分区及 VNDK v33 后，`pd-mapper` 为电池驱动提供服务发现，`qseecomd` 注册监听器。`vendor.sys.listeners.registered=true` 后启动 KeyMint。依赖文件最多等待 20 秒。可用 `getprop init.svc.vermeer-keymint` 查看进程状态。在 Skyward 打开「解密」页，按原有流程验证凭据。服务注册成功并不保证数据已挂载。
-- Recovery 从只读 EROFS 获取 WCN7850 固件，在内存中的设备配置里跳过旧版 Goodix 和 WLAN 模块及 CNSS 写入。Wi-Fi 使用内建 ath12k 和 Skyward 自带的 supplicant 启动流程。
+- Recovery 从只读 EROFS 获取 WCN7850 固件，在内存中的设备配置里跳过旧版 Goodix 和 WLAN 模块及 CNSS 写入。Recovery 等待固件目录和 EROFS 模块就绪后独立加载 CNSS2 和 Kiwi v2，Skyward 负责启动 supplicant。
 - ZIP 安装完成后，用 Skyward CLI 的 `slot` 核对下次启动槽。查询失败时检查 `getprop hwservicemanager.ready` 和 `getprop init.svc.vermeer-boot-hal`。不要按当前槽推断回刷目标。Boot HAL 仅在独立挂载空间内释放挂载，不自动刷写分区。
 - 在匹配的 Skyward 中，[OTA 脚本](vendor/xiaomi/vermeer/recovery/vermeer-ota.sh) 在更新引擎成功退出后、Skyward 回刷前，核对本次安装计划的源槽、目标槽和分区名，仅恢复目标槽 `recovery`、`boot`、`init_boot`、`vendor_boot` 的读写状态。只读标志的变更仅在本次 Recovery 会话内有效。可在 `/skyward/run/update_engine.log` 搜索 `writable on _a` 或 `writable on _b`。若缺少记录，检查更新引擎版本、安装计划和 `blockdev --getro` 读数。该脚本不改变 Android 系统更新流程。
 - 安装失败时先查 `/skyward/run/recovery.log`，再查 `/skyward/run/update_engine.log` 的首个错误。遇到 `Device or resource busy`，检查服务的 `/proc/<pid>/maps`、`mountinfo` 和 `/sys/block/loop*/loop/backing_file`。VNDK v33 的内存副本约占 55 MiB，确认 Boot HAL 未保留指向 `/mnt/system_ext` 的旧 APEX。不要强制卸载。
@@ -192,19 +192,19 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | `soc.config` | SM8550 时钟、SMMU、互连、远端处理器和 GLINK |
 | `power.config` | PMIC、电池、充电、热控、Mi Thermal、RPMh、WALT |
 | `storage.config` | UFS、Boot Control 所需的 SCSI 通用字符设备、HWKM、SMCInvoke、MiMD 所用的内存 cgroup v1、zram 和承载 EROFS 的 32 MiB RAM 盘 |
-| `connectivity.config` | PCIe、WCN7850、ath12k、蓝牙和 NFC |
+| `connectivity.config` | PCIe、WCN7850、cfg80211、蓝牙和 NFC |
 | `usb.config` | USB PHY、UCSI、RNDIS 和 USB 网卡 |
 | `input.config` | Goodix 触控和指纹、按键、红外发射和触觉反馈 |
 | `audio.config` | LPASS、SoundWire、WCD938x、AW88261 和声卡 |
 | `media.config` | DRM、N11 面板、GPU、DMA-BUF、CAMSS 和相机传感器 |
 
-设备专用选项集中在 [平台 Kconfig](drivers/platform/xiaomi/vermeer/Kconfig)。电池和 NFC 各有独立开关。C 版 ashmem 与 WALT 受板级配置约束。默认 `GKI_DDK_COMPAT=1` 使用 `6.18.68-android17-6-4k-vermeer-<构建号>`，开启硬件标签 KASAN 和 KCFI 整数归一化，内置命令行以 `kasan=off` 关闭运行时 KASAN。默认 `LOG_BUF_SHIFT=21`，增大日志环可能超出 boot 大小限制。`GKI_DDK_COMPAT=0` 沿用旧覆盖层和历史版本后缀，跳过发布模块重建，不能用于验证本轮 15 个模块的兼容性。
+设备专用选项集中在 [平台 Kconfig](drivers/platform/xiaomi/vermeer/Kconfig)。电池和 NFC 各有独立开关。C 版 ashmem 与 WALT 受板级配置约束。默认 `GKI_DDK_COMPAT=1` 使用 `6.18.68-android17-6-4k-vermeer-<构建号>`，开启硬件标签 KASAN 和 KCFI 整数归一化，内置命令行以 `kasan=off` 关闭运行时 KASAN。默认 `LOG_BUF_SHIFT=21`，增大日志环可能超出 boot 大小限制。`GKI_DDK_COMPAT=0` 沿用旧覆盖层和历史版本后缀，跳过发布模块重建，不能用于验证本轮 22 个模块的兼容性。
 
 | 关键路径 | 接口与维护约束 |
 | --- | --- |
 | [boot.c](drivers/platform/xiaomi/vermeer/boot.c) | 在扫描 FDT 前通过 `arm64_override_fdt()` 弱符号合并 ABL 参数，保留低地址 DMA 和启动所需内存信息 |
 | [VFS 接口](fs/vermeer_mount.c) 和 [mount.c](drivers/platform/xiaomi/vermeer/mount.c) | `do_mount()` 返回后同步执行板级回调。回调可能再次挂载，需要在挂载锁外运行。覆盖层在切根前打开，随后复制到 `ram15` |
-| [pwrctrl.c](drivers/platform/xiaomi/vermeer/pwrctrl.c) 和 [wifi.c](drivers/platform/xiaomi/vermeer/wifi.c) | 控制器 `post_init` 配合延迟探测，协调 WLAN 上电。WCN7850 支持双 STA、派生接口地址和断连、密钥更新唤醒 |
+| [wlan.c](drivers/platform/xiaomi/vermeer/wlan.c) 和 [wlan.py](vendor/xiaomi/vermeer/scripts/wlan.py) | 为国行 Vermeer 选择 N11 板级固件，生成 CNSS2 和 Kiwi v2 的加载脚本 |
 | [suspend.c](drivers/platform/xiaomi/vermeer/suspend.c) 和 [clock.c](drivers/platform/xiaomi/vermeer/clock.c) | `power:suspend_resume` 标记每次 s2idle 的 MC0 窗口，平台回调采样 XO 和 DSP。时钟锁内只复制快照，`incomplete` 表示采样不完整 |
 | [compat.c](drivers/platform/xiaomi/vermeer/compat.c) | 兼容旧 `netmgrd` 的内核版本识别，防止其跳过 rmnet 初始化。其他进程仍读取正常版本 |
 | [bootlog.c](drivers/platform/xiaomi/vermeer/bootlog.c) 和 [reboot.c](drivers/platform/xiaomi/vermeer/reboot.c) | 调试版通过 `sched_process_exec` 观察 init，平台重启通知器保留正常重启超时保护 |
@@ -291,31 +291,43 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 
-### Wi-Fi 待机收信
+### Wi-Fi 开关与待机收信
 
-Vermeer 的普通 STA 使用原生 802.11 发送封装，保留接收卸载、固件节电、WoWLAN 和系统的 s2idle。启用设备唤醒时，关联成功后提供 4.5 秒握手窗口。普通流量不续期。热点和 P2P 沿用原发送策略。排查断连时先区分关联失败、四次握手超时（原因 15）、获取地址失败和扫描启动超时（-110）。WCN7850 普通硬件扫描启动超时后，若已发出的取消命令也等不到完成事件，ath12k 会请求固件恢复，可能短暂中断其他无线接口。对比开机首次连接和长待机后重连，并分别测吞吐、空闲耗电和后台收信。
+默认 DDK 镜像在 `vendor.all.modules.ready=1` 后异步启动 `vendor.vermeer-wlan`。打开 Wi-Fi 卡住时，记录 ROM、槽位、内核版本、构建参数和操作时间。用已有调试权限按顺序核对以下信息，分享前去除设备标识、网络名称、地址和凭据。
 
-调试版在 WCN7850 的 TQM 发送完成路径限频记录 `EAPOL TX ring`。复现后按时间对照 supplicant 的 `Sending EAPOL-Key` 和驱动的 `status`、`ack`。无线帧获确认不保证握手完成，缺少日志也可能来自限频或其他完成路径。握手成功后若约 18 秒又掉线，检查 DHCP 是否收到回应，以及 Android 是否报告 `DISCONNECT_IP_CONFIGURATION_LOST`。
+1. 查看 `getprop vendor.all.modules.ready`、`getprop init.svc.vendor.vermeer-wlan` 和 `/proc/modules`。一次性服务退出后也会显示 `stopped`，需确认 `cnss2` 和 `kiwi_v2` 已加载。加载中断时先查首个失败模块、缺失符号或权限拒绝。
+2. 查看 `ls -lZ /dev/wlan`、`ip link show wlan0` 和 `getprop wlan.driver.status`。对照内核日志中的 PCIe、MHI、CNSS、QMI 和固件请求错误，以及 logcat 的 `vermeer-wifi-hal`。控制节点存在时，固件和接口仍可能在初始化。
+3. 默认 HAL 以非阻塞方式写入 `ON`，遇到节点缺失、暂未就绪、空闲关机正在执行或系统调用中断会重试。按时间查找 `requesting ON`、`ON accepted`、`wlan0 ready`，区分写入控制节点、等待接口和后续初始化。最多轮询 100 次，每次间隔 50 毫秒，系统调用耗时另计。若日志为 `timed out waiting for wlan0 after ON`，驱动已接受请求，HAL 未观察到接口，随后尝试写入 `OFF`。若返回负值，按对应 errno 排查。
+4. 接口就绪后，分别记录首次扫描、关联、四次握手、获取地址和联网验证的时间。结合 `cmd wifi status`、`dumpsys wifi` 和 `dumpsys connectivity` 区分关联丢失、网关邻居失败和 DNS 超时。
 
-普通 STA 以 5 GHz 单链路 Wi-Fi 7、160 MHz 关联后，若当前接入点以原因 15 断开连接，同一接口在 120 秒内重试该 BSSID 时使用最高 Wi-Fi 6、80 MHz。兼容模式可能降低峰值速率。到期后下次连接重新协商。复测时分别记录系统启动完成、首次扫描、关联、握手完成和获取 IP 的时间。
+若反复出现 `ON rc=-2` 且 `/proc/modules` 只有 CNSS2 和前置模块，先检查 `kiwi_v2` 插入及注册。若出现 `ON rc=-11`，即使 `wlan0` 已存在，也要检查 QCACLD 是否接受了开启请求。开关卡住后可在 PowerShell 读取以下信息。权限不足时保留错误提示，不更改 SELinux 或文件权限。
 
-WCN7850 关联路由器后，若系统启用魔术包唤醒且未提供自定义包过滤器，内核为当前 STA 地址添加 IPv4 和 IPv6 单播唤醒。广播、多播和 ARP 不匹配这两条规则。单播流量频繁时唤醒次数可能增加。应用通知仍受 Android 后台策略和推送连接状态影响。
+```powershell
+adb shell cat /sys/module/cnss2/parameters/boot_status
+adb shell cat /sys/module/kiwi_v2/parameters/on_status
+adb shell cat /proc/modules | Select-String 'kiwi|cnss|wlan_firmware'
+adb shell ls -l /dev/wlan /sys/class/net/wlan0
+adb logcat -b all -d | Select-String 'vermeer-wlan|vermeer-wifi-hal|cnss_pci|kiwi_v2|Unknown symbol'
+```
 
-WCN7850 在 s2idle 下进入 WoWLAN M3、已启用设备唤醒且有 GPIO WAKE# 时，RC0 上的无线设备保存 PCI 配置并保持 D0。固件 M3 和 PCIe ASPM 仍可节电，实际待机耗电需拔线对照。调试版首次成功保存配置时记录 `WoW M3 retaining PCI D0 with GPIO wake`。未安装唤醒 IRQ 或关闭设备唤醒时沿用 PCI 核心策略。固件启动保留 90 秒等待，进入运行态后 MHI 每次等待使用 2 秒。WoW 恢复失败后给异步复位提供 10 秒唤醒窗口，复位工作排队或执行期间拒绝再次休眠。
+`boot_status` 只显示本次加载 CNSS2 后已返回的步骤，每项保留最近一次结果，输出顺序不代表发生顺序。零表示该步返回成功，负值为错误码。若 `register=-11`，先查 `platform` 和 `pci`。若两者均为零而没有 `register`，优先查模块插入错误和 QCACLD 早期初始化。若 `register=0` 但接口缺失，再按[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md)核对固件及 HDD 进度。
 
-若 Wi-Fi 开关开启但无法扫描，核对 `wlan0`、PCI 设备的 `power_state` 和根端口的链路活动位。M3 时允许释放 MC0 的 RC0 在收回时钟后检查链路。超过 20 毫秒仍未就绪时，本次开机停止后续 LPASS 时钟交接。对未在训练的掉线链路只重启一次训练，再等待最多 100 毫秒。查找 `WLAN link recovered after M3` 或 `WLAN link still down after M3`，同时检查 QRTR、MHI 和 Android 联网验证，链路恢复不保证固件和网络已经恢复。
+`on_status` 的 `last` 表示最近一次非阻塞 `ON` 的结果。以下状态只覆盖控制节点写入，`accepted` 后仍需核对 HAL 初始化和扫描。
 
-息屏断开后，WCN7850 可为未关联的普通单链路 STA 执行一份 Android 计划扫描（PNO）。扫描间隔、匹配列表和随机地址由系统请求决定。不支持附加自定义 IE。启用设备唤醒且系统请求魔术包时，休眠保留该扫描，显式网络检测请求优先。匹配后由 Android 选择网络、认证和获取地址。断线和首次匹配各提供最长 4.5 秒的处理窗口。固件报告单播匹配、魔术包或密钥握手时补充 1 秒接收窗口。普通收包不会续期。
+| last | 含义 |
+| --- | --- |
+| `none` | 尚无非阻塞开启结果 |
+| `recovering` | 驱动正在恢复，检查固件异常和 PCIe 链路 |
+| `not_loaded` | 驱动未设置加载完成标志 |
+| `no_context` | HDD 上下文不可用 |
+| `idle_busy` | 空闲关机或另一请求正在操作同一计时器 |
+| `accepted` | 驱动已接受开启请求 |
 
-拔线熄屏测试时分别记录保持关联和断线重连两段。在另一端短暂关闭再恢复测试热点，保持手机熄屏。调试版按时间核对 `PNO started`、`PNO match`、`NETWORK_CONNECTION_EVENT` 和联网验证结果。另测保持关联时的定向收包，对照 `WoW STA`、`WLAN WAKE# edge`、固件原因与系统恢复 IRQ。只看到固件原因无法证明它直接唤醒了主机。比较同等条件下的熄屏时长、实际连接时长、充电计数差值和显示百分比，排除插线充电时段。
+Vermeer 使用 PCI pwrseq 管理 Kiwi v2 供电时，接口创建后应见 `boot_skip=1 keep_fw=1`。若为零，核对模块版本和设备树供电模式。若 HAL 报 `ON rc=-11` 且 `last=recovering`，向前查找首次 `ON accepted`、`hdd_psoc_idle_timeout_callback` 和 `Timeout waiting for FW ready indication`。即使 `boot_status` 各项为零，后续固件重启也可能失败。若 HAL 报 `timed out waiting for wlan0 after ON`，则检查接受请求后的接口注册。
 
-普通单链路 STA 的 IPv6 路由器邻居进入 `NUD_FAILED` 时，内核请求 mac80211 探测接入点。如果 IPv4 邻居缓存的 MAC 与本次关联学到的 IPv6 路由器 MAC 一致，ARP 失败也可触发。纯 IPv4 网络、两个网关 MAC 不同或未学到路由器 MAC 时，IPv4 失败不会触发。两种事件共用每次关联 60 秒一次的限制。
+冷启动后测试首次开启、扫描和联网，再关闭 Wi-Fi，等待一分钟后重新开启。关闭期间 `last=accepted` 可能保留上次开启的结果。用 `cmd wifi status` 核对系统开关，用 `cat /sys/class/net/wlan0/operstate` 核对链路。内核日志中 `psoc idle timer is disabled` 表示本次未启动空闲关机计时器。重开后检查新的 `ON accepted`、扫描结果、关联和 Wi-Fi 网络的 `VALIDATED` 标记。保留固件可能增加 Wi-Fi 关闭时的待机耗电，需单独测量。
 
-允许设备唤醒时，排队阶段保护 1 秒。处理故障时，STA 暂停固件节电 5 秒，给 ARP 和 IPv6 邻居探测留出重试时间，允许唤醒时也保护这段时间。到期后按当前设置恢复，仍在探测时等探测结束。频繁失败可能增加耗电。收到固件信道切换通知时保护 4.5 秒。邻居失败本身不强制断开 Wi-Fi，路由器或上游网络故障仍需单独排查。WoWLAN 设置失败会撤销已尝试的配置，撤销失败可能触发固件恢复并短暂影响其他接口。
-
-出现「无法访问互联网」时，先保留连接状态，核对 `cmd wifi status`、`dumpsys wifi`、`dumpsys network_stack` 和 `dumpsys connectivity`。按时间区分网关邻居失败、DNS 超时、失去关联和重连拒绝。调试版可在有权读取的内核日志里查找 `IPv4 router unreachable` 或 `IPv6 router unreachable`。这些记录只表示已请求探测。对照同一时段的网关邻居状态、收发包计数、DNS 和 Android 联网验证结果，分别测试亮屏播放与拔线待机。复测时可在路由器端切换 5 GHz 主信道，观察手机恢复联网的时间。
-
-测试时关闭热点，拔掉 USB，分别在 WPA2 和 WPA3 网络上熄屏待机。先测无流量时的休眠次数与耗电，再从另一台设备通过已建立的连接发送消息，记录到达时间。唤醒后对比 `/proc/interrupts` 中的 `vermeer-wlan-wake`、`/sys/power/suspend_stats/` 和启动 ID。若出现 `PCIe WAKE# unavailable`，检查 RC0 的 GPIO96 和中断占用。若发生重启，先保存 `/sys/fs/pstore/` 和启动原因，核对首次 MHI、PCIe 或看门狗异常。
+待机测试时关闭热点、拔掉 USB，在 WPA2 和 WPA3 网络上分别测量空闲耗电、定向消息到达时间和热点短暂中断后的重连时间。对比唤醒前后的启动 ID、`/sys/power/suspend_stats/` 和中断计数。
 
 ### WALT 调频与选核
 

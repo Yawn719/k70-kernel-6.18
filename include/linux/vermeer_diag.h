@@ -5,30 +5,6 @@
 #include <linux/compiler.h>
 #include <linux/types.h>
 
-#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
-struct clk;
-struct phy;
-struct device;
-
-bool vermeer_mc_in_m3(void);
-int vermeer_pcie_phy_clks(struct phy *phy, struct clk **aux,
-			  struct clk **rchng, struct clk **pipe);
-int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
-			 struct phy *phy, struct clk *aux);
-int vermeer_pcie_resume(struct device *dev, void __iomem *parf);
-#endif
-
-#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_QCOM_RPMH) && defined(CONFIG_ATH12K)
-void vermeer_mc_idle_m3(bool active);
-#else
-static inline void vermeer_mc_idle_m3(bool active) { }
-#endif
-
-#ifdef CONFIG_QCOM_RPMH
-void vermeer_mc_window(bool entering);
-#else
-static inline void vermeer_mc_window(bool entering) { }
-#endif
 #ifdef CONFIG_SND_SOC_QDSP6_APM
 bool vermeer_apm_quiesce(void);
 void vermeer_apm_thaw(void);

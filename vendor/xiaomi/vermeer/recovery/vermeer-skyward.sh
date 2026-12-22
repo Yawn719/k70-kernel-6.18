@@ -28,12 +28,27 @@ if [ "$#" -eq 0 ]; then
     fi
     cp "$0" /skyward/vermeer-wifi
     chmod 755 /skyward/vermeer-wifi
-    # The ramdisk profile is checked before init. Goodix and ath12k are built in.
+    # The ramdisk profile is checked before init. Goodix is built in. Only load the matching EROFS modules.
     sed -i -e 's|^supplicant = "/vendor/bin/hw/wpa_supplicant"|supplicant = "/skyward/vermeer-wifi"|' \
         -e 's/^load = \["goodix_core", "xiaomi_touch"\]/load = []/' \
         -e 's/^modules = \["qca_cld3_kiwi_v2"\]/modules = []/' \
+        -e 's/^modules = \["kiwi_v2"\]/modules = []/' \
         -e '/^writes = .*cnss\/fs_ready/c\writes = []' /skyward/device.toml
     exit 0
+fi
+
+# The firmware mount callback publishes the matching ram15 overlay. Do not
+# block decryption or the OTA service if firmware or WLAN is unavailable.
+if [ "$1" = wlan ]; then
+    assets=/second_stage_resources/vermeer-fstab/mnt
+    i=0
+    until [ -r "$assets/wlan_modules/kiwi_v2.ko" ] &&
+        [ -x /skyward/vermeer-boot/busybox ] && [ -d /vendor/firmware_mnt/image/kiwi ]; do
+        [ "$i" -lt 100 ] || exit 1
+        sleep 0.2
+        i=$((i + 1))
+    done
+    exec /system/bin/sh "$assets/vendor_modprobe.sh" vermeer-wlan
 fi
 
 # Skyward mounts a slice of the system_ext APEX through an autoclear loop.

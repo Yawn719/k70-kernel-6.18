@@ -15,6 +15,8 @@ from tempfile import TemporaryDirectory
 import uuid
 import xml.etree.ElementTree as ET
 
+import wlan
+from overlay_labels import labels, verify_labels
 from camera_compat import (WIDE_FIXED, WIDE_MODES, allow_hdr_video, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB, disable_snpe_spin,
                            fix_hdr_cleanup, preserve_video_stabilization, qnn_input, STREAM_CONFIG,
                            stream_input, use_sat_yuv_hdr)
@@ -700,10 +702,24 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
 
 
 def install_modules(root, sources, module_dir):
+    # The stock modem partition supplies Kiwi firmware. Retire the separate
+    # ath12k payload to keep the overlay within the ram15 budget.
+    shutil.rmtree(root / 'fw/ath12k')
+    directory = root / 'wlan_modules'
+    subprocess.run(['cp', '-a', '--attributes-only', root / 'ipa_modules', directory], check=True)
+    for entry in directory.iterdir():
+        entry.unlink()
+    script, rc = root / 'vendor_modprobe.sh', root / 'init.qcom.rc'
+    loader, services = wlan.configure_loader(script.read_text(), rc.read_text(),
+                                             os.environ.get('WLAN_LOAD', 'ready'))
+    script.write_text(loader)
+    rc.write_text(services)
     for name, source in sources.items():
-        family = source.relative_to(module_dir).parts[0]
-        group = "ipa_modules" if family.startswith("ipa-") else "camera_modules"
+        group = wlan.group(source.relative_to(module_dir))
         target = root / group / name
+        if group == 'wlan_modules':
+            subprocess.run(['cp', '-a', '--attributes-only',
+                            root / 'ipa_modules/ipa_fmwk.ko', target], check=True)
         if not target.is_file():
             raise FileNotFoundError(target)
         stripped = root.parent / "module.ko"
@@ -745,6 +761,7 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
         # fsck.erofs may report success when chown failed.
         if "failed to change ownership" in result.stderr.lower():
             raise RuntimeError("Cannot preserve EROFS ownership")
+        labels(root)
         patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2,
                      vendor_image, allow_userdata_format, rom_layout)
         snpe = root / "lib64" / SNPE_LIB
@@ -791,15 +808,17 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
             subprocess.run(['cp', '-a', root / 'lib64/libSNPE.so', opencl], check=True)
             opencl.write_bytes((out / 'hal' / OPENCL_LIB).read_bytes())
         install_modules(root, sources, out / "vendor-modules")
+        expected_labels = labels(root)
         image = root.parent / dest.name
         # A random filesystem UUID invalidates the kernel .incbin on every run.
         fsid = uuid.uuid5(uuid.NAMESPACE_URL, "android://xiaomi/vermeer/vendor-overlay")
         # Keep the optional system_ext library inside the 32 MiB ramdisk.
-        compression = (["-zzstd,level=9", "-C32768"] if (root / SF_NAME).is_file()
-                       else ["-zzstd,level=3"])
+        compression = (["-zzstd,level=12", "-C32768"] if (root / SF_NAME).is_file()
+                       else ["-zzstd,level=12", "-C4096"])
         subprocess.run(["mkfs.erofs", *compression, "-T0", f"-U{fsid}", image, root],
                        check=True)
         subprocess.run(["fsck.erofs", image], check=True)
+        verify_labels(image, expected_labels)
         if not dest.exists() or not filecmp.cmp(image, dest, shallow=False):
             image.replace(dest)
 

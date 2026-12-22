@@ -14,11 +14,10 @@ endif
 obj-$(CONFIG_QCOM_SMCINVOKE) += smcinvoke/
 obj-$(CONFIG_GOODIX_FOD) += goodix_fod.o
 obj-$(CONFIG_XIAOMI_VERMEER_PCIE) += pwrctrl.o
-obj-$(CONFIG_PCIE_QCOM_VERMEER_DRV) += pcie-qcom-vermeer.o
-obj-$(CONFIG_COMMON_CLK) += clock.o
-ifneq ($(CONFIG_CFG80211),)
-obj-y += wifi.o
+ifeq ($(CONFIG_XIAOMI_VERMEER_PCIE),y)
+obj-$(CONFIG_BOOT_CONFIG) += wlan.o
 endif
+obj-$(CONFIG_COMMON_CLK) += clock.o
 obj-$(CONFIG_SUSPEND) += suspend.o
 ifeq ($(CONFIG_USB_F_FS),y)
 obj-$(CONFIG_SUSPEND) += adb.o

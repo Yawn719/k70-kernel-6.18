@@ -12,6 +12,7 @@ import subprocess
 from camera_compat import (P010_SHA256, WIDE_FIXED, EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB,
                            SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
+from overlay_labels import verify_labels
 from config import read, verify_overlay_capacity
 from overlay import (ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
                      hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file, SF_NAME, SF_PQ, SF_STOCK)
@@ -57,6 +58,53 @@ def verify_vendor(base, result, dtb, overlay):
         buf = ctypes.create_string_buffer(new)
         if FDT.fdt_delprop(buf, 0, PROP) or canonical(buf.raw) != canonical(old):
             raise ValueError("Board tree changed beyond the Vermeer property")
+
+
+def verify_wlan(dtb, config):
+    for option in ('CFG80211', 'MHI_BUS', 'QRTR_MHI', 'QCOM_QMI_HELPERS',
+                   'PCI_PWRCTRL_PWRSEQ', 'XIAOMI_VERMEER_PCIE', 'QCOM_AOSS_QMP', 'DMA_CMA',
+                   'BOOT_CONFIG'):
+        if config.get('CONFIG_' + option) != 'y':
+            raise ValueError(f'Missing built-in WLAN dependency {option}')
+    if any(config.get(key) in ('y', 'm') for key in ('CONFIG_ATH12K', 'CONFIG_MAC80211')):
+        raise ValueError('Unexpected competing WLAN stack')
+    def prop(path, name):
+        node = FDT.fdt_path_offset(dtb, path)
+        length = ctypes.c_int()
+        ptr = FDT.fdt_getprop(dtb, node, name, ctypes.byref(length)) if node >= 0 else None
+        if not ptr or length.value < 0:
+            raise ValueError(f'Missing WLAN property {path!r} {name!r}')
+        return ctypes.string_at(ptr, length.value)
+
+    def check(path, name, value):
+        if prop(path, name) != value:
+            raise ValueError(f'Invalid WLAN property {path!r} {name!r}')
+
+    def handle(path):
+        value = prop(path, b'phandle')
+        if len(value) != 4 or int.from_bytes(value, 'big') in (0, 0xffffffff):
+            raise ValueError(f'Invalid WLAN phandle {path!r}')
+        return value
+
+    qmp = b'/soc/power-management@c300000'
+    pool = b'/reserved-memory/cnss-wlan-region'
+    endpoint = b'/soc/pcie@1c00000/pcie@0/wifi@0'
+    check(qmp, b'compatible', b'qcom,sm8550-aoss-qmp\0qcom,aoss-qmp\0')
+    check(b'/cnss', b'compatible', b'qcom,cnss-kiwi\0')
+    check(b'/cnss', b'qcom,wlan', b'')
+    check(b'/cnss', b'qcom,same-dt-multi-dev', b'')
+    check(b'/cnss', b'supported-ids', struct.pack('>I', 0x1107))
+    check(b'/cnss', b'qcom,wlan-rc-num', struct.pack('>I', 0))
+    check(b'/cnss', b'power-ctrl-mode', struct.pack('>I', 2))
+    check(b'/cnss', b'qcom,wlan-ramdump-dynamic', struct.pack('>I', 0x780000))
+    check(b'/cnss', b'qcom,qmp', handle(qmp))
+    check(endpoint, b'compatible', b'pci17cb,1107\0')
+    check(endpoint, b'memory-region', handle(pool))
+    check(pool, b'compatible', b'shared-dma-pool\0')
+    check(pool, b'reusable', b'')
+    check(pool, b'size', struct.pack('>Q', 32 << 20))
+    check(pool, b'alignment', struct.pack('>Q', 4 << 20))
+    check(pool, b'alloc-ranges', struct.pack('>QQ', 0, 0xffffffff))
 
 
 def verify_slotselect(data):
@@ -275,6 +323,8 @@ def main():
     dtb, overlay = boot_dtb(args.dtb, bool(args.stock_init)), args.overlay.read_bytes()
     config = read([args.out / ".config"])
     verify_overlay_capacity(config, len(overlay))
+    verify_wlan(dtb, config)
+    verify_labels(args.overlay)
     verify_overlay_compat(args.overlay, args.out, args.vendor_image)
     if (config.get("CONFIG_LOGO", "n") != "n" or config.get("CONFIG_FONT_8x16") != "y" or
             b"VERMEER   /   KERNEL BOOT LOG\0" not in kernel):

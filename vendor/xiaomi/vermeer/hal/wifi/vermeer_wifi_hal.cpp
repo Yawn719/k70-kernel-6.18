@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * Vermeer (Redmi K70, WCN7850 / ath12k) nl80211 Wi-Fi Vendor HAL
+ * Vermeer (Redmi K70, WCN7850 / qcacld-kiwi-v2) nl80211 Wi-Fi Vendor HAL
  *
  * Implements the Android legacy Wi-Fi vendor HAL and DriverTool ABI for
- * mainline ath12k on SM8550, including Dual Wi-Fi (STA+STA DBS/HBS) radio
+ * QCACLD Kiwi v2 on SM8550, including Dual Wi-Fi (STA+STA DBS/HBS) radio
  * combinations matrix and concurrency capabilities.
  */
 
@@ -27,6 +27,7 @@ int socket(int domain, int type, int protocol);
 int setsockopt(int sockfd, int level, int optname, const void *optval, uint32_t optlen);
 int bind(int sockfd, const void *addr, uint32_t addrlen);
 int *__errno(void);
+int open(const char *path, int flags, ...);
 int close(int fd);
 int pipe2(int pipefd[2], int flags);
 int64_t write(int fd, const void *buf, size_t count);
@@ -696,8 +697,24 @@ int HalInitialize(void **handle) {
     return kWifiSuccess;
 }
 
+// QCACLD stays loaded across toggles. Notify its idle and regulatory
+// handlers even when the primary netdev survived the previous OFF.
+int SetDriverState(const char *state) {
+    constexpr int kWriteOnly = 1;
+    int fd = open("/dev/wlan", kWriteOnly | kOCloexec | kONonblock);
+    if (fd < 0)
+        return -(*__errno());
+    const size_t len = strlen(state);
+    int64_t n = write(fd, state, len);
+    int rc = n < 0 ? -(*__errno()) : (static_cast<size_t>(n) == len ? 0 : -5);
+    close(fd);
+    return rc;
+}
+
 int HalWaitForDriverReady() {
-    for (int i = 0; i < 20; i++) {
+    // Android init loads CNSS and QCACLD asynchronously. Allow up to five
+    // seconds for firmware startup without reporting a missing interface ready.
+    for (int i = 0; i < 100; i++) {
         if (if_nametoindex("wlan0") != 0) {
             property_set("wlan.driver.status", "ok");
             return kWifiSuccess;
@@ -945,7 +962,7 @@ int HalGetLoggerFeatureSet(void * /*iface*/, unsigned int *support) {
 int HalGetDriverVersion(void * /*handle*/, char *buffer, int buffer_size) {
     if (!buffer || buffer_size <= 0)
         return kWifiErrorInvalidArgs;
-    snprintf(buffer, static_cast<size_t>(buffer_size), "ath12k-" VERMEER_KERNEL_VERSION);
+    snprintf(buffer, static_cast<size_t>(buffer_size), "qcacld-kiwi-v2-" VERMEER_KERNEL_VERSION);
     return kWifiSuccess;
 }
 
@@ -1154,24 +1171,43 @@ int is_wifi_driver_loaded() {
 }
 
 int wifi_load_driver() {
-    for (int i = 0; i < 20; i++) {
-        if (if_nametoindex("wlan0") != 0) {
-            property_set("wlan.driver.status", "ok");
-            unsigned int idx = if_nametoindex("wlan0");
+    constexpr int kEnoent = 2, kEagain = 11;
+    int rc = -kEnoent;
+    bool notified = false;
+    __android_log_print(kLogInfo, kLogTag, "wifi_load_driver: requesting ON");
+    for (int i = 0; i < 100; ++i) {
+        if (!notified) {
+            rc = SetDriverState("ON");
+            if (rc && rc != -kEnoent && rc != -kEagain && rc != -kEintr)
+                break;
+            notified = rc == 0;
+            if (notified)
+                __android_log_print(kLogInfo, kLogTag,
+                                    "wifi_load_driver: ON accepted on attempt %d", i + 1);
+        }
+        if (notified && is_wifi_driver_loaded()) {
             __android_log_print(kLogInfo, kLogTag,
-                                "wifi_load_driver: ath12k wlan0 ready (ifindex=%u)", idx);
+                                "wifi_load_driver: wlan0 ready on attempt %d", i + 1);
             return 0;
         }
         usleep(50000);
     }
-    __android_log_print(kLogError, kLogTag, "wifi_load_driver: wlan0 not found");
+    if (notified) {
+        __android_log_print(kLogError, kLogTag,
+                            "wifi_load_driver: timed out waiting for wlan0 after ON");
+        SetDriverState("OFF");
+    } else {
+        __android_log_print(kLogError, kLogTag, "wifi_load_driver: /dev/wlan ON rc=%d", rc);
+    }
+    property_set("wlan.driver.status", "failed");
     return -1;
 }
 
 int wifi_unload_driver() {
-    __android_log_print(kLogInfo, kLogTag,
-                        "wifi_unload_driver: keeping built-in ath12k loaded");
-    return 0;
+    int rc = SetDriverState("OFF");
+    if (rc)
+        __android_log_print(kLogError, kLogTag, "wifi_unload_driver: /dev/wlan OFF rc=%d", rc);
+    return rc ? -1 : 0;
 }
 
 int wifi_reinstall_driver() {
@@ -1238,7 +1274,7 @@ int init_wifi_vendor_hal_func_table(void **fn_table) {
     set_slot(0x3b0, &HalGetSupportedRadioCombinationsMatrix);
 
     __android_log_print(kLogInfo, kLogTag,
-                        "init_wifi_vendor_hal_func_table: vermeer ath12k nl80211 HAL initialized (DBS/HBS Dual-STA)");
+                        "init_wifi_vendor_hal_func_table: vermeer qcacld-kiwi-v2 nl80211 HAL initialized (DBS/HBS Dual-STA)");
     return kWifiSuccess;
 }
 
@@ -1273,9 +1309,7 @@ bool DriverTool::LoadDriver() {
 }
 
 bool DriverTool::UnloadDriver() {
-    __android_log_print(kLogInfo, kLogTag,
-                        "wifi_unload_driver: keeping built-in ath12k loaded");
-    return true;
+    return wifi_unload_driver() == 0;
 }
 
 bool DriverTool::IsDriverLoaded() {

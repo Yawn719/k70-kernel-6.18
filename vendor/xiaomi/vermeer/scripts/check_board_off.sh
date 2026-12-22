@@ -20,7 +20,9 @@ fi
 objects=(
     arch/arm64/gunyah/gunyah_hypercall.o drivers/virt/gunyah/{rsc_mgr,rsc_mgr_rpc}.o
     arch/arm64/kernel/setup.o fs/namespace.o kernel/sys.o
-    drivers/pci/controller/dwc/pcie-qcom.o
+    drivers/pci/controller/dwc/pcie-qcom.o drivers/phy/qualcomm/phy-qcom-qmp-pcie.o
+    drivers/clk/qcom/tcsrcc-sm8550.o drivers/interconnect/qcom/bcm-voter.o
+    drivers/soc/qcom/{rpmh,rpmh-rsc}.o
     drivers/thermal/thermal_core.o drivers/firmware/qcom/qcom_scm.o
     drivers/interconnect/debugfs-client.o
     drivers/clk/qcom/{dispcc,gpucc}-sm8550.o

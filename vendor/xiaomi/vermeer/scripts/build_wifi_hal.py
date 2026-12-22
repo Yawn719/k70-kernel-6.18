@@ -14,7 +14,7 @@ STUBS = (
         "if_nametoindex", "usleep", "calloc", "malloc", "free",
         "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock",
         "pthread_mutex_destroy", "socket", "setsockopt", "bind", "__errno",
-        "close", "pipe2", "write", "read", "poll", "snprintf", "strlen",
+        "open", "close", "pipe2", "write", "read", "poll", "snprintf", "strlen",
         "memcpy", "memset", "strcmp", "sendto", "recv",
     )),
     ("libcutils.so", "", ("property_set",)),

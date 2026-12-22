@@ -50,6 +50,29 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 - EROFS 解包需要保留属主、权限及 `security.selinux`。脚本在已有 inode 上更新文件，新增文件继承同类文件标签，最后由 `fsck.erofs` 检查。依赖见 [工具说明](../../../tools/erofs/README.md)。
 - 拆分模式把覆盖层加入 vendor_boot 的 platform ramdisk。独立模式在最后一次链接时嵌入内核。内核将其暂存到 `ram15`，当前容量上限为 32 MiB。`GKI_DDK_COMPAT=0` 使用基础 EROFS，无法代表当前模块组合。
 
+## WLAN 模块加载
+
+默认 DDK 覆盖层的 `wlan_modules/` 按 [wlan.py](scripts/wlan.py) 中的顺序加载七个模块。首个加载失败会终止本次序列。Android 构建参数 `WLAN_LOAD=ready` 等待厂商模块就绪，`late` 还等待 `sys.boot_completed=1`，`off` 省略 Android 自动加载服务。三种模式均保留 Recovery 加载入口。构建和校验应使用相同的 `WLAN_LOAD`。
+
+板型匹配 `xiaomi,vermeer`、`androidboot.hardware.sku=vermeer` 且 `androidboot.hwc=CN` 时，[wlan.c](../../../drivers/platform/xiaomi/vermeer/wlan.c) 为 CNSS 指定 `bd_n11.elf` 和 `regdb_xiaomi.bin`。排障时核对实际请求的文件名和固件目录。
+
+Vermeer 的 Kiwi 端点使用 `power-ctrl-mode = <2>`，由 PCI pwrseq 管理 WCN7850 共享供电和 WLAN_EN。CNSS2 保留首次 MHI 启动前的 D0 状态。设备树未选择此模式、机型不匹配或由固件管理供电时，不启用这条路径。
+
+`/sys/module/cnss2/parameters/boot_status` 在 CNSS2 驻留时提供只读状态。各项可能来自不同的重试，缺项可能表示尚未返回或未走该分支。
+
+| 字段 | 核对内容 |
+| --- | --- |
+| `platform`、`power` | 平台探测、初始上电调用。平台成功仍需单独确认 PCI 探测 |
+| `pci`、`msi`、`controller` | PCI 探测、MSI 分配和 MHI 控制器注册 |
+| `register`、`mhi` | QCACLD 向 CNSS2 注册、启动 MHI。注册可能包含异步步骤 |
+| `qmi`、`memory` | WLFW 服务到达处理、固件内存分配和应答 |
+| `regdb`、`bdf`、`m3` | 监管数据库、板级文件和 PHY 微码。监管数据库失败可继续，需结合后续字段判断 |
+| `hdd` | 固件就绪后调用主机驱动探测的结果。另查 `/sys/class/net/wlan0` 确认接口 |
+
+QCACLD 读取 ROM 的 INI 后，仅在 Vermeer 的 Kiwi v2 启用 `qcom,cnss-kiwi` 节点、`power-ctrl-mode = <2>` 且无 `firmware-managed-resources` 时，设置 `shutdown_bootskip=true` 和 `iface_change_wait_time=0`。这样首次注册和最后一个接口关闭后均不安排 PSOC 空闲关机。保留接口关闭和运行时电源管理。通过 `/sys/module/kiwi_v2/parameters/on_status` 核对 `boot_skip=1 keep_fw=1`。DDK 不生成 INI 覆盖副本。不得把 persist 中的设备 MAC 文件打包到覆盖层。
+
+PCI pwrseq 管理供电且禁用固件恢复时，若空闲重启进入失败处理，CNSS2 在关机和转储后以 `-EIO` 唤醒等待者。HAL 仅在驱动接受 `ON` 且能查询到接口时返回成功。该结果不能证明后续打开接口、扫描或关联已经成功。
+
 ## Android 服务与硬件验证
 
 | 组件 | 构建和运行关系 | 需要实机检查 |
@@ -57,7 +80,7 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 | [Composer3](prebuilts/composer3-service) | 预编译 ARM64 PIE，来自旧 Route-B 覆盖层，保留缩放、60/90/120 Hz 适配，并修正自定义色轮 `0xFFRRGGBB` 色温的无符号判断。仓库没有服务的 C++ 源码，默认文件校验 SHA-256。`COMPOSER3_SERVICE` 可指定兼容的 AIDL Composer3 服务 | 首屏、旋转、三档刷新率、色温预设与色轮调节、熄屏恢复 |
 | [DisplayFeature](prebuilts/displayfeature-service) | 预编译 ARM64 PIE，来自基础覆盖层，同步色彩模式与色温状态，并修正切换色彩风格（`mode=0/1/2`）时忽略负值 `0xFFRRGGBB` 色轮色温的问题。默认文件校验 SHA-256，可通过 `DISPLAYFEATURE_SERVICE` 覆盖 | 色彩风格切换、自定义色轮色温同步与重启恢复 |
 | [N11 面板驱动](../../../drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c) | 刷新率切换后按 ≥ 1 帧间隔恢复 Novatek 自动 Gamma 更新（`0xCC=0x00`），并在 `DBV <= 0x62`（98）边界切换 32-pulse 3840 Hz PWM 与 16-pulse EM 周期（含 LHBM 退出恢复） | 高/中/低亮度连续拖动色彩一致性、60/90/120 Hz 切换后低亮度 Gamma 与指纹 LHBM 恢复 |
-| [Wi-Fi HAL](hal/wifi/vermeer_wifi_hal.cpp) | 配合 WCN7850、ath12k 和 nl80211，提供双 STA、AP+STA 及并发组合。`WIFI_HAL_LIB` 可覆盖自动生成的 `libwifi-hal.so` | 双 WLAN、热点、MAC 随机化和待机重连 |
+| [Wi-Fi HAL](hal/wifi/vermeer_wifi_hal.cpp) | 配合 WCN7850、QCACLD Kiwi v2 和 nl80211，提供双 STA、AP+STA 及并发组合。`WIFI_HAL_LIB` 可覆盖自动生成的 `libwifi-hal.so` | 双 WLAN、热点、MAC 随机化和待机重连 |
 | [蓝牙与音频](hal/bluetooth/) | 生成 A2DP 软件编码适配库及 `audio.primary.kalama.so` 包装库，保留原始音频 HAL。使用 `BT_SHIM_LIB`、`BTAUDIO_FIX_LIB` 选择自定义输入 | 音频路由、通话切换、LHDC/LDAC 播放和重连 |
 | [视频适配](hal/video/qc2.cpp) | `libvermeer_qc2.so` 使用当次内核导出的 DMA-BUF UAPI，配合线性 NV12，统一编码器预处理插件路径 | 编解码、首帧和长时间录制 |
 

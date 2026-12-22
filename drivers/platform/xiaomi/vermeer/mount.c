@@ -13,7 +13,6 @@
 #include <linux/soc/qcom/vermeer_block.h>
 #include <linux/soc/qcom/vermeer_mount.h>
 #include <linux/vermeer_diag.h>
-#include <linux/vermeer_wifi.h>
 #include <linux/xattr.h>
 #include <linux/magic.h>
 #include <uapi/linux/major.h>
@@ -715,8 +714,6 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 					      "/vendor/etc/camera/camxoverridesettings.txt");
 		}
 		if (!strcmp(target, "/mnt/vendor/persist")) {
-			if (!ret)
-				vermeer_wifi_load_mac();
 			pr_emerg("VERMEER FSTAB: persist ro=%d rc=%d\n", !!(flags & MS_RDONLY), ret);
 			vermeer_mount_route_b_hw_overlays();
 		}

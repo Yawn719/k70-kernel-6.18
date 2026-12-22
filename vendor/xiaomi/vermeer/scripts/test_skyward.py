@@ -111,11 +111,16 @@ esac
         })
 
     def test_builtin_drivers(self):
+        for module in (b'qca_cld3_kiwi_v2', b'kiwi_v2'):
+            with self.subTest(module=module):
+                self.check_profile(module)
+
+    def check_profile(self, module):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'device.toml'
             path.write_bytes(b'[modules]\r\nload = ["goodix_core", "xiaomi_touch"]\r\n'
                              b'[touch]\r\nwrites = [{ path = "enable_touch_raw" }]\r\n'
-                             b'[wlan]\r\nmodules = ["qca_cld3_kiwi_v2"]\r\n'
+                             b'[wlan]\r\nmodules = ["' + module + b'"]\r\n'
                              b'writes = [{ path = "/sys/kernel/cnss/fs_ready" }]\r\n'
                              b'interface = "wlan0"\r\n'
                              b'supplicant = "/vendor/bin/hw/wpa_supplicant"\r\n')

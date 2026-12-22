@@ -106,6 +106,18 @@
 		};
 	};
 
+	cnss {
+		compatible = "qcom,cnss-kiwi";
+		qcom,wlan;
+		supported-ids = <0x1107>;
+		qcom,wlan-rc-num = <0>;
+		qcom,wlan-ramdump-dynamic = <0x780000>;
+		qcom,qmp = <0x8d>;
+		qcom,same-dt-multi-dev;
+		/* PCI_PWRCTRL_PWRSEQ owns WCN7850 rails and the shared BT PMU. */
+		power-ctrl-mode = <2>;
+	};
+
 	wcn7850-pmu {
 		compatible = "qcom,wcn7850-pmu";
 		pinctrl-names = "default";
@@ -773,6 +785,16 @@
 		#address-cells = <0x02>;
 		#size-cells = <0x02>;
 		ranges;
+
+		/* Keep the reusable Kiwi pool below 4 GiB as in the Qualcomm layout. */
+		cnss-wlan-region {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x00 0x2000000>;
+			alignment = <0x00 0x400000>;
+			alloc-ranges = <0x00 0x00 0x00 0xffffffff>;
+			phandle = <0x70b9>;
+		};
 
 		cdsp_eva_region {
 			phandle = <0x70b1>;
@@ -2513,6 +2535,7 @@
 
 				wifi@0 {
 					compatible = "pci17cb,1107";
+					memory-region = <0x70b9>;
 					reg = <0x10000 0x00 0x00 0x00 0x00>;
 					vddrfacmn-supply = <0x102>;
 					vddaon-supply = <0x103>;

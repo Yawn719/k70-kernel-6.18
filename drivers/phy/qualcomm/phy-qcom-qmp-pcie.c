@@ -21,7 +21,6 @@
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/slab.h>
-#include <linux/vermeer_diag.h>
 
 #include <dt-bindings/phy/phy-qcom-qmp.h>
 
@@ -4730,35 +4729,6 @@ static const struct phy_ops qmp_pcie_phy_ops = {
 	.set_mode	= qmp_pcie_set_mode,
 	.owner		= THIS_MODULE,
 };
-
-#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
-/* Borrow only the active RC's votes while its consumers are suspended. */
-int vermeer_pcie_phy_clks(struct phy *phy, struct clk **aux,
-			  struct clk **rchng, struct clk **pipe)
-{
-	struct qmp_pcie *qmp;
-	int i;
-
-	if (!phy || phy->ops != &qmp_pcie_phy_ops || phy->power_count != 1)
-		return -ENODEV;
-
-	qmp = phy_get_drvdata(phy);
-	if (qmp->cfg != &sm8550_qmp_gen3x2_pciephy_cfg ||
-	    qmp->mode != PHY_MODE_PCIE_RC || qmp->skip_init)
-		return -EINVAL;
-
-	*pipe = qmp->pipe_clks[0].clk;
-	*aux = NULL;
-	*rchng = NULL;
-	for (i = 0; i < ARRAY_SIZE(qmp_pciephy_clk_l); i++) {
-		if (!strcmp(qmp->clks[i].id, "aux"))
-			*aux = qmp->clks[i].clk;
-		if (!strcmp(qmp->clks[i].id, "rchng"))
-			*rchng = qmp->clks[i].clk;
-	}
-	return *aux && *rchng && *pipe ? 0 : -ENOENT;
-}
-#endif
 
 static int qmp_pcie_vreg_init(struct qmp_pcie *qmp)
 {

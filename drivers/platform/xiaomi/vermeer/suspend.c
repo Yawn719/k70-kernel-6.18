@@ -5,13 +5,10 @@
 #include <linux/vermeer_diag.h>
 #include <trace/events/power.h>
 
-/* machine_suspend brackets each retry, including a pending wakeup. */
 static void vermeer_suspend_resume(void *unused, const char *action,
 				   int val, bool start)
 {
-	if (val == PM_SUSPEND_TO_IDLE && !strcmp(action, "machine_suspend"))
-		vermeer_mc_window(start);
-	else if (start && !strcmp(action, "console_resume_all"))
+	if (start && !strcmp(action, "console_resume_all"))
 		vermeer_apm_thaw();
 }
 
