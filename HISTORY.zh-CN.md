@@ -10,6 +10,8 @@
 
 ### 尚未提交
 
+- 启动 234 刷入 RC0 LPASS 交接版，`Vermeer RC0 DRV channel ready` 正常出现，WLAN 也多次报告 WoW Entry，但没有任何 `DRV handshake`；`K70XO` 仍保留 PCIe 0 的 AUX、PHY RCHNG 和 CLKREF 引用。约 227 秒后再次出现同一 WLAN 固件断言和 `Kiwi recovery stopped, error -5`。当前正为 PCIe 侧和交接函数增加限频条件日志，以确定是 `use_pm_opp`、`irqs_disabled`、M3、L1SS 或 CLKREQ 中的哪一项阻止交接。
+
 - 启动 233 的 MC0 单变量实验仅加入 `icc_bcm_voter.vermeer_allow_mc0_idle=1`，保留 SH0、SN0、CN0 最低票。约 54.229 秒实际休眠中未复位，`K70RPMH` 确认 MC0 消失而另外三项保留；AOSD/CXSD/DDR 及四个 DDR LPM 仍为零，说明 MC0 不是唯一阻塞项。实验配置已恢复，未提交。
 - 启动 232 保留四项最低票时得到 6 次成功 DWC3 离线回调和 261.295 秒实际休眠，未复位；约 166 秒后 WLAN 固件在 PMO resume 中断言，30 秒转储后 MHI POWER_ON 返回 -EIO，`Kiwi recovery stopped, error -5`，说明当前真实固件恢复仍不完整。
 - 恢复 `77329092b698`/`3a574df09960` 的 RC0 LPASS `pcie_drv` 交接实现，并用 CNSS2 在 WoW Entry/系统唤醒时维护的新 M3 状态替代已删除的 ath12k 通知。仅在 Vermeer、匹配 RC0、LPASS 通道可用、L1SS 已进入且无 pending wakeup 时执行；协议失败保持 AP 时钟并停止后续交接。尚未实机验证。

@@ -2080,13 +2080,19 @@ static int qcom_pcie_vermeer_suspend(struct qcom_pcie *pcie)
 	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
 	struct device *dev = pcie->pci->dev;
 	struct qcom_pcie_port *port;
+	bool vermeer = of_machine_is_compatible("xiaomi,vermeer");
+	bool match = of_device_is_compatible(dev->of_node, "qcom,pcie-sm8550");
+	bool rc0 = of_get_pci_domain_nr(dev->of_node) == 0;
+	bool single = list_is_singular(&pcie->ports);
 	int i;
 
-	if (!pcie->use_pm_opp || pcie->suspended ||
-	    !of_machine_is_compatible("xiaomi,vermeer") ||
-	    !of_device_is_compatible(dev->of_node, "qcom,pcie-sm8550") ||
-	    of_get_pci_domain_nr(dev->of_node) != 0 ||
-	    !list_is_singular(&pcie->ports))
+	dev_info_ratelimited(dev,
+			     "K70PCIE: s2idle opp=%d suspended=%d vermeer=%d match=%d rc0=%d single=%d m3=%d\n",
+			     pcie->use_pm_opp, pcie->suspended, vermeer, match,
+			     rc0, single, vermeer_wlan_in_system_sleep());
+
+	if (!pcie->use_pm_opp || pcie->suspended || !vermeer || !match ||
+	    !rc0 || !single)
 		return 0;
 
 	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);

@@ -232,20 +232,45 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 {
 	unsigned int mode;
 	int i, ret, undo;
+	bool irq_disabled = irqs_disabled();
+	bool m3 = vermeer_wlan_in_system_sleep();
+	bool wake = pm_wakeup_pending();
+	u32 pm_sts, clkreq;
 
-	if (irqs_disabled() || (!READ_ONCE(once) && !READ_ONCE(auto_handoff)))
+	if (irq_disabled) {
+		if (m3)
+			dev_info_ratelimited(dev,
+				"K70PCIE: skip irq_off=1 auto=%d m3=%d wake=%d\n",
+				READ_ONCE(auto_handoff), m3, wake);
 		return 0;
+	}
 
 	guard(mutex)(&drv_lock);
 	mode = xchg(&once, 0);
 	if (!mode && READ_ONCE(auto_handoff))
 		mode = verified ? 2 : 1;
 	if (!mode || mode > 2 || fault || owner || !channel || !aux ||
-	    (mode == 2 && !verified) || !vermeer_wlan_in_system_sleep() ||
-	    pm_wakeup_pending() ||
-	    !(readl(parf + PARF_PM_STTS) & PARF_IN_L1SS) ||
-	    (readl(parf + PARF_CLKREQ_OVERRIDE) & CLKREQ_ENABLE))
+	    (mode == 2 && !verified)) {
+		if (m3 || mode)
+			dev_info_ratelimited(dev,
+				"K70PCIE: skip irq_off=0 auto=%d mode=%u verified=%d fault=%d owner=%d channel=%d aux=%d m3=%d wake=%d\n",
+				READ_ONCE(auto_handoff), mode,
+				verified, fault, !!owner, !!channel, !!aux, m3, wake);
 		return 0;
+	}
+
+	pm_sts = readl(parf + PARF_PM_STTS);
+	clkreq = readl(parf + PARF_CLKREQ_OVERRIDE);
+	if (!m3 || wake ||
+	    !(pm_sts & PARF_IN_L1SS) || (clkreq & CLKREQ_ENABLE)) {
+		dev_info_ratelimited(dev,
+			"K70PCIE: skip irq_off=%d auto=%d mode=%u verified=%d fault=%d owner=%d channel=%d aux=%d m3=%d wake=%d l1ss=%d clkreq=%d\n",
+			0, READ_ONCE(auto_handoff), mode, verified,
+			fault, !!owner, !!channel, !!aux, m3, wake,
+			!!(pm_sts & PARF_IN_L1SS),
+			!!(clkreq & CLKREQ_ENABLE));
+		return 0;
+	}
 
 	votes[0] = aux;
 	ret = vermeer_pcie_phy_clks(phy, &votes[1], &votes[2], &votes[3]);
