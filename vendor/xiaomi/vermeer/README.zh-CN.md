@@ -81,13 +81,13 @@ Vermeer 的 Kiwi 端点使用 `power-ctrl-mode = <2>`，由 PCI pwrseq 管理 WC
 
 QCACLD 读取 ROM 的 INI 后，仅在 Vermeer 的 Kiwi v2 启用 `qcom,cnss-kiwi` 节点、`power-ctrl-mode = <2>` 且无 `firmware-managed-resources` 时，设置 `shutdown_bootskip=true` 和 `iface_change_wait_time=0`。这样首次注册和最后一个接口关闭后均不安排 PSOC 空闲关机。保留接口关闭和运行时电源管理。通过 `/sys/module/kiwi_v2/parameters/on_status` 核对 `boot_skip=1 keep_fw=1`。DDK 不生成 INI 覆盖副本。不得把 persist 中的设备 MAC 文件打包到覆盖层。
 
-Vermeer 的 PCI pwrseq 模式默认允许每次 CNSS2 探测后最多一次自动恢复。仅在完成注册、HDD 探测及固件就绪后，运行期 RDDM、MHI 致命错误或固件断言触发失败才可进入重启流程。普通启动失败和超时不触发这次重启。卸载、启动、空闲重开、休眠切换和关机均不重试。保留转储和显式禁用恢复的设置。空闲重启失败以 `-EIO` 唤醒等待者。重启完成以固件就绪和主机驱动重新初始化为准，失败后不循环复位。当前 ECAM 平台的 `cnss_set_pci_link()` 不为 Kiwi 端点执行 PERST 或链路复位；真实固件断言后的恢复是否可重新启动 MHI 需单独核对。
+Vermeer 的 PCI pwrseq 模式默认允许每次 CNSS2 探测后最多一次自动恢复。仅在完成注册、HDD 探测及固件就绪后，运行期 RDDM、MHI 致命错误或固件断言触发失败才可进入重启流程。普通启动失败和超时不触发这次重启。卸载、启动、空闲重开、休眠切换和关机均不重试。保留转储和显式禁用恢复的设置。空闲重启失败以 `-EIO` 唤醒等待者。重启完成以固件就绪和主机驱动重新初始化为准，失败后不循环复位。`cnss_set_pci_link()` 本身仍不为 Kiwi 执行复位。在恢复状态关闭链路前，Vermeer 的 RC0 会调用 `vermeer_pcie_reset_endpoint()`，仅匹配 domain 0 的 `17cb:1107` 和 `qcom,pcie-sm8550`，拉低 PERST 100 毫秒并最多等待链路恢复 200 毫秒，使 RDDM 中的端点回到 PBL 后可由 MHI 重新上电。检查 `K70PCIE: Kiwi endpoint reset over PERST` 和 `K70PCIE: Kiwi PERST recovery failed`。
 
 DP 暂存先于主机 Peer 创建的固件映射。若非 WDS 的 UNMAP 先到，按 SoC、Peer ID、vdev 及可用的 MAC 地址撤销对应映射并清理暂存的 ADDBA。旧格式的全零地址只匹配前三项。已建立的 Peer 仍走正常释放路径。排查 `invalid_peer_unmap` 时核对同一接口的映射、撤销和 ID 复用顺序。
 
 STA 接收路径按包判断是否需要 `qcom_rx_wakelock`。低吞吐下已认证接口的单播或本机 ARP 请求可按 `rx_wakelock_timeout` 持锁，后续 IP 组播不续期。对照 `dumpsys suspend_control_internal` 的事件增量和内核 `Abort` 记录检查休眠中止。此锁与 Android 通信服务的 `QcrilOemhookMsgTunnel` 分开统计。
 
-Kiwi 构建打开 `CONFIG_BUS_AUTO_SUSPEND` 和 `CONFIG_FEATURE_WLAN_EXTSCAN`。在上述保留固件模式下，接受 `ON` 后或仍有打开的接口时，QCACLD 的运行时挂起回调返回 `-EBUSY`。没有开启请求且所有接口都已关闭时才允许总线自动挂起。此限制可能增加 Wi-Fi 开启期间的耗电。运行时挂起仍受 ROM 的 `gRuntimePM`、MSI 数量、工作模式和总线活动约束。系统休眠时，若 Vermeer 的 WCN7850 已进入 MHI M3，QRTR 的晚期挂起和早期恢复回调沿用控制器记录的状态，避免在 PCI D3hot 时读取寄存器或重建 IPCR 通道。
+Kiwi 构建打开 `CONFIG_BUS_AUTO_SUSPEND` 和 `CONFIG_FEATURE_WLAN_EXTSCAN`。在上述保留固件模式下，接受 `ON` 后或仍有打开的接口时，QCACLD 的运行时挂起回调返回 `-EBUSY`。没有开启请求且所有接口都已关闭时才允许总线自动挂起。此限制可能增加 Wi-Fi 开启期间的耗电。运行时挂起仍受 ROM 的 `gRuntimePM`、MSI 数量、工作模式和总线活动约束。系统休眠时，若 Vermeer 的 WCN7850 已进入 MHI M3，QRTR 的晚期挂起和早期恢复回调沿用控制器记录的状态，避免在 PCI D3hot 时读取寄存器或重建 IPCR 通道。CNSS2 恢复期间，PCI 挂起返回 `-EAGAIN`，恢复结束后系统再发起休眠。驱动模块未启用时，cfg80211 挂起返回成功，HDD 上下文为空时返回 `-ENODEV`。
 
 默认 HAL 保留 DriverTool 的非阻塞开关。DDK 构建只在所选 vendor 的 64 位 Wi-Fi 库和 HIDL 服务摘要均匹配时，才将原厂库原样放入 `/vendor/lib64/libwifi-kiwi.so`。接口表整组加载，句柄和事件线程归同一实现所有。库缺失、入口初始化失败或关键槽位不全时回退到内置 nl80211 实现。回退模式不提供完整链路层统计、后台扫描、APF 和 ND 卸载。不能以接口表加载成功代替功能实测。
 

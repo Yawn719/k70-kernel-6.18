@@ -293,6 +293,8 @@ CNSS2 报告 WoW Entry 后，RC0 在 s2idle 中尝试把 `AUX`、`RCHNG`、`PIPE
 
 启动同步完成后，Vermeer 继续保留 CN0、MC0、SH0、SN0 的最低睡眠票。实机验证，完全释放这些票后会在拔线待机中再次复位，因此当前版本优先保留稳定保护；`K70RPMH(in_susp#...)` 中看到这四个 BCM 的非零票属于预期。有效 USB、存储或其他客户端仍按真实带宽保留请求。
 
+Kiwi 运行期进入 RDDM 后，恢复流程会关闭 MHI 和 PCIe 链路。Vermeer 在设置链路 DOWN 前通过 RC0 的 PERST 将 WLAN 端点复位到 PBL，再允许恢复流程重新启动 MHI。检查 `K70PCIE: Kiwi endpoint reset over PERST`、`Kiwi recovery completed after host reinit` 和 `K70PCIE: Kiwi PERST recovery failed`。恢复状态未结束前，CNSS2 的挂起回调返回 `-EAGAIN`，恢复结束后系统重新发起休眠。驱动模块未启用时，cfg80211 挂起直接成功，已关闭的 WLAN 不会继续阻断整机休眠。
+
 意外重启后先保存 `/sys/fs/pstore` 和本次启动的早期内核日志。PM 阶段记录现放在缩小 4 KiB 后的 pmsg 区域尾部，pmsg 起始地址不变。查找 `K70STORE previous phase` 和 `uptime`，后者是上一轮最后一条完整阶段记录写入时的开机秒数。查找 `K70STORE pm raw` 可判断上一轮槽位是否保留了 magic；这是清理前的原始首字。若阶段为 `vermeer_usb_unplug begin`，说明复位发生在 DWC3 离线回调内；若为 `end` 或更后的阶段，则回调已经返回。若有 `K70STORE previous snapshot`，其中三个值为上一轮最近一次完整记录所带的累计进入次数。若早期日志已被覆盖，首次进入 s2idle 的准备后期还会输出 `K70STORE readback`。1 表示首次带计数的记录与镜像回读一致，-1 表示不一致，0 表示未验证。仅在旧计数通过校验时打印 `K70STORE retained`。回读成功不能证明重启后内存仍会保留。只把阶段标记用作线索，断电或内存被覆盖时可能没有记录。不要跨启动比较累计计数。
 
 记录 `/sys/power/suspend_stats/` 和 `vermeer-usb-session` 事件计数，熄屏后停止轮询，稍后发起一次有超时的查询。对比启动 ID、唤醒来源和 USB 枚举状态，再测拔线待机。保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y` 以完成 UART 探测及关联驱动的 `sync_state()`，由 ABL 的 `qcom_geni_serial.con_enabled=0` 控制常规串口输出。
@@ -353,7 +355,7 @@ Vermeer 使用 PCI pwrseq 管理 Kiwi v2 供电时，接口创建后应见 `boot
 
 用 `dumpsys wifi` 检查 `mWifiLinkLayerUsageStats` 的收发时间是否递增。用 `dumpsys network_stack` 核对 wlan0 的 APF 版本、程序更新次数和包计数。若显示 `OBSOLETE PROGRAM`，回读计数只能说明先前程序处理过流量，需按程序 ID 区分。后台扫描次数为零时无法验证实际扫描。
 
-保留固件时，分别记录连接状态及关闭 Wi-Fi 后 `/sys/class/net/wlan0/device/power/` 下的 `control`、`runtime_status` 和 `runtime_suspended_time`。在匹配的 Vermeer 上，驱动收到开启请求后会拒绝新的运行时挂起，关闭后所有接口均已关闭才允许自动挂起。整机休眠另看 `/sys/power/suspend_stats/`。若息屏后成功与失败计数都未增加，先用 `dumpsys power` 和 `dumpsys suspend_control_internal` 检查跨越测试窗口的唤醒锁。读取 ADB 本身可能唤醒系统。若链路统计超时，结合 `Timeout waiting for resume event from FW` 和 `PMO Runtime resume failed` 检查之前的唤醒请求。另查 `dmesg` 的 `Kiwi recovery starting`、`Kiwi recovery completed after host reinit` 和 `Kiwi recovery stopped`，完成后还需检查扫描、重连和网络验证。无需主动触发固件断言。
+保留固件时，分别记录连接状态及关闭 Wi-Fi 后 `/sys/class/net/wlan0/device/power/` 下的 `control`、`runtime_status` 和 `runtime_suspended_time`。在匹配的 Vermeer 上，驱动收到开启请求后会拒绝新的运行时挂起，关闭后所有接口均已关闭才允许自动挂起。整机休眠另看 `/sys/power/suspend_stats/`。若息屏后成功与失败计数都未增加，先用 `dumpsys power` 和 `dumpsys suspend_control_internal` 检查跨越测试窗口的唤醒锁。读取 ADB 本身可能唤醒系统。若链路统计超时，结合 `Timeout waiting for resume event from FW` 和 `PMO Runtime resume failed` 检查之前的唤醒请求。另查 `dmesg` 的 `K70PCIE: Kiwi endpoint reset over PERST`、`Kiwi recovery starting`、`Kiwi recovery completed after host reinit` 和 `Kiwi recovery stopped`，完成后还需检查扫描、重连和网络验证。无需主动触发固件断言。
 
 待机测试时关闭热点、拔掉 USB，在 WPA2 和 WPA3 网络上分别测量空闲耗电、定向消息到达时间和热点短暂中断后的重连时间。对比唤醒前后的启动 ID、`/sys/power/suspend_stats/` 和中断计数。用同一 ROM、网络、信号和屏幕状态做等时长对照，记录电量计 `charge_counter` 差值和实际离线时长。排除充电、重启和持续 ADB 轮询的样本。
 
