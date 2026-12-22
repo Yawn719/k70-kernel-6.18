@@ -165,6 +165,92 @@ int main(void)
                            input=code, text=True, check=True)
             subprocess.run([exe], check=True, timeout=5)
 
+    def test_vm_bind_import_release_order(self):
+        """A final imported GEM put can wait for a submit holding dma_resv."""
+        source = (MSM / "msm_gem_vma.c").read_text()
+        run = source[source.index("static void vm_op_free("):
+                     source.index("static void\nmsm_vma_job_free(")]
+        code = r"""
+#include <assert.h>
+#include <errno.h>
+#include <linux/list.h>
+struct drm_gem_object { bool imported; int puts; };
+struct msm_vm_op {
+    enum { MSM_VM_OP_MAP, MSM_VM_OP_UNMAP } op;
+    int map, unmap;
+    struct drm_gem_object *obj;
+    struct list_head node;
+};
+struct msm_drm_private { struct { int lock; } lru; };
+struct drm_device { struct msm_drm_private *dev_private; };
+struct mmu { int *prealloc; };
+struct msm_gem_vm { struct drm_device *drm; struct mmu *mmu; int mmu_lock, unusable; };
+struct drm_sched_job { int unused; };
+struct msm_vm_bind_job {
+    struct drm_sched_job base;
+    struct msm_gem_vm *vm;
+    int prealloc;
+    struct list_head vm_ops;
+};
+static bool board, fail;
+static int maps, unmaps, frees;
+static struct msm_gem_vm vm;
+#define vermeer_vm_bind_bookkeep() board
+#define drm_gem_is_imported(o) ((o)->imported)
+#define to_msm_vm(v) (v)
+#define to_msm_vm_bind_job(j) container_of(j, struct msm_vm_bind_job, base)
+#define vm_dbg(...)
+#define mutex_lock(p) assert(!(*p)++)
+#define mutex_unlock(p) assert((*p)-- == 1)
+#define vm_map_op(v, m) (assert((v)->mmu_lock), maps++, fail ? -EIO : 0)
+#define vm_unmap_op(v, u) do { assert((v)->mmu_lock); unmaps++; } while (0)
+#define msm_gem_vm_unusable(v) ((v)->unusable = 1)
+#define job_foreach_bo(o, j) for ((o) = NULL; (o); )
+#define msm_gem_unpin_active(o) assert(0)
+#define kfree(p) do { frees++; } while (0)
+static void drm_gem_object_put(struct drm_gem_object *obj)
+{
+    if (!obj) return;
+    assert(vm.mmu_lock == !(board && obj->imported));
+    assert(!!vm.mmu->prealloc == !!vm.mmu_lock);
+    if (!vm.mmu_lock) assert(unmaps == 2);
+    obj->puts++;
+}
+""" + run + r"""
+int main(void)
+{
+    for (int i = 0; i < 4; i++) {
+        struct msm_drm_private priv = {};
+        struct drm_device dev = { &priv };
+        struct mmu mmu = {};
+        struct drm_gem_object imported = { .imported = true }, local = {};
+        struct msm_vm_bind_job job = { .vm = &vm };
+        struct msm_vm_op ops[] = {
+            { .op = MSM_VM_OP_MAP, .obj = &imported },
+            { .op = MSM_VM_OP_UNMAP, .obj = &local },
+            { .op = MSM_VM_OP_MAP, .obj = NULL },
+            { .op = MSM_VM_OP_UNMAP, .obj = &imported },
+        };
+        vm = (struct msm_gem_vm){ .drm = &dev, .mmu = &mmu };
+        maps = unmaps = frees = 0;
+        board = i & 1;
+        fail = i & 2;
+        INIT_LIST_HEAD(&job.vm_ops);
+        for (int j = 0; j < 4; j++)
+            list_add_tail(&ops[j].node, &job.vm_ops);
+        assert(!msm_vma_job_run(&job.base));
+        assert(list_empty(&job.vm_ops) && !vm.mmu_lock && !mmu.prealloc);
+        assert(imported.puts == 2 && local.puts == 1 && frees == 4);
+        assert(vm.unusable == fail && maps == 2 - fail && unmaps == 2);
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "vm-bind"
+            subprocess.run(["cc", "-Wall", "-Werror", "-I", MSM.parents[3] / "tools/include",
+                            "-x", "c", "-", "-o", exe], input=code, text=True, check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
     def test_suspend_releases_cancelled_boost(self):
         source = (MSM / "msm_gpu_devfreq.c").read_text()
         start = source.index("void msm_devfreq_suspend(")
