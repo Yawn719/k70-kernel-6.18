@@ -12,6 +12,7 @@
 #include <linux/err.h>
 #include <linux/module.h>
 #include <linux/version.h>
+#include <linux/vermeer_diag.h>
 #include <linux/pstore.h>
 #include <linux/io.h>
 #include <linux/ioport.h>
@@ -750,11 +751,14 @@ struct ramoops_phase {
 
 static void ramoops_mark_phase(struct persistent_ram_zone *zone, u32 code)
 {
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND) && !defined(MODULE)
+	vermeer_pm_save(zone->vaddr, code);
+#else
 	struct ramoops_phase phase = { code, ~code };
 
 	persistent_ram_write(zone, &phase, sizeof(phase));
-	/* Order the journal write before the next PM transition. */
 	wmb();
+#endif
 }
 
 static void ramoops_report_phase(struct persistent_ram_zone *zone)
@@ -763,6 +767,17 @@ static void ramoops_report_phase(struct persistent_ram_zone *zone)
 	size_t size = persistent_ram_old_size(zone);
 	struct ramoops_phase phase;
 
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND) && !defined(MODULE)
+	u32 code, seconds;
+
+	if (vermeer_pm_previous(zone->vaddr, 2 * ARRAY_SIZE(ramoops_phases),
+				&code, &seconds)) {
+		pr_info("K70STORE previous phase=%s %s uptime=%us\n",
+			ramoops_phases[code / 2], code & 1 ? "begin" : "end", seconds);
+		size = 0;
+	}
+#endif
+	/* Accept the validated ring from kernels predating the two slots. */
 	while (size >= sizeof(phase)) {
 		size -= sizeof(phase);
 		memcpy(&phase, old + size, sizeof(phase));

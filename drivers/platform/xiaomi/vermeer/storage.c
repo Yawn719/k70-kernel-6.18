@@ -166,6 +166,11 @@ static void __init vermeer_setup_skyward(void)
 	vermeer_skyward = true;
 }
 
+bool vermeer_in_recovery(void)
+{
+	return READ_ONCE(vermeer_recovery);
+}
+
 /* Skyward has no boot mode flag. Check the ramdisk before userspace mounts. */
 static int __init vermeer_detect_recovery(void)
 {

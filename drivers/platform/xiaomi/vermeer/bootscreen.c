@@ -38,6 +38,7 @@ struct boot_screen {
 	struct boot_line lines[ROWS];
 	unsigned int count;
 	unsigned long deadline;
+	bool dirty;
 	bool shutdown;
 	bool shutdown_started;
 };
@@ -231,7 +232,12 @@ static void update_screen(struct work_struct *work)
 	struct drm_device *dev = s->client.dev;
 
 	if (time_before(jiffies, s->deadline) && !READ_ONCE(dev->master) &&
-	    system_state <= SYSTEM_RUNNING && (!collect(s) || !present(s))) {
+	    system_state <= SYSTEM_RUNNING) {
+		if (collect(s))
+			s->dirty = true;
+		/* Keep polling after a successful flip; retry a failed present. */
+		if (s->dirty && !present(s))
+			s->dirty = false;
 		queue_delayed_work(system_highpri_wq, &s->update, msecs_to_jiffies(40));
 		return;
 	}

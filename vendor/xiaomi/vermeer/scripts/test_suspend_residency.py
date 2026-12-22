@@ -61,7 +61,7 @@ static u32 readl(void *p)
 static void check(size_t size, size_t s, size_t d)
 {
     size_t soc = 0x48, ddr = 0xb8;
-    vermeer_sleep_offsets(ram, size, &soc, &ddr);
+    vermeer_sleep_offsets(ram, 0xc3f0000, size, &soc, &ddr);
     assert(soc == s && ddr == d);
 }
 int main(void)
@@ -75,6 +75,14 @@ int main(void)
     ram[64] = 0xa1157a75;
     ram[65] = 20;
     check(sizeof(ram), 0x80, 0x100);
+    ram[1] |= 0xc3f0000;
+    ram[7] |= 0xc3f0000;
+    check(sizeof(ram), 0x80, 0x100);
+    ram[1] |= 0x80000000;
+    ram[7] |= 0x80000000;
+    check(sizeof(ram), 0x48, 0xb8);
+    ram[1] = 0x80;
+    ram[7] = 0x100;
     check(0x100, 0x48, 0xb8);
     vermeer = false;
     check(sizeof(ram), 0x48, 0xb8);

@@ -490,8 +490,8 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
 	    of_device_is_compatible(pdev->dev.of_node, "qcom,rpmh-stats")) {
 		layout = *config;
-		vermeer_sleep_offsets(reg, resource_size(res), &layout.stats_offset,
-				      &layout.ddr_stats_offset);
+		vermeer_sleep_offsets(reg, res->start, resource_size(res),
+				      &layout.stats_offset, &layout.ddr_stats_offset);
 		config = &layout;
 	}
 

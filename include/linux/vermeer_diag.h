@@ -27,6 +27,10 @@ void vermeer_ice_note(const char *fmt, ...);
 #else
 static inline void vermeer_ice_note(const char *fmt, ...) { }
 #endif
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND) && !defined(MODULE)
+void vermeer_pm_save(void __iomem *page, u32 phase);
+bool vermeer_pm_previous(void __iomem *page, u32 limit, u32 *phase, u32 *seconds);
+#endif
 void vermeer_probe_adreno_hw(void);
 #ifdef CONFIG_XIAOMI_VERMEER
 extern bool vermeer_fw_ready;

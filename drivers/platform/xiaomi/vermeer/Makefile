@@ -17,6 +17,9 @@ obj-$(CONFIG_XIAOMI_VERMEER_PCIE) += pwrctrl.o
 ifeq ($(CONFIG_XIAOMI_VERMEER_PCIE),y)
 obj-$(CONFIG_BOOT_CONFIG) += wlan.o
 endif
+ifeq ($(CONFIG_QCOM_Q6V5_PAS),y)
+obj-y += cdsp.o
+endif
 obj-$(CONFIG_COMMON_CLK) += clock.o
 obj-$(CONFIG_SUSPEND) += suspend.o
 ifeq ($(CONFIG_USB_F_FS),y)

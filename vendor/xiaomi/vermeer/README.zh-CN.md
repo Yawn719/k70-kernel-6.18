@@ -50,6 +50,14 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 - EROFS 解包需要保留属主、权限及 `security.selinux`。脚本在已有 inode 上更新文件，新增文件继承同类文件标签，最后由 `fsck.erofs` 检查。依赖见 [工具说明](../../../tools/erofs/README.md)。
 - 拆分模式把覆盖层加入 vendor_boot 的 platform ramdisk。独立模式在最后一次链接时嵌入内核。内核将其暂存到 `ram15`，当前容量上限为 32 MiB。`GKI_DDK_COMPAT=0` 使用基础 EROFS，无法代表当前模块组合。
 
+## CDSP 启动与待机排查
+
+[CDSP 适配](../../../drivers/platform/xiaomi/vermeer/cdsp.c) 只匹配 Vermeer 的 SM8550 CDSP。普通系统沿用 ROM 的 `early-boot` 动作，由原厂服务向只写节点 `/sys/kernel/boot_cdsp/boot` 写入 `1`。保留 ROM 的 `vendor_sysfs_boot_cdsp` 标签。工作队列异步启动，重复请求不重复持有 remoteproc 引用。未收到请求时，注册约 90 秒后安排一次兼容启动。Recovery 保留原有自动启动路径。ADSP 与调制解调器不使用此节点。
+
+查找 `Vermeer CDSP boot via init rc=0` 或 `via fallback`。结合 `/sys/class/remoteproc/remoteproc*/name` 和 `state` 判断状态，序号可能变化。若见 `sleep_statsi.c:532`，对照首次上电、异常和重新上线时刻，再查整机的启动计数与休眠记录。CDSP 局部恢复不能单独解释整机重启。
+
+板级 PM 日志复用现有 ramoops 的 4 KiB 专页，在两个位置交替写入阶段号、序号及开机秒数。内核不依据保留数据执行电源操作，校验失败的记录不参与阶段判定。保留 console、dmesg 和 pmsg 的既有分区边界。
+
 ## WLAN 模块加载
 
 默认 DDK 覆盖层的 `wlan_modules/` 按 [wlan.py](scripts/wlan.py) 中的顺序加载七个模块。首个加载失败会终止本次序列。Android 构建参数 `WLAN_LOAD=ready` 等待厂商模块就绪，`late` 还等待 `sys.boot_completed=1`，`off` 省略 Android 自动加载服务。三种模式均保留 Recovery 加载入口。构建和校验应使用相同的 `WLAN_LOAD`。

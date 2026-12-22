@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/math64.h>
+#include <linux/timekeeping.h>
 #include <linux/of.h>
 #include <linux/soc/qcom/vermeer.h>
 #include <linux/suspend.h>
@@ -12,8 +14,8 @@
  * records and a separate DDR mode table. Never follow an offset outside
  * the mapped resource. Older firmware may only have the fixed ACK layout.
  */
-void vermeer_sleep_offsets(void __iomem *base, resource_size_t size,
-			   size_t *soc, size_t *ddr)
+void vermeer_sleep_offsets(void __iomem *base, resource_size_t start,
+			   resource_size_t size, size_t *soc, size_t *ddr)
 {
 	u32 sleep, modes;
 	bool sleep_ok, modes_ok;
@@ -21,8 +23,12 @@ void vermeer_sleep_offsets(void __iomem *base, resource_size_t size,
 	if (!of_machine_is_compatible("xiaomi,vermeer") || size < 0x400)
 		return;
 
-	sleep = readl(base + 0x04);
-	modes = readl(base + 0x1c);
+	/* Kalama combines the directory word with the physical base by OR.
+	 * This accepts both relative and base-prefixed entries, but does not
+	 * mask unrelated high bits into the mapped range.
+	 */
+	sleep = (start | readl(base + 0x04)) - start;
+	modes = (start | readl(base + 0x1c)) - start;
 	sleep_ok = sleep >= 0x20 && IS_ALIGNED(sleep, 8) &&
 		   sleep <= size - 3 * 32 &&
 		   readl(base + sleep) == 0x64736f61 && /* aosd */
@@ -41,6 +47,78 @@ void vermeer_sleep_offsets(void __iomem *base, resource_size_t size,
 	pr_info("K70AOSS: sleep=%#zx (%s) ddr_modes=%#zx (%s)\n",
 		*soc, sleep_ok ? "firmware" : "default",
 		*ddr, modes_ok ? "firmware" : "default");
+}
+
+/*
+ * The ramoops ring cursors can be lost independently of
+ * the payload. Use two alternating slots in the existing dedicated PM
+ * page, clear of the ring header. Only the serialized PM thread writes.
+ * Publish the magic last so a reset mid-write leaves the other slot valid.
+ */
+#define VERMEER_PM_MAGIC 0x4b375032
+
+struct vermeer_pm_record {
+	u32 magic;
+	u32 seq, seq_inv;
+	u32 phase, phase_inv;
+	u32 seconds, seconds_inv;
+};
+
+static u32 pm_sequence;
+
+static void __iomem *vermeer_pm_slot(void __iomem *page, u32 seq)
+{
+	return page + 1024 + (seq & 1) * 2048;
+}
+
+void vermeer_pm_save(void __iomem *page, u32 phase)
+{
+	u32 seconds = div_u64(ktime_get_boot_fast_ns(), NSEC_PER_SEC);
+	u32 seq = ++pm_sequence;
+	void __iomem *slot = vermeer_pm_slot(page, seq);
+	struct vermeer_pm_record rec = {
+		.seq = seq, .seq_inv = ~seq,
+		.phase = phase, .phase_inv = ~phase,
+		.seconds = seconds, .seconds_inv = ~seconds,
+	};
+
+	writel(0, slot);
+	/* Invalidate the old slot before overwriting its contents. */
+	wmb();
+	memcpy_toio(slot, &rec, sizeof(rec));
+	/* Publish only after the complete record reaches the WC mapping. */
+	wmb();
+	writel(VERMEER_PM_MAGIC, slot);
+	/* Complete the commit before advancing to the next PM phase. */
+	wmb();
+}
+
+bool vermeer_pm_previous(void __iomem *page, u32 limit, u32 *phase, u32 *seconds)
+{
+	struct vermeer_pm_record rec;
+	bool found = false;
+	u32 latest = 0, i;
+
+	for (i = 0; i < 2; i++) {
+		void __iomem *slot = vermeer_pm_slot(page, i);
+
+		memcpy_fromio(&rec, slot, sizeof(rec));
+		writel(0, slot);
+		if (rec.magic != VERMEER_PM_MAGIC || (rec.seq & 1) != i ||
+		    rec.seq != ~rec.seq_inv || rec.phase != ~rec.phase_inv ||
+		    rec.seconds != ~rec.seconds_inv || rec.phase >= limit)
+			continue;
+		if (!found || (s32)(rec.seq - latest) > 0) {
+			found = true;
+			latest = rec.seq;
+			*phase = rec.phase;
+			*seconds = rec.seconds;
+		}
+	}
+	/* Retire both old slots before starting a new sequence. */
+	wmb();
+	pm_sequence = 0;
+	return found;
 }
 
 static void vermeer_suspend_resume(void *unused, const char *action,

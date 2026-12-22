@@ -726,7 +726,7 @@ static int qcom_pas_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
-	rproc->auto_boot = desc->auto_boot;
+	rproc->auto_boot = desc->auto_boot && !vermeer_cdsp_manual(&pdev->dev);
 	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_NONE);
 
 	pas = rproc->priv;
@@ -793,6 +793,12 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_ssr_sysmon;
 
+	ret = vermeer_cdsp_register(rproc);
+	if (ret) {
+		rproc_del(rproc);
+		goto remove_ssr_sysmon;
+	}
+
 	pr_emerg("K70MODEM: pas_probe OK dev=%s rproc=%s idx=%d auto=%d\n",
 		 dev_name(&pdev->dev), rproc->name, rproc->index, rproc->auto_boot);
 	return 0;
@@ -819,6 +825,7 @@ static void qcom_pas_remove(struct platform_device *pdev)
 {
 	struct qcom_pas *pas = platform_get_drvdata(pdev);
 
+	vermeer_cdsp_unregister(pas->rproc);
 	rproc_del(pas->rproc);
 
 	qcom_q6v5_deinit(&pas->q6v5);

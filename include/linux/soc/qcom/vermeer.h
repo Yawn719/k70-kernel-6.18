@@ -6,13 +6,24 @@
 #include <linux/types.h>
 
 struct device;
+struct rproc;
+
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_QCOM_Q6V5_PAS) && !defined(MODULE)
+bool vermeer_cdsp_manual(struct device *dev);
+int vermeer_cdsp_register(struct rproc *rproc);
+void vermeer_cdsp_unregister(struct rproc *rproc);
+#else
+static inline bool vermeer_cdsp_manual(struct device *dev) { return false; }
+static inline int vermeer_cdsp_register(struct rproc *rproc) { return 0; }
+static inline void vermeer_cdsp_unregister(struct rproc *rproc) { }
+#endif
 
 #if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND) && !defined(MODULE)
-void vermeer_sleep_offsets(void __iomem *base, resource_size_t size,
-			   size_t *soc, size_t *ddr);
+void vermeer_sleep_offsets(void __iomem *base, resource_size_t start,
+			   resource_size_t size, size_t *soc, size_t *ddr);
 #else
-static inline void vermeer_sleep_offsets(void __iomem *base, resource_size_t size,
-					 size_t *soc, size_t *ddr) { }
+static inline void vermeer_sleep_offsets(void __iomem *base, resource_size_t start,
+					 resource_size_t size, size_t *soc, size_t *ddr) { }
 #endif
 
 #if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_BT)
@@ -42,6 +53,7 @@ static inline void vermeer_xo_summary(char *buf, size_t size) { }
 
 #ifdef CONFIG_XIAOMI_VERMEER
 void vermeer_compat_release(char *release, size_t len);
+bool vermeer_in_recovery(void);
 extern bool vermeer_skyward;
 extern bool vermeer_firmware_mnt_ready;
 static inline bool vermeer_wait_for_firmware(void)
