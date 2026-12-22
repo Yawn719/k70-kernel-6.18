@@ -14,7 +14,7 @@ def summarize(lines):
     totals = {}
     pairs = dropped = 0
     for line in lines:
-        if 'K70PM(' not in line:
+        if 'K70PM(' not in line or 'K70PM(probe):' in line:
             continue
         match = MARKER.search(line)
         if not match:

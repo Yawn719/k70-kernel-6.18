@@ -75,6 +75,8 @@ Vermeer 的 PCI pwrseq 模式默认允许每次 CNSS2 探测后最多一次自�
 
 DP 暂存先于主机 Peer 创建的固件映射。若非 WDS 的 UNMAP 先到，按 SoC、Peer ID、vdev 及可用的 MAC 地址撤销对应映射并清理暂存的 ADDBA。旧格式的全零地址只匹配前三项。已建立的 Peer 仍走正常释放路径。排查 `invalid_peer_unmap` 时核对同一接口的映射、撤销和 ID 复用顺序。
 
+STA 接收路径按包判断是否需要 `qcom_rx_wakelock`。低吞吐下已认证接口的单播或本机 ARP 请求可按 `rx_wakelock_timeout` 持锁，后续 IP 组播不续期。对照 `dumpsys suspend_control_internal` 的事件增量和内核 `Abort` 记录检查休眠中止。此锁与 Android 通信服务的 `QcrilOemhookMsgTunnel` 分开统计。
+
 Kiwi 构建打开 `CONFIG_BUS_AUTO_SUSPEND` 和 `CONFIG_FEATURE_WLAN_EXTSCAN`。在上述保留固件模式下，接受 `ON` 后或仍有打开的接口时，QCACLD 的运行时挂起回调返回 `-EBUSY`。没有开启请求且所有接口都已关闭时才允许总线自动挂起。此限制可能增加 Wi-Fi 开启期间的耗电。运行时挂起仍受 ROM 的 `gRuntimePM`、MSI 数量、工作模式和总线活动约束。系统休眠时，若 Vermeer 的 WCN7850 已进入 MHI M3，QRTR 的晚期挂起和早期恢复回调沿用控制器记录的状态，避免在 PCI D3hot 时读取寄存器或重建 IPCR 通道。
 
 默认 HAL 保留 DriverTool 的非阻塞开关。DDK 构建只在所选 vendor 的 64 位 Wi-Fi 库和 HIDL 服务摘要均匹配时，才将原厂库原样放入 `/vendor/lib64/libwifi-kiwi.so`。接口表整组加载，句柄和事件线程归同一实现所有。库缺失、入口初始化失败或关键槽位不全时回退到内置 nl80211 实现。回退模式不提供完整链路层统计、后台扫描、APF 和 ND 卸载。不能以接口表加载成功代替功能实测。

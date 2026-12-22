@@ -291,6 +291,14 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 
+OS4 的 `QcrilOemhookMsgTunnel` 持锁过长时，在同一次启动中保存 `adb shell dumpsys power` 和 `adb logcat -b main -v threadtime -d` 的输出，只在本机分析。使用默认时间格式，避免跨年或系统校时的窗口。
+
+```bash
+python3 vendor/xiaomi/vermeer/scripts/qcril_wakelock.py power.txt main.txt
+```
+
+脚本列出采样时仍持有的锁和历史中持续至少 10 秒的完整持锁区间。双卡共用标签，重叠区间合并，按进程和请求序号匹配 AIDL 响应。`last_request_to_release_ms` 接近 60000 时检查是否有新请求推迟超时。可见响应数只统计释放前的回调，日志滚动或截断时无法据此判定丢包。用 `dumpsys suspend_control_internal` 核对测试前后的尝试次数和累计休眠时长。测量电池放电时确认整个窗口没有外部供电，接电状态下的电量计差值不能估算待机电流。
+
 ### Wi-Fi 开关与待机收信
 
 默认 DDK 镜像在 `vendor.all.modules.ready=1` 后异步启动 `vendor.vermeer-wlan`。打开 Wi-Fi 卡住时，记录 ROM、槽位、内核版本、构建参数和操作时间。用已有调试权限按顺序核对以下信息，分享前去除设备标识、网络名称、地址和凭据。

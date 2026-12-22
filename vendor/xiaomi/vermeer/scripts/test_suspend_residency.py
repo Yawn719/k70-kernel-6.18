@@ -24,3 +24,7 @@ class ResidencyTests(unittest.TestCase):
         self.assertEqual(summarize([post, pre, pre, post, pre])[:2], (1, 3))
         self.assertFalse(summarize([pre, post[:-4]])[2])
         self.assertFalse(summarize([pre, 'K70PM(pre_suspend):', post])[2])
+
+    def test_probe_is_not_a_suspend_attempt(self):
+        probe = 'K70PM(probe): aosd=0/0ms counter=19200'
+        self.assertEqual(summarize([probe]), (0, 0, {}))

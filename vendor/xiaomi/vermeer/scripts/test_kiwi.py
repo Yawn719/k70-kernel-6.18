@@ -580,6 +580,52 @@ int main(void) {
 }
 """)
 
+    def test_rx_batch_wake_lock(self):
+        src = (WLAN / 'qcacld-3.0/components/dp/core/src/wlan_dp_txrx.c').read_text()
+        i = src.index('static bool dp_is_rx_wake_lock_needed(')
+        helper = src[i:src.index('\n}', i) + 2]
+        cb = src[src.index('QDF_STATUS dp_rx_packet_cbk('):]
+        i = cb.index('while (next) {')
+        locals_ = cb[i + len('while (next) {'):cb.index('nbuf = next;', i)]
+        i = cb.index('if (!dp_is_current_high_throughput(dp_ctx)', i)
+        hold = cb[i:cb.index('/* Remove SKB', i)]
+        run_c(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+struct wlan_dp_intf { int ipv4_addr; };
+typedef struct { bool multicast, broadcast, local; } *qdf_nbuf_t;
+#define qdf_unlikely(x) (x)
+#define qdf_likely(x) (x)
+#define qdf_nbuf_is_arp_local(b,addr) ((b)->local)
+#define qdf_nbuf_pkt_type_is_mcast(b) ((b)->multicast)
+#define qdf_nbuf_pkt_type_is_bcast(b) ((b)->broadcast)
+#define dp_is_current_high_throughput(ctx) ((ctx)->high)
+#define cds_host_diag_log_work(...) ((void)0)
+#define qdf_wake_lock_timeout_acquire(lock,ms) do { assert((ms) == 50); holds++; } while (0)
+""" + helper + r"""
+int main(void)
+{
+    struct { struct { unsigned rx_wakelock_timeout; } dp_cfg; bool high; } ctx, *dp_ctx = &ctx;
+    struct { struct { bool is_authenticated; } conn_info; } link, *dp_link = &link;
+    struct wlan_dp_intf *dp_intf = 0;
+    unsigned holds = 0;
+    for (int i = 0; i < 9; i++) {
+""" + locals_ + r"""
+        assert(!track_arp && pkt_type == 0);
+        track_arp = true;
+        pkt_type = 7;
+        bool is_ip_mcast = i == 1, is_arp_req = i == 4 || i == 5;
+        qdf_nbuf_t nbuf = &(typeof(*nbuf)){i == 2, i >= 3 && i <= 5, i == 5};
+        ctx.dp_cfg.rx_wakelock_timeout = i == 8 ? 0 : 50;
+        ctx.high = i == 6;
+        link.conn_info.is_authenticated = i != 7;
+""" + hold + r"""
+        assert(holds == (i < 5 ? 1 : 2));
+    }
+}
+""")
+
     def test_pending_peer_unmap(self):
         src = (WLAN / 'qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c').read_text()
         types = src[src.index('#define K618_EARLY_KEEP'):src.index('static uint32_t k618_early_seq')]
