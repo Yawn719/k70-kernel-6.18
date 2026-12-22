@@ -7,6 +7,14 @@
 
 struct device;
 
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND) && !defined(MODULE)
+void vermeer_sleep_offsets(void __iomem *base, resource_size_t size,
+			   size_t *soc, size_t *ddr);
+#else
+static inline void vermeer_sleep_offsets(void __iomem *base, resource_size_t size,
+					 size_t *soc, size_t *ddr) { }
+#endif
+
 #if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_BT)
 bool vermeer_hci_full_acl(const struct device *parent);
 #else

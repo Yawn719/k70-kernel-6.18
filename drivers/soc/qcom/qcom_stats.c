@@ -449,6 +449,8 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	void __iomem *reg;
 	struct dentry *root;
 	const struct stats_config *config;
+	struct stats_config layout;
+	struct resource *res;
 	struct stats_data *d;
 	int i, ret;
 
@@ -456,7 +458,7 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	if (!config)
 		return -ENODEV;
 
-	reg = devm_platform_get_and_ioremap_resource(pdev, 0, NULL);
+	reg = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(reg))
 		return -ENOMEM;
 
@@ -484,6 +486,14 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	}
 
 	root = debugfs_create_dir("qcom_stats", NULL);
+
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    of_device_is_compatible(pdev->dev.of_node, "qcom,rpmh-stats")) {
+		layout = *config;
+		vermeer_sleep_offsets(reg, resource_size(res), &layout.stats_offset,
+				      &layout.ddr_stats_offset);
+		config = &layout;
+	}
 
 	qcom_create_subsystem_stat_files(root, config);
 	qcom_create_soc_sleep_stat_files(root, reg, d, config);

@@ -19,7 +19,7 @@ class TunnelTests(unittest.TestCase):
             '01-01 00:02:39.153  4  6 I QtiOemHookAidl: oemHookRawResponse: serial no: 1 error: 0',
         ]
         self.assertEqual(list(report(power, log)), [
-            'held_ms=96072 visible_requests=2 visible_replies_by_release=1 last_request_to_release_ms=60007'])
+            'held_ms=96072 visible_requests=2 visible_replies_by_release=1 first_visible_delay_ms=0 last_request_to_release_ms=60007'])
 
     def test_overlap_and_missing_events(self):
         power = [event('00:01.000', 'REL'), event('00:02.000', 'ACQ'),
@@ -36,3 +36,11 @@ class TunnelTests(unittest.TestCase):
         power = ["  PARTIAL_WAKE_LOCK   'QcrilOemhookMsgTunnel' ACQ=-1m2s30ms LONG (uid=123)",
                  event('00:01.000', 'ACQ')]
         self.assertEqual(list(report(power, [])), ['active_at_snapshot=1m2s30ms'])
+
+    def test_rolled_and_repeated_messages(self):
+        power = [event('00:01.000', 'ACQ'), event('01:10.000', 'REL')]
+        call = '01-01 00:00:10.000  4  5 I QcrilOemhookMsgTunnel: [0]invokeOemRilRequestRaw: serial=1'
+        reply = '01-01 00:00:10.005  4  6 I QtiOemHookAidl: oemHookRawResponse: serial no: 1 error: 0'
+        row = next(report(power, [call, reply, call]))
+        self.assertIn('visible_requests=1 visible_replies_by_release=1', row)
+        self.assertIn('first_visible_delay_ms=9000 last_request_to_release_ms=60000', row)

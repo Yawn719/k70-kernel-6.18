@@ -3,10 +3,13 @@
 """Pack Vermeer board data into an unsigned Android vendor_boot v4 image."""
 import argparse
 import ctypes
+import hashlib
+import os
 from pathlib import Path
 import stat
 import struct
 import subprocess
+import tempfile
 
 from prepare_init_boot import align, archive_entry, LZ4_LEGACY
 
@@ -14,8 +17,50 @@ PAGE = 4096
 LIMIT = 96 << 20
 ENTRY = struct.Struct("<III32s16I")
 PROP = b"xiaomi,vermeer-kernel-dtb"
-FDT = ctypes.CDLL("libfdt.so.1")
-FDT.fdt_getprop.restype = ctypes.c_void_p
+LIBFDT_SOURCES = ("fdt", "fdt_ro", "fdt_rw", "fdt_wip", "fdt_empty_tree", "fdt_sw")
+
+
+def in_tree_fdt():
+    # Hosts may not ship libfdt.so.1; build the in-tree copy once per source hash.
+    libdir = Path(__file__).resolve().parent / "scripts/dtc/libfdt"
+    sources = [libdir / f"{name}.c" for name in LIBFDT_SOURCES]
+    digest = hashlib.sha256()
+    for path in (*sources, libdir / "libfdt.h", libdir / "libfdt_env.h",
+                 libdir / "fdt.h", libdir / "libfdt_internal.h"):
+        digest.update(path.read_bytes())
+    target = Path(tempfile.gettempdir()) / f"vermeer-libfdt-{digest.hexdigest()[:16]}.so"
+    if not target.exists():
+        temp = target.with_name(f"{target.name}.{os.getpid()}")
+        try:
+            subprocess.run(["cc", "-shared", "-fPIC", "-O2", f"-I{libdir}",
+                            *map(str, sources), "-o", str(temp)], check=True)
+            os.replace(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
+    return target
+
+
+def load_fdt():
+    for name in ("libfdt.so.1", "libfdt.so"):
+        try:
+            fdt = ctypes.CDLL(name)
+            break
+        except OSError:
+            pass
+    else:
+        fdt = ctypes.CDLL(str(in_tree_fdt()))
+    fdt.fdt_getprop.restype = ctypes.c_void_p
+    try:
+        fdt.fdt_setprop
+    except AttributeError:
+        # Newer libfdt makes fdt_setprop an inline wrapper around this symbol.
+        namelen = fdt.fdt_setprop_namelen
+        fdt.fdt_setprop = lambda blob, node, name, val, size: namelen(
+            blob, node, name, len(name), val, size)
+    return fdt
+
+
+FDT = load_fdt()
 
 
 def unpack(data):

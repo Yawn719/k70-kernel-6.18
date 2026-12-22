@@ -205,7 +205,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | [boot.c](drivers/platform/xiaomi/vermeer/boot.c) | 在扫描 FDT 前通过 `arm64_override_fdt()` 弱符号合并 ABL 参数，保留低地址 DMA 和启动所需内存信息 |
 | [VFS 接口](fs/vermeer_mount.c) 和 [mount.c](drivers/platform/xiaomi/vermeer/mount.c) | `do_mount()` 返回后同步执行板级回调。回调可能再次挂载，需要在挂载锁外运行。覆盖层在切根前打开，随后复制到 `ram15` |
 | [wlan.c](drivers/platform/xiaomi/vermeer/wlan.c) 和 [wlan.py](vendor/xiaomi/vermeer/scripts/wlan.py) | 为国行 Vermeer 选择 N11 板级固件，生成 CNSS2 和 Kiwi v2 的加载脚本 |
-| [suspend.c](drivers/platform/xiaomi/vermeer/suspend.c) 和 [clock.c](drivers/platform/xiaomi/vermeer/clock.c) | `power:suspend_resume` 标记每次 s2idle 的 MC0 窗口，平台回调采样 XO 和 DSP。时钟锁内只复制快照，`incomplete` 表示采样不完整 |
+| [suspend.c](drivers/platform/xiaomi/vermeer/suspend.c) 和 [clock.c](drivers/platform/xiaomi/vermeer/clock.c) | `power:suspend_resume` 在恢复控制台时解冻音频，平台回调采样 XO 和 DSP。时钟锁内只复制快照，`incomplete` 表示采样不完整 |
 | [compat.c](drivers/platform/xiaomi/vermeer/compat.c) | 兼容旧 `netmgrd` 的内核版本识别，防止其跳过 rmnet 初始化。其他进程仍读取正常版本 |
 | [bootlog.c](drivers/platform/xiaomi/vermeer/bootlog.c) 和 [reboot.c](drivers/platform/xiaomi/vermeer/reboot.c) | 调试版通过 `sched_process_exec` 观察 init，平台重启通知器保留正常重启超时保护 |
 
@@ -291,13 +291,17 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 
+核对启动日志 `K70AOSS` 中的休眠表和 DDR 模式表偏移及来源。域名正常但计数不增长时，检查 `K70XO` 时钟引用和 `K70RPMH(in_susp#...)` 的休眠投票。脚本中的 `MC0_nonzero`、`SH0_nonzero` 只统计有效且非零的投票，`rpmh_samples` 为可见的休眠快照数。USB 数据会话会保留互连投票，需与拔线窗口分开比较。DDR 模式表和 `K70PM` 中的 `ddr` 休眠记录相互独立。
+
+`rx_aborts` 和 `alarm_busy` 只统计内核明确记录的 WLAN 接收锁中止和闹钟设备忙中止。不要将同一次的 PM 提示、唤醒源计数和 `Abort` 重复相加。对照同一时段的总尝试数、累计休眠时间及 `qcom_rx_wakelock` 事件数和持锁时长增量。
+
 OS4 的 `QcrilOemhookMsgTunnel` 持锁过长时，在同一次启动中保存 `adb shell dumpsys power` 和 `adb logcat -b main -v threadtime -d` 的输出，只在本机分析。使用默认时间格式，避免跨年或系统校时的窗口。
 
 ```bash
 python3 vendor/xiaomi/vermeer/scripts/qcril_wakelock.py power.txt main.txt
 ```
 
-脚本列出采样时仍持有的锁和历史中持续至少 10 秒的完整持锁区间。双卡共用标签，重叠区间合并，按进程和请求序号匹配 AIDL 响应。`last_request_to_release_ms` 接近 60000 时检查是否有新请求推迟超时。可见响应数只统计释放前的回调，日志滚动或截断时无法据此判定丢包。用 `dumpsys suspend_control_internal` 核对测试前后的尝试次数和累计休眠时长。测量电池放电时确认整个窗口没有外部供电，接电状态下的电量计差值不能估算待机电流。
+可按时间先后追加同一启动的多个日志文件。脚本对重叠记录去重，`first_visible_delay_ms` 表示首个可见请求相对持锁起点的延迟。脚本列出采样时仍持有的锁和历史中持续至少 10 秒的完整持锁区间。双卡共用标签，重叠区间合并，按进程和请求序号匹配 AIDL 响应。`last_request_to_release_ms` 接近 60000 时检查是否有新请求推迟超时。可见响应数只统计释放前的回调，日志滚动或截断时无法据此判定丢包。用 `dumpsys suspend_control_internal` 核对测试前后的尝试次数和累计休眠时长。测量电池放电时确认整个窗口没有外部供电，接电状态下的电量计差值不能估算待机电流。
 
 ### Wi-Fi 开关与待机收信
 

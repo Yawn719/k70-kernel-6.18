@@ -1,12 +1,29 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Run both Vermeer loader entry points without touching a device."""
+import ctypes
 from pathlib import Path
+import struct
 import subprocess
 import unittest
+
+from pack_vendor_boot import FDT
 
 import wlan
 
 BASE = '#!/vendor/bin/sh\necho baseline-ready\nsetprop vendor.all.modules.ready 1\n'
+
+
+def setprop(dtb, path, name, value):
+    node = FDT.fdt_path_offset(dtb, path.encode())
+    if node < 0:
+        raise ValueError(path)
+    buf = ctypes.create_string_buffer(dtb, len(dtb) + 4096)
+    data = struct.pack('>I', int(value, 16))
+    if (FDT.fdt_open_into(dtb, buf, len(buf)) or
+            FDT.fdt_setprop(buf, node, name.encode(), data, len(data)) or
+            FDT.fdt_pack(buf)):
+        raise ValueError(name)
+    return buf.raw[:struct.unpack_from('>I', buf.raw, 4)[0]]
 
 
 class WlanStartup(unittest.TestCase):
@@ -95,9 +112,7 @@ insert() {
                 ('/soc/pcie@1c00000/pcie@0/wifi@0', 'memory-region', '8d'),
                 ('/reserved-memory/cnss-wlan-region', 'size', '0')):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
-                broken = subprocess.check_output(
-                    ['fdtput', '-t', 'x', '-', path, name, value], input=dtb)
-                verify_wlan(broken, config)
+                verify_wlan(setprop(dtb, path, name, value), config)
 
     def test_vermeer_wlan_firmware(self):
         from tempfile import TemporaryDirectory

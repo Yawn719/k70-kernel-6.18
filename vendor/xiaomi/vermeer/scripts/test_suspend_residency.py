@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import unittest
 
-from suspend_residency import summarize, TICKS_PER_MS
+from suspend_residency import analyze, summarize, TICKS_PER_MS
 
 
 class ResidencyTests(unittest.TestCase):
@@ -28,3 +28,84 @@ class ResidencyTests(unittest.TestCase):
     def test_probe_is_not_a_suspend_attempt(self):
         probe = 'K70PM(probe): aosd=0/0ms counter=19200'
         self.assertEqual(summarize([probe]), (0, 0, {}))
+
+    def test_vermeer_aoss_layout(self):
+        from pathlib import Path
+        import subprocess
+        import tempfile
+
+        root = Path(__file__).resolve().parents[4]
+        source = (root / 'drivers/platform/xiaomi/vermeer/suspend.c').read_text()
+        start = source.index('void vermeer_sleep_offsets(')
+        helper = source[start:source.index('\n}', start) + 2]
+        test = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef uint32_t u32;
+typedef uint64_t resource_size_t;
+#define __iomem
+#define pr_info(...) ((void)0)
+#define IS_ALIGNED(n,a) (!((n) % (a)))
+static bool vermeer = true;
+#define of_machine_is_compatible(name) vermeer
+static u32 ram[256];
+static u32 readl(void *p)
+{
+    assert((uintptr_t)p >= (uintptr_t)ram);
+    assert((uintptr_t)p <= (uintptr_t)&ram[255]);
+    return *(u32 *)p;
+}
+""" + helper + r"""
+static void check(size_t size, size_t s, size_t d)
+{
+    size_t soc = 0x48, ddr = 0xb8;
+    vermeer_sleep_offsets(ram, size, &soc, &ddr);
+    assert(soc == s && ddr == d);
+}
+int main(void)
+{
+    ram[1] = 0x80;
+    ram[7] = 0x100;
+    check(sizeof(ram), 0x48, 0xb8);
+    ram[32] = 0x64736f61;
+    ram[40] = 0x64737863;
+    ram[48] = 0x20726464;
+    ram[64] = 0xa1157a75;
+    ram[65] = 20;
+    check(sizeof(ram), 0x80, 0x100);
+    check(0x100, 0x48, 0xb8);
+    vermeer = false;
+    check(sizeof(ram), 0x48, 0xb8);
+    vermeer = true;
+    ram[65] = 21;
+    check(sizeof(ram), 0x80, 0xb8);
+    ram[65] = 12;
+    ram[40] = 0;
+    check(sizeof(ram), 0x48, 0x100);
+    ram[1] = UINT32_MAX - 7;
+    ram[7] = 0x3f8;
+    check(sizeof(ram), 0x48, 0xb8);
+    ram[1] = 0x81;
+    ram[7] = 0x101;
+    check(sizeof(ram), 0x48, 0xb8);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'test'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=test, text=True, check=True)
+            subprocess.run([exe], check=True)
+
+    def test_abort_and_sleep_votes(self):
+        lines = [
+            'PM: Pending Wakeup Sources: qcom_rx_wakelock',
+            'Abort: Pending Wakeup Sources: qcom_rx_wakelock [timerfd]',
+            'Abort: Device alarmtimer.0.auto failed to suspend: error -16',
+            'K70RPMH(post): b:MC0=0x600e429a',
+            'K70RPMH(in_susp#7): b:MC0=0x600e429a b:SH0=0x600e429a',
+            'K70RPMH(in_susp#9): b:MC0=0x40000001 b:SH0=0x60000000',
+        ]
+        self.assertEqual(analyze(lines)[1], dict(rx_aborts=1, alarm_busy=1,
+                                               rpmh_samples=2, MC0_nonzero=1, SH0_nonzero=1))

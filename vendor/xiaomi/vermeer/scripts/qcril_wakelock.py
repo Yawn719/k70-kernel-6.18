@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Correlate OS4 partial wake lock history and OEM hook transactions offline."""
 import argparse
+from contextlib import ExitStack
+from itertools import chain
 from datetime import datetime
 import re
+import sys
 
 STAMP = r'(\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})'
 LOCK = re.compile(r'^\s*' + STAMP + r' - .* - (ACQ|REL) QcrilOemhookMsgTunnel(?: |$)')
@@ -48,9 +51,12 @@ def transactions(log):
         key = pid, serial
         now = millis(stamp)
         if sim is not None:
-            requests[key] = (now, None)
+            # Overlapping logcat snapshots can repeat a request without its reply.
+            if key not in requests or requests[key][0] != now:
+                requests[key] = (now, None)
         elif key in requests and now >= requests[key][0]:
-            requests[key] = (requests[key][0], now)
+            start, previous = requests[key]
+            requests[key] = (start, min(previous, now) if previous is not None else now)
     return list(requests.values())
 
 
@@ -67,16 +73,22 @@ def report(power, log):
         # Logging precedes acquire() by a few ms. Missing logs are not failures.
         seen = [(t, reply) for t, reply in calls if start - 20 <= t <= end]
         answered = sum(reply is not None and reply <= end for _, reply in seen)
+        first = max(0, min(t for t, _ in seen) - start) if seen else 'unknown'
         gap = end - max(t for t, _ in seen) if seen else 'unknown'
         yield (f'held_ms={end - start} visible_requests={len(seen)} '
-               f'visible_replies_by_release={answered} last_request_to_release_ms={gap}')
+               f'visible_replies_by_release={answered} first_visible_delay_ms={first} '
+               f'last_request_to_release_ms={gap}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('power', type=argparse.FileType('r', errors='replace'))
-    parser.add_argument('logcat', type=argparse.FileType('r', errors='replace'))
+    parser.add_argument('power')
+    parser.add_argument('logcat', nargs='+', help='threadtime snapshots, oldest first')
     args = parser.parse_args()
-    with args.power, args.logcat:
-        rows = list(report(args.power, args.logcat))
+    with ExitStack() as stack:
+        def read(path):
+            return sys.stdin if path == '-' else stack.enter_context(open(path, errors='replace'))
+
+        power = read(args.power)
+        rows = list(report(power, chain.from_iterable(read(p) for p in args.logcat)))
     print('\n'.join(rows) or 'No active or complete long hold in visible history')
