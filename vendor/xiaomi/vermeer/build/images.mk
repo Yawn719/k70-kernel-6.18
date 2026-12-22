@@ -87,8 +87,8 @@ $(opencl_lib): $(board)/hal/camera/opencl_mfsr.c $(board)/scripts/camera_compat.
 overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
 $(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(aod_client) $(ldc_libs) $(opencl_lib) $(VENDOR_IMAGE) \
-		$(if $(VENDOR_IMAGE),$(wildcard $(dir $(VENDOR_IMAGE))odm.img $(dir $(VENDOR_IMAGE))libarcsoft_qnnhtp.so $(dir $(VENDOR_IMAGE))mivivendorstreamconfig.json)) \
-		$(board)/scripts/overlay.py $(board)/scripts/camera_compat.py $(board)/scripts/native/camera_patch.c $(board)/build/modules.mk $(board)/build/images.mk \
+		$(if $(VENDOR_IMAGE),$(wildcard $(dir $(VENDOR_IMAGE))odm.img $(dir $(VENDOR_IMAGE))libsurfaceflinger.so $(dir $(VENDOR_IMAGE))libarcsoft_qnnhtp.so $(dir $(VENDOR_IMAGE))mivivendorstreamconfig.json)) \
+		$(board)/scripts/overlay.py $(board)/scripts/native/pq_target.S $(board)/scripts/camera_compat.py $(board)/scripts/native/camera_patch.c $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools

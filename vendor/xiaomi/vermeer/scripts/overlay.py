@@ -27,6 +27,53 @@ NATIVE_DISPLAY_SHA256 = "b7ad33342b4e885fa94dd1567e76504ebed9643d42e4ef7ebe9df0d
 NATIVE_DISPLAY_FIXED_SHA256 = "0e6ed4967f4f9f5e3d19dcbbc37af7a3046d8d7e7d80dd55d07db4cc22ba5d14"
 
 
+SF_NAME = "libsurfaceflinger.so"
+SF_STOCK = "ffb46ce362375a795a7960373ce82ed48ef399a36b048c77cc3c3ca28abdfc29"
+SF_PQ = "c2160331d7ca54f721deced357c0e681a20d9a4a07230b0769beb2e6eca43578"
+
+
+def pq_code():
+    """Assemble for the OS4 RenderSurface and Output entry points."""
+    with TemporaryDirectory() as tmp:
+        source = BOARD / "scripts/native/pq_target.S"
+        subprocess.run(["clang", "--target=aarch64-linux-android", "-c", source,
+                        "-o", "pq.o"], cwd=tmp, check=True)
+        subprocess.run(["ld.lld", "-Ttext=0xcf0800", "--defsym=set_format=0x5ce428",
+                        "--defsym=resume=0x5dd2e0", "-e", "pq_target", "pq.o", "-o", "pq"],
+                       cwd=tmp, check=True)
+        subprocess.run(["llvm-objcopy", "-O", "binary", "-j", ".text", "pq", "pq.bin"],
+                       cwd=tmp, check=True)
+        return (Path(tmp) / "pq.bin").read_bytes()
+
+
+def pq_surfaceflinger(vendor_image):
+    """Opt in with the exact system_ext library from the selected ROM."""
+    source = vendor_image.with_name(SF_NAME)
+    if not source.exists():
+        return None
+    data = bytearray(source.read_bytes())
+    if hashlib.sha256(data).hexdigest() != SF_STOCK:
+        raise ValueError("Unexpected OS4 system_ext libsurfaceflinger.so")
+
+    # Extend only the last RX page, past the TLS range and before the RW
+    # segment. Preserve the original initialization and virtual displays.
+    site, entry = 0x5dd2dc, 0xcf0800
+    phdr = 64 + 2 * 56
+    code = pq_code()
+    if (struct.unpack_from("<IIQ", data, phdr) != (1, 5, 0x37d000)
+            or struct.unpack_from("<QQ", data, phdr + 32) != (0x973630, 0x973630)
+            or struct.unpack_from("<I", data, site)[0] != 0xd10043a8
+            or any(data[0xcf0630:0xcf1000]) or len(code) != 76):
+        raise ValueError("Unexpected OS4 Output::pickColorProfile layout")
+    size = entry + len(code) - 0x37d000
+    struct.pack_into("<QQ", data, phdr + 32, size, size)
+    struct.pack_into("<I", data, site, 0x14000000 | ((entry - site) // 4))
+    data[entry:entry + len(code)] = code
+    if hashlib.sha256(data).hexdigest() != SF_PQ:
+        raise ValueError("Unexpected OS4 PQ client target code")
+    return data
+
+
 def split_frame_history_lock(data):
     """Keep ANGLE queuePresent out of the updateTexImage critical section."""
     if hashlib.sha256(data).hexdigest() != NATIVE_DISPLAY_SHA256:
@@ -705,6 +752,12 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
         if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
             display = root / "libnativedisplay.so"
             display.write_bytes(split_frame_history_lock(display.read_bytes()))
+            pq = pq_surfaceflinger(vendor_image)
+            if pq is not None:
+                # Inherit the exact system_lib_file label and mode.
+                subprocess.run(["cp", "-a", display, root / SF_NAME], check=True)
+                (root / SF_NAME).write_bytes(pq)
+                os.chown(root / SF_NAME, 0, 0)
             install_aod(root, aod)
             allocator = root / 'allocator-service'
             allocator.write_bytes(allow_hdr_video(allocator.read_bytes()))
@@ -741,7 +794,10 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
         image = root.parent / dest.name
         # A random filesystem UUID invalidates the kernel .incbin on every run.
         fsid = uuid.uuid5(uuid.NAMESPACE_URL, "android://xiaomi/vermeer/vendor-overlay")
-        subprocess.run(["mkfs.erofs", "-zzstd,level=3", "-T0", f"-U{fsid}", image, root],
+        # Keep the optional system_ext library inside the 32 MiB ramdisk.
+        compression = (["-zzstd,level=9", "-C32768"] if (root / SF_NAME).is_file()
+                       else ["-zzstd,level=3"])
+        subprocess.run(["mkfs.erofs", *compression, "-T0", f"-U{fsid}", image, root],
                        check=True)
         subprocess.run(["fsck.erofs", image], check=True)
         if not dest.exists() or not filecmp.cmp(image, dest, shallow=False):

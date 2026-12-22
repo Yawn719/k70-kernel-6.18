@@ -14,7 +14,7 @@ from camera_compat import (P010_SHA256, WIDE_FIXED, EIS_SHA256, LIBRARIES, OPENC
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
 from overlay import (ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
-                     hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file)
+                     hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file, SF_NAME, SF_PQ, SF_STOCK)
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                ota_fstab, parse_cpio, read_init_boot, require_init, same_ksu_kmi)
@@ -103,6 +103,11 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
             read_vendor_file(vendor_image, KALAMA_CODECS))
         if read_vendor_file(overlay, "/media_codecs_sw.xml") != expected:
             raise ValueError("Unexpected OS4 HDR playback codec manifest")
+        sf = vendor_image.with_name(SF_NAME)
+        if sf.exists():
+            if (hashlib.sha256(sf.read_bytes()).hexdigest() != SF_STOCK or
+                    hashlib.sha256(read_vendor_file(overlay, "/" + SF_NAME)).hexdigest() != SF_PQ):
+                raise ValueError("Unexpected OS4 PQ client target library")
         display = read_vendor_file(overlay, "/libnativedisplay.so")
         if hashlib.sha256(display).hexdigest() != NATIVE_DISPLAY_FIXED_SHA256:
             raise ValueError("Unexpected OS4 LegacySurfaceTexture frame history lock")

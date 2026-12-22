@@ -139,7 +139,7 @@ static int vermeer_bind_verified(const char *src_path, const char *dst_path)
 	return ret;
 }
 
-/* Keep stock files when another slot supplies different ODM inputs. */
+/* Keep stock files when another slot supplies different ROM inputs. */
 static void vermeer_bind_hdr_file(const char *src, const char *dst,
 				  const char *label, size_t size, const u8 *expected)
 {
@@ -159,6 +159,19 @@ static void vermeer_bind_hdr_file(const char *src, const char *dst,
 	sha256(buf, size, digest);
 	if (!memcmp(digest, expected, sizeof(digest)))
 		vermeer_bind_verified(src, dst);
+}
+
+static void vermeer_bind_pq_target(const char *target)
+{
+	static const u8 stock[SHA256_DIGEST_SIZE] = {
+		0xff, 0xb4, 0x6c, 0xe3, 0x62, 0x37, 0x5a, 0x79,
+		0x5a, 0x79, 0x60, 0x37, 0x3c, 0xe8, 0x2e, 0xd4,
+		0x8e, 0xf3, 0x99, 0xa3, 0x6b, 0x04, 0x8c, 0x77,
+		0xcc, 0x3c, 0x3c, 0xa2, 0x8a, 0xbd, 0xfc, 0x29,
+	};
+
+	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/libsurfaceflinger.so", target,
+			      "u:object_r:system_lib_file:s0", 14394552, stock);
 }
 
 static void vermeer_bind_hdr(void)
@@ -613,7 +626,7 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 #endif
 		{
 			static bool vendor_mounted, gpu_probed;
-			static const char *odm_cit_rc;
+			static const char *odm_cit_rc, *sf_target;
 
 			if (!ret && !strcmp(target, "/vendor") &&
 			    kernel_type && !strcmp(kernel_type, "erofs")) {
@@ -635,6 +648,20 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 					odm_cit_rc = "/odm" VERMEER_CIT_RC;
 				else if (!strcmp(target, "/system/odm"))
 					odm_cit_rc = "/system/odm" VERMEER_CIT_RC;
+			}
+			/* system_ext and vendor may mount in either order. */
+			if (!ret && kernel_type && !strcmp(kernel_type, "erofs") &&
+			    !(flags & (MS_BIND | MS_REMOUNT | MS_MOVE))) {
+				if (!strcmp(target, "/system_ext"))
+					sf_target = "/system_ext/lib64/libsurfaceflinger.so";
+				else if (!strcmp(target, "/system/system_ext"))
+					sf_target = "/system/system_ext/lib64/libsurfaceflinger.so";
+			}
+			if (vendor_mounted && sf_target) {
+				const char *dst = sf_target;
+
+				sf_target = NULL;
+				vermeer_bind_pq_target(dst);
 			}
 			if (vendor_mounted && odm_cit_rc && !gpu_probed) {
 				int d_ok, cam_ok = 0;

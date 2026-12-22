@@ -29,6 +29,12 @@ static int __init vermeer_commit_init(void)
 }
 subsys_initcall(vermeer_commit_init);
 
+bool vermeer_dpu_ab30(struct device *dev)
+{
+	return vermeer_board && dev && of_device_is_compatible(dev->of_node, "qcom,sm8550-dpu");
+}
+EXPORT_SYMBOL_GPL(vermeer_dpu_ab30);
+
 bool vermeer_vm_bind_bookkeep(void)
 {
 	return vermeer_board;

@@ -27,7 +27,7 @@ objects=(
     drivers/cpufreq/freq_table.o
     drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_gpu_devfreq,msm_ringbuffer,msm_gem_submit,msm_gem_vma}.o
     drivers/gpu/drm/msm/adreno/a6xx_gpu.o
-    drivers/gpu/drm/drm_atomic_helper.o drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.o
+    drivers/gpu/drm/drm_atomic_helper.o drivers/gpu/drm/msm/disp/dpu1/{dpu_encoder_phys_cmd,dpu_plane}.o
     drivers/md/dm.o drivers/gpu/drm/msm/dsi/dsi_host.o
     drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.o
     block/blk-core.o block/partitions/core.o drivers/block/brd.o

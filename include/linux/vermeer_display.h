@@ -26,6 +26,7 @@ struct workqueue_struct;
 typedef void (*vermeer_tearcheck_fn)(struct dpu_encoder_phys *enc, u32 fps);
 
 #ifdef CONFIG_XIAOMI_VERMEER
+bool vermeer_dpu_ab30(struct device *dev);
 bool vermeer_vm_bind_bookkeep(void);
 struct workqueue_struct *vermeer_commit_wq(struct device *dev);
 const struct vermeer_dsi_link *vermeer_dsi_link(struct device *panel);
@@ -34,6 +35,7 @@ bool vermeer_tearcheck_enable(struct dpu_encoder_phys *enc, struct device *dev,
 void vermeer_tearcheck_disable(struct dpu_encoder_phys *enc);
 void vermeer_panel_set_rate(u32 fps);
 #else
+static inline bool vermeer_dpu_ab30(struct device *dev) { return false; }
 static inline bool vermeer_vm_bind_bookkeep(void) { return false; }
 static inline struct workqueue_struct *vermeer_commit_wq(struct device *dev)
 {

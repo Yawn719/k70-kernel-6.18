@@ -9,6 +9,7 @@
 
 #include <linux/debugfs.h>
 #include <linux/dma-buf.h>
+#include <linux/vermeer_display.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_uapi.h>
@@ -1726,7 +1727,21 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
 	struct msm_drm_private *priv = dev->dev_private;
 	struct dpu_kms *kms = to_dpu_kms(priv->kms);
 	uint32_t supported_rotations;
+	u32 formats[64];
 	int ret;
+
+	/*
+	 * The Vermeer client target is linear RGBA1010102. MDP already
+	 * handles its component order. DRM copies this list at plane init,
+	 * and the compressed and inline rotation lists stay unchanged.
+	 */
+	if (vermeer_dpu_ab30(&kms->pdev->dev) && num_formats < ARRAY_SIZE(formats) &&
+	    dpu_find_format(DRM_FORMAT_ARGB2101010, format_list, num_formats) &&
+	    !dpu_find_format(DRM_FORMAT_ABGR2101010, format_list, num_formats)) {
+		memcpy(formats, format_list, num_formats * sizeof(*formats));
+		formats[num_formats++] = DRM_FORMAT_ABGR2101010;
+		format_list = formats;
+	}
 
 	pdpu = drmm_universal_plane_alloc(dev, struct dpu_plane, base,
 				0xff, &dpu_plane_funcs,
