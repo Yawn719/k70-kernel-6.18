@@ -680,6 +680,13 @@ static const struct drm_gpuvm_ops msm_gpuvm_ops = {
 	.sm_step_unmap = msm_gem_vm_sm_step_unmap,
 };
 
+static void vm_op_free(struct msm_vm_op *op)
+{
+	drm_gem_object_put(op->obj);
+	list_del(&op->node);
+	kfree(op);
+}
+
 static struct dma_fence *
 msm_vma_job_run(struct drm_sched_job *_job)
 {
@@ -687,8 +694,8 @@ msm_vma_job_run(struct drm_sched_job *_job)
 	struct msm_drm_private *priv = job->vm->drm->dev_private;
 	struct msm_gem_vm *vm = to_msm_vm(job->vm);
 	struct drm_gem_object *obj;
-	bool defer_put = vermeer_vm_bind_bookkeep();
-	LIST_HEAD(completed);
+	bool defer_imports = vermeer_vm_bind_bookkeep();
+	LIST_HEAD(deferred);
 	int ret = vm->unusable ? -EINVAL : 0;
 
 	vm_dbg("");
@@ -715,30 +722,21 @@ msm_vma_job_run(struct drm_sched_job *_job)
 			break;
 		}
 		/*
-		 * Submit validates mappings with the reservation held before
-		 * taking mmu_lock. The last put of an import can acquire that
-		 * reservation in dma_buf_unmap_attachment_unlocked().
+		 * The last PRIME put can take the dma-buf reservation.
+		 * GPUVM validation holds that reservation while taking
+		 * mmu_lock. Keep the import alive until we drop mmu_lock.
 		 */
-		if (defer_put && op->obj && drm_gem_is_imported(op->obj)) {
-			list_move_tail(&op->node, &completed);
-			continue;
-		}
-		drm_gem_object_put(op->obj);
-		list_del(&op->node);
-		kfree(op);
+		if (defer_imports && op->obj && drm_gem_is_imported(op->obj))
+			list_move_tail(&op->node, &deferred);
+		else
+			vm_op_free(op);
 	}
 
 	vm->mmu->prealloc = NULL;
 	mutex_unlock(&vm->mmu_lock);
 
-	while (!list_empty(&completed)) {
-		struct msm_vm_op *op =
-			list_first_entry(&completed, struct msm_vm_op, node);
-
-		list_del(&op->node);
-		drm_gem_object_put(op->obj);
-		kfree(op);
-	}
+	while (!list_empty(&deferred))
+		vm_op_free(list_first_entry(&deferred, struct msm_vm_op, node));
 
 	/*
 	 * We failed to perform at least _some_ of the pgtable updates, so
