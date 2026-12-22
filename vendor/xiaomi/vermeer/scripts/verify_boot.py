@@ -3,6 +3,7 @@
 import argparse
 import ctypes
 import hashlib
+import json
 from pathlib import Path
 import re
 import struct
@@ -12,7 +13,8 @@ from camera_compat import (P010_SHA256, WIDE_FIXED, EIS_SHA256, LIBRARIES, OPENC
                            SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
-from overlay import NATIVE_DISPLAY_FIXED_SHA256, migt_init, charger_monitor, perf_ready_action, read_vendor_file
+from overlay import (ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
+                     hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file)
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                ota_fstab, parse_cpio, read_init_boot, require_init, same_ksu_kmi)
@@ -86,6 +88,21 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
     if OS402.encode() not in props.splitlines():
         return
     if vendor_image and overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
+        if props.splitlines().count(b"ro.surface_flinger.has_HDR_display=true") != 1:
+            raise ValueError("Missing OS4 HDR display declaration")
+        for name, (_, digest, _) in PLAYBACK_LIBS.items():
+            if hashlib.sha256(read_vendor_file(overlay, "/lib64/" + name)).hexdigest() != digest:
+                raise ValueError(f"Unexpected OS4 playback library: {name}")
+        video = json.loads(read_vendor_file(overlay, "/video_system_specs.json"))["Video"]
+        if (video["OptionalCodecs"] != [DV_DECODER] or video["DolbyVision"]["profiles"] != [5, 8, 9]
+                or not video["Features"]["platform_disable_ubwc"]
+                or video["Presets"]["enc_linear_color_format"] != 3):
+            raise ValueError("Unexpected Kalama playback or recording configuration")
+        expected = hdr_playback_codecs(
+            read_vendor_file(ASSETS / "vendor-overlay.erofs", "/media_codecs_sw.xml"),
+            read_vendor_file(vendor_image, KALAMA_CODECS))
+        if read_vendor_file(overlay, "/media_codecs_sw.xml") != expected:
+            raise ValueError("Unexpected OS4 HDR playback codec manifest")
         display = read_vendor_file(overlay, "/libnativedisplay.so")
         if hashlib.sha256(display).hexdigest() != NATIVE_DISPLAY_FIXED_SHA256:
             raise ValueError("Unexpected OS4 LegacySurfaceTexture frame history lock")

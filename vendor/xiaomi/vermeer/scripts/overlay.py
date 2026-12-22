@@ -3,6 +3,7 @@
 import argparse
 import filecmp
 import hashlib
+import json
 import os
 from functools import partial
 from pathlib import Path
@@ -12,6 +13,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import uuid
+import xml.etree.ElementTree as ET
 
 from camera_compat import (WIDE_FIXED, WIDE_MODES, allow_hdr_video, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB, disable_snpe_spin,
                            fix_hdr_cleanup, preserve_video_stabilization, qnn_input, STREAM_CONFIG,
@@ -181,6 +183,27 @@ def migt_init(rc):
     return rc.replace(line, b"")
 
 
+def os402_properties(template, props):
+    base, marker, tail = template.partition("# Vermeer 6.18 Route-B Graphics Stack")
+    if not marker:
+        raise ValueError("Missing Vermeer property overrides")
+    keys = {
+        "ro.hwui.use_vulkan",
+        "ro.surface_flinger.protected_contents", "ro.hardware.vulkan", "ro.hardware.egl",
+        "ro.gfx.driver.1", "graphics.gpu.profiler.support",
+        "debug.sf.disable_client_composition_cache",
+    }
+    overrides = {line.partition("=")[0]: line for line in base.splitlines()
+                 if line.partition("=")[0] in keys}
+    lines = props.splitlines()
+    # Keep the ROM HDR declaration independent of protected composition.
+    for key in keys | {"ro.surface_flinger.has_HDR_display"}:
+        if sum(line.startswith(key + "=") for line in lines) != 1:
+            raise ValueError(f"Unexpected OS4 property {key}")
+    return ("\n".join(overrides.get(line.partition("=")[0], line)
+                       for line in lines) + "\n\n" + marker + graphics_tail(tail))
+
+
 def configure_os402(root, read, props):
     restore_ric(root, read)
     target = root / "os402-init.target.rc"
@@ -192,23 +215,7 @@ def configure_os402(root, read, props):
     # Keep the official fingerprint, patch level, radio and recovery properties.
     # Only transplant the Vermeer graphics overrides and board-specific tail.
     target = root / "build.prop"
-    base, marker, tail = target.read_text().partition("# Vermeer 6.18 Route-B Graphics Stack")
-    if not marker:
-        raise ValueError("Missing Vermeer property overrides")
-    keys = {
-        "ro.hwui.use_vulkan", "ro.surface_flinger.has_HDR_display",
-        "ro.surface_flinger.protected_contents", "ro.hardware.vulkan", "ro.hardware.egl",
-        "ro.gfx.driver.1", "graphics.gpu.profiler.support",
-        "debug.sf.disable_client_composition_cache",
-    }
-    overrides = {line.partition("=")[0]: line for line in base.splitlines()
-                 if line.partition("=")[0] in keys}
-    lines = props.splitlines()
-    for key in keys:
-        if sum(line.startswith(key + "=") for line in lines) != 1:
-            raise ValueError(f"Unexpected OS4 property {key}")
-    target.write_text("\n".join(overrides.get(line.partition("=")[0], line)
-                                for line in lines) + "\n\n" + marker + graphics_tail(tail))
+    target.write_text(os402_properties(target.read_text(), props))
 
     # Use the ROM's type declarations and versioned attributes. Reuse only
     # the board rules from the bundled overlay, not its OS3 platform policy.
@@ -259,12 +266,112 @@ def preserve_boot_control(root, image):
     binary.rename(root / "vermeer-btlinux")
 
 
+KALAMA_CODECS = "/etc/media_codecs_kalama_vendor.xml"
+
+
+DV_DECODER = "c2.qti.dv.decoder"
+
+# OS4.0.2.0 Kalama QC2. Each tuple pins both the ROM library and its output.
+# In the no-KGSL path select Venus NV12 (0x7fa30c04) instead of YV12.
+# Leave GPU detection, UBWC and the driver-side P010 format alone.
+PLAYBACK_LIBS = {
+    # In onGetReconfigInfo reuse the output debug-log guard to select
+    # RGBA_1010102 only for P010 -> Venus NV12. The driver retains P010.
+    "libqcodec2_imgtxrfilter.so": (
+        "d55985cbb80298a726d32629ba5ceb288e7f00f985b01ecb71e0b49ac94e4cf0",
+        "d617053bce73e2635a0aeb6081f486942f43b9f247168501a013f54ea2b8d0a7",
+        ((0x1b7c0, 0xb9400108, 0x7100d81f),  # cmp w0, #54
+         (0x1b7c4, 0x53187d09, 0x54000101),  # b.ne 1b7e4
+         (0x1b7c8, 0x7100013f, 0x52818089),  # mov w9, #0xc04
+         (0x1b7cc, 0x53186109, 0x72aff469),  # movk w9, #0x7fa3, lsl #16
+         (0x1b7d0, 0x1a9f17ea, 0x6b0902df),  # cmp w22, w9
+         (0x1b7d4, 0x1a8903e9, 0x54000081),  # b.ne 1b7e4
+         (0x1b7d8, 0x2a0a0129, 0x52800576),  # mov w22, #43
+         (0x1b7dc, 0x34000049, 0xb9001ab6),  # str w22, [x21, #24]
+         (0x1b7e0, 0x37000668, 0xd503201f))),
+    "libqcodec2_v4l2codec.so": (
+        "440e2f2593d8cf62eb6af58d9ef5b356c8d42873d773aa285385cef3a0b50539",
+        "6c2fe67f87807f8596aeb9cd162cc926bdae8d57a4056ccd9590b88e54a0f3c9",
+        # Register only c2.qti.dv.decoder with the HEVC pipeline flags
+        # (w26 = 2). Bit 0x200 excludes the image transform filter.
+        # Keep the secure entry and DV encoder flags unchanged.
+        ((0x6e400, 0xb90be3f5, 0xb90be3fa),
+         (0x132280, 0x528acb29, 0x52818089), (0x132288, 0x72a64629, 0x72aff469))),
+}
+
+
+def playback_library(name, data):
+    original, expected, changes = PLAYBACK_LIBS[name]
+    if hashlib.sha256(data).hexdigest() != original:
+        raise ValueError(f"Unexpected Kalama input: {name}")
+    result = bytearray(data)
+    for offset, old, new in changes:
+        if struct.unpack_from("<I", data, offset)[0] != old:
+            raise ValueError(f"Unexpected instruction in {name}")
+        struct.pack_into("<I", result, offset, new)
+    if hashlib.sha256(result).hexdigest() != expected:
+        raise ValueError(f"Unexpected Kalama output: {name}")
+    return bytes(result)
+
+
+def playback_specs(text):
+    # Use Kalama's optional DV decoder. Dolby OTT requires GL_EXT_YUV_target
+    # for its output shader, which the board's ANGLE backend cannot compile.
+    video = json.loads("\n".join(line.split("//", 1)[0] for line in text.splitlines()))["Video"]
+    if video.get("OptionalCodecs") != [] or "DolbyVision" in video:
+        raise ValueError("Unexpected Kalama optional codecs")
+    video["DolbyVision"] = {"profiles": [5, 8, 9], "max_main_tier_level": 9,
+                            "max_high_tier_level": 9}
+    video["OptionalCodecs"].append(DV_DECODER)
+    return json.dumps({"Video": video}, indent=4) + "\n"
+
+
+def hdr_playback_codecs(base, vendor):
+    """Restore ordinary Gallery playback without changing secure or encoder paths."""
+    codecs = ET.fromstring(base)
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    stock = ET.fromstring(vendor, parser=parser)
+    if (codecs.tag != "MediaCodecs" or codecs.find("Decoders") is not None or
+            len(codecs.findall("Encoders")) != 1 or stock.tag != "MediaCodecs"):
+        raise ValueError("Unexpected Kalama codec manifest")
+
+    decoders = ET.Element("Decoders")
+    # The vendor ships the optional QTI pair as an XML comment. Select
+    # only its ordinary decoder, never the secure sibling or Dolby GL store.
+    for group in stock.findall("Decoders"):
+        for child in list(group):
+            if child.tag is ET.Comment and DV_DECODER in child.text:
+                optional = ET.fromstring("<Optional>" + child.text + "</Optional>")
+                group.extend(optional.findall(f"MediaCodec[@name='{DV_DECODER}']"))
+    for name, mime in ((DV_DECODER, "video/dolby-vision"), ("c2.qti.hevc.decoder", "video/hevc")):
+        matches = stock.findall(f"Decoders/MediaCodec[@name='{name}']")
+        if (len(matches) != 1 or matches[0].get("type") != mime or
+                matches[0].get("update") or
+                matches[0].find("Feature[@name='secure-playback']") is not None):
+            raise ValueError(f"Expected one non-secure {name} declaration")
+        decoders.append(matches[0])
+    codecs.insert(list(codecs).index(codecs.find("Encoders")), decoders)
+    ET.indent(codecs, space="    ")
+    # Keep the stock XML declaration and notices ahead of the merged manifest.
+    header, marker, _ = vendor.partition(b"<MediaCodecs>")
+    if not marker:
+        raise ValueError("Unexpected Kalama codec header")
+    return header + ET.tostring(codecs, encoding="utf-8") + b"\n"
+
+
 def vendor_config(image, root):
     read = partial(read_vendor_file, image)
 
     props = read("/build.prop").decode()
     if OS402 in props.splitlines():
         configure_os402(root, read, props)
+        codecs = root / "media_codecs_sw.xml"
+        codecs.write_bytes(hdr_playback_codecs(codecs.read_bytes(), read(KALAMA_CODECS)))
+        for name in PLAYBACK_LIBS:
+            decoder = root / "lib64" / name
+            subprocess.run(["cp", "-a", root / "lib64/libwifi-hal.so", decoder], check=True)
+            decoder.write_bytes(playback_library(name, read("/lib64/" + name)))
+            os.chown(decoder, 0, 0)
         composer_rc = root / "composer.rc"
         composer_rc.write_text(place_composer(composer_rc.read_text()))
 
@@ -492,7 +599,10 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
     if text.count(features) != 1 or text.count(plugin) != 2 or '"platform_disable_ubwc"' in text:
         raise ValueError("Unsupported Kalama video configuration")
     text = text.replace(features, features + '\n            "platform_disable_ubwc": true,')
-    specs.write_text(text.replace(plugin, '"libvermeer_qc2.so"'))
+    text = text.replace(plugin, '"libvermeer_qc2.so"')
+    if vendor_image and OS402 in prop_text.splitlines():
+        text = playback_specs(text)
+    specs.write_text(text)
     target = root / "lib64/libvermeer_qc2.so"
     subprocess.run(["cp", "-a", root / "lib64/libwifi-hal.so", target], check=True)
     target.write_bytes(qc2.read_bytes())

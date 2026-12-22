@@ -31,7 +31,7 @@ WIDE_MODES = 'wideBinningModeSwitchThre=1:3.5:2.5:360:420|1:420:360:485:525'
 WIDE_FIXED = 'wideBinningModeSwitchThre=0:3.5:2.5:360:420|0:420:360:485:525'
 
 ALLOCATOR_SHA256 = '5773564d1d211ff34d1f668f10324fad894a55cdd54846e3ffcba224998d5f1e'
-P010_SHA256 = '0c562be8a555f6fbd9219f737c9f48b4b974c60a1e40680e30b34835b72f51f5'
+P010_SHA256 = '3d83980c91e56e14dbfd3e199308c495b027058b111b4a15c080aa8ba0197b55'
 PATCHER = Path(__file__).with_name('native') / 'camera_patch.c'
 
 
@@ -50,7 +50,7 @@ def _binary_patch(data, mode):
 
 
 def allow_hdr_video(data):
-    """Route only the observed OS4 HDR recording usage to linear P010."""
+    """Route only the observed OS4 HDR recording and playback usages to linear P010."""
     if hashlib.sha256(data).hexdigest() != ALLOCATOR_SHA256:
         raise ValueError('Unexpected Route-B allocator')
     result = _binary_patch(data, 'allocator')

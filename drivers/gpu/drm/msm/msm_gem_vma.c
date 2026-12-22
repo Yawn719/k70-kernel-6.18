@@ -687,6 +687,8 @@ msm_vma_job_run(struct drm_sched_job *_job)
 	struct msm_drm_private *priv = job->vm->drm->dev_private;
 	struct msm_gem_vm *vm = to_msm_vm(job->vm);
 	struct drm_gem_object *obj;
+	bool defer_put = vermeer_vm_bind_bookkeep();
+	LIST_HEAD(completed);
 	int ret = vm->unusable ? -EINVAL : 0;
 
 	vm_dbg("");
@@ -712,6 +714,15 @@ msm_vma_job_run(struct drm_sched_job *_job)
 			vm_unmap_op(vm, &op->unmap);
 			break;
 		}
+		/*
+		 * Submit validates mappings with the reservation held before
+		 * taking mmu_lock. The last put of an import can acquire that
+		 * reservation in dma_buf_unmap_attachment_unlocked().
+		 */
+		if (defer_put && op->obj && drm_gem_is_imported(op->obj)) {
+			list_move_tail(&op->node, &completed);
+			continue;
+		}
 		drm_gem_object_put(op->obj);
 		list_del(&op->node);
 		kfree(op);
@@ -719,6 +730,15 @@ msm_vma_job_run(struct drm_sched_job *_job)
 
 	vm->mmu->prealloc = NULL;
 	mutex_unlock(&vm->mmu_lock);
+
+	while (!list_empty(&completed)) {
+		struct msm_vm_op *op =
+			list_first_entry(&completed, struct msm_vm_op, node);
+
+		list_del(&op->node);
+		drm_gem_object_put(op->obj);
+		kfree(op);
+	}
 
 	/*
 	 * We failed to perform at least _some_ of the pgtable updates, so

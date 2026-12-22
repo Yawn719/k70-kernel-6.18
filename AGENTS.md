@@ -31,6 +31,8 @@
 
 ## 按改动范围验证
 
+除非用户另有指定，交付内核时默认构建并提供集成 SukiSU 的 AnyKernel3 包。使用 `./build.sh --release --sukisu` 或在 `make -f build.mk` 中指定 `VERMEER_DEBUG_SU=1`，校验时沿用相同参数。调试版也保留 SukiSU。
+
 | 修改范围 | 最低验证内容 |
 | --- | --- |
 | 全部 | 在仓库根运行 `make -f build.mk check-vermeer`、`git diff --check`，提交前运行 `git diff --cached --check` |

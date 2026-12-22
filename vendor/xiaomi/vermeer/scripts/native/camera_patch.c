@@ -31,25 +31,50 @@ static void put(unsigned char *p, size_t n, size_t at,
 static void patch_allocator(unsigned char *p, size_t n)
 {
     static const unsigned char marker[] = {0xfb,0x03,0x70,0x37,0x09,0x60,0x83,0x52};
-    static const unsigned char branch[] = {
-        0x09,0x01,0x00,0x58,0x7f,0x03,0x09,0xeb,0xe1,0xfc,0xff,0x54,
-        0x07,0x00,0x00,0x14,0x89,0x00,0x00,0x58,0xbf,0x00,0x09,0xeb,
-        0x01,0x4b,0x00,0x54,0x59,0x02,0x00,0x14};
-    static const unsigned char first[] = {0x3b,0x05,0x70,0x37};
-    static const unsigned char b1[] = {0x40,0x03,0x00,0x54};
-    static const unsigned char b2_old[] = {0x7f,0xd8,0x00,0x71,0x60,0x00,0x00,0x54,
-                                           0x7f,0x44,0x00,0x71,0x61,0x00,0x00,0x54,
-                                           0x9f,0x02,0x00,0x39};
-    static const unsigned char b2[] = {0x20,0xb5,0xff,0x54};
-    uint64_t usage = 0x10000040430322ULL;
+    static const unsigned char old_check[] = {
+        0x7f,0xd8,0x00,0x71,0x60,0x00,0x00,0x54,0x7f,0x44,0x00,0x71,
+        0x61,0x00,0x00,0x54,0x9f,0x02,0x00,0x39};
+    static const unsigned char old_log[] =
+        "K70SEC: protected allocation requested fmt=0x%x %dx%d usage=0x%llx";
+    /* Both callers have the descriptor in x1. Keep the protected path and
+     * mask 0x1b00 unchanged. isSupported uses the same mask shifted down
+     * from w9 so bit 24 identifies its return paths. allocate has w9=0x1b00.
+     * Reuse the removed log call and its unused string for code and literals.
+     */
+    static const uint32_t support[] = {
+        0x52a36009, /* mov w9, #0x1b000000 */
+        0x6a4940bf, /* tst w5, w9, lsr #16 */
+        0x540000e0, /* b.eq supported */
+        0x7100d87f, /* cmp w3, #0x36 (P010) */
+        0x54ffb4a0, /* b.eq check */
+    };
+    static const uint32_t check[] = {
+        0xf940482a, /* ldr x10, [x1, #144] (usage) */
+        0x58f938eb, /* ldr x11, camera */
+        0xeb0b015f, /* cmp x10, x11 */
+        0x9274f94a, /* and x10, x10, #~0x800 (playback only) */
+        0x58f938cb, /* ldr x11, playback */
+        0xfa4b1144, /* ccmp x10, x11, #4, ne */
+        0x54000060, /* b.eq accepted */
+        0x37c04ae9, /* tbnz w9, #24, unsupported */
+        0x17ffffe1, /* b reject_allocation */
+        0x37c04ae9, /* accepted: tbnz w9, #24, supported; else allocate */
+    };
+    static const uint64_t usages[] = {0x10000040430322ULL, 0x10000020410300ULL};
+    const uint32_t protected_path = 0x3770053b; /* tbnz w27, #14, allocate */
+    const uint32_t p010 = 0x54000340; /* b.eq check */
     size_t base = find_one(p, n, marker, sizeof(marker), 0);
-    size_t check_at;
-    put(p, n, base, first, sizeof(first));
-    put(p, n, base + 0x14, b1, sizeof(b1));
-    put(p, n, base + 0x7c, branch, sizeof(branch));
-    put(p, n, base + 0x9c, &usage, sizeof(usage));
-    check_at = find_one(p, n, b2_old, sizeof(b2_old), base + 0x400);
-    put(p, n, check_at + 4, b2, sizeof(b2));
+    size_t query = find_one(p, n, old_check, sizeof(old_check), base + 0x400);
+    size_t literals = find_one(p, n, old_log, sizeof(old_log), 0) + 5;
+
+    /* PC-relative branches and literals are specific to the pinned ELF. */
+    if (base != 0x18684 || query != 0x19068 || literals != 0xbe20)
+        fail("unexpected allocator layout");
+    put(p, n, base, &protected_path, sizeof(protected_path));
+    put(p, n, base + 0x14, &p010, sizeof(p010));
+    put(p, n, base + 0x7c, check, sizeof(check));
+    put(p, n, query - 12, support, sizeof(support));
+    put(p, n, literals, usages, sizeof(usages));
 }
 
 static void patch_qnn(unsigned char *p, size_t n)

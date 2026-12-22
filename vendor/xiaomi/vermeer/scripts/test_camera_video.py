@@ -49,7 +49,27 @@ class VideoTest(unittest.TestCase):
         original = self.read_asset('allocator-service')
         fixed = allow_hdr_video(original)
         self.assertEqual(len(fixed), len(original))
-        self.assertEqual(int.from_bytes(fixed[0x18720:0x18728], 'little'), 0x10000040430322)
+        # Decode the two PC-relative LDR literals and the AND immediate from
+        # the pinned AArch64 predicate. .text has a 4 KiB VA/file delta.
+        def literal(offset):
+            insn, = struct.unpack_from("<I", fixed, offset)
+            self.assertEqual(insn & 0xff00001f, 0x5800000b)
+            delta = ((insn >> 5) & 0x7ffff) - 0x80000
+            return struct.unpack_from("<Q", fixed, offset + 4096 + delta * 4)[0]
+
+        camera, playback = literal(0x18704), literal(0x18710)
+        self.assertEqual((camera, playback), (0x10000040430322, 0x10000020410300))
+        mask, = struct.unpack_from("<I", fixed, 0x1870c)
+        self.assertEqual(mask, 0x9274f94a)  # and x10, x10, #~0x800
+        allowed = {camera, playback, 0x10000020410b00}
+        for usage in allowed:
+            for bit in range(64):
+                candidate = usage ^ (1 << bit)
+                self.assertEqual(candidate == camera or (candidate & ~0x800) == playback,
+                                 candidate in allowed)
+        # Protected requests branch past the predicate in both entry points.
+        self.assertEqual(struct.unpack_from("<I", fixed, 0x18684)[0], 0x3770053b)
+        self.assertEqual(fixed[0x19058:0x1905c], original[0x19058:0x1905c])
         for bad in (fixed, original[:-1], original + b'x'):
             with self.assertRaises(ValueError):
                 allow_hdr_video(bad)

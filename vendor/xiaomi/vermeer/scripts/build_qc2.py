@@ -31,7 +31,7 @@ def build(source, output, headers):
         subprocess.run([
             'clang', f'--target={TARGET}', '-std=c++17', '-ffreestanding', '-nostdlib',
             '-isystem', headers, '-fPIC', '-shared', '-fuse-ld=lld', '-O3', '-Wall',
-            '-Wextra', '-Werror', '-fno-exceptions', '-fno-rtti', '-ffixed-x18',
+            '-Wextra', '-Werror', '-fno-exceptions', '-fno-rtti', '-ffixed-x18', '-mno-outline-atomics',
             '-mbranch-protection=standard', '-Wl,-z,defs,--no-as-needed,-z,max-page-size=16384',
             f'-Wl,-soname,{output.name}', source, *(work / name for name in LIBS), '-o', library,
         ], check=True)

@@ -248,11 +248,15 @@ Vermeer 仅在现有 TCPMSS 路径 MTU 钳制规则处理从 `bt-pan` 进入的 
 
 若重启后界面元素放大，先用 `adb shell wm size`、`adb shell wm density` 检查。选择 `1440,3200,560` 且物理尺寸为 1440×3200 时，系统可能残留 1080×2400 的强制尺寸。[启动规则](vendor/xiaomi/vermeer/init/restore-wqhd.rc) 仅在启动完成且保存值与生效值均匹配时重置尺寸。手工目标 `make -f build.mk repair-wqhd` 会检查机型、启动状态、分辨率和保存值，再执行 `wm size reset`。它会改变设备设置，保留密度和刷新率。
 
+### 相册播放杜比视界和 HDR10+
+
+国行 OS4.0.2.0.XNKCNXM 使用默认 DDK 构建时需提供同版 `vendor.img`，以便启用 QTI 杜比视界和 HEVC 解码器，并沿用原厂 HDR 显示声明。用相册分别打开未加密的杜比视界、HEVC HDR10+ 和普通 HEVC 文件，检查首帧、拖动进度条和音画同步。返回桌面后检查动态壁纸和控制中心背景模糊。播放报错时，在已授权的调试机上保存复现时的 `adb logcat -d`，按时间查看 `MediaCodec`、`CCodec`、`QC2` 和 `gralloc` 的首条错误。视频和动态壁纸的兼容路径将线性 P010 转为 RGBA1010102，保留视频图层的 10 位精度。主屏合成仍使用系统默认格式，天空等渐变区域可能仍有色块。首次开机解锁和再次亮屏时都要检查壁纸。杜比视界直接输出 P010 时仍可能绿屏。解码与屏幕 HDR 输出需分开验证，详见[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md)。
+
 ### 图形界面随机卡住
 
 画面停住但声音仍正常时，记录操作和时间，检查 SystemUI 与前台应用的 ANR。已授权的调试设备可以用 `ps -AT -o PID,TID,STAT,WCHAN,COMM` 和 `cat /proc/<线程号>/stack` 对照同一时段的线程。关注 PRIME 导入在 `dma_buf_map_attachment` 等待 fence、`msm-vm-bind` 在 `dma_buf_unmap_attachment_unlocked` 等锁，以及其他进程在 GEM 句柄创建或释放时阻塞。单次短暂的 fence 等待不足以判断死锁。另查内核日志中的 `GMU OOB`、`hangcheck` 和地址转换故障。
 
-在 Vermeer 上，导入的共享缓冲区使用 `BOOKKEEP` 跟踪 VM_BIND 页表任务，回收路径仍等待任务完成。复测时反复滑动含 WebView 的页面、进入多任务界面、下拉通知栏并切换应用，观察是否仍发生输入超时、花屏或进程重启。
+在 Vermeer 上，导入的共享缓冲区使用 `BOOKKEEP` 跟踪 VM_BIND 页表任务，回收路径仍等待任务完成。VM_BIND 执行完页表更新并释放 MMU 锁后，再释放导入对象的操作引用。复测时反复滑动含 WebView 的页面、进入多任务界面、下拉通知栏并切换应用，观察是否仍发生输入超时、花屏或进程重启。
 
 若短视频返回首页后应用不响应，检查同一时刻的播放器输出线程、纹理渲染线程和主线程。OS4.0.2.0 的 DDK 覆盖层将帧历史与纹理更新分开加锁。复测时连续切换竖屏视频、返回首页播放另一段视频，再切换前后台。检查触摸响应、音画同步、黑帧及拖动进度条后的恢复。若出现 `Can't create AidlComposerClient`，先核对 tombstone 的 UID、父进程与系统 SurfaceFlinger 的启动时间。用 `adb logcat -d | grep -iE 'SurfaceFlinger|ANGLE|ANR'` 在主机端筛选，避免设备 shell 将筛选词当成命令。
 
