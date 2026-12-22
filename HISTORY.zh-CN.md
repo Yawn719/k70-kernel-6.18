@@ -4,6 +4,16 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## 待机重启与时钟启动票
+
+### 互联启动票过滤与时钟同步（`20acfee7ef1a`）
+
+- 国行 OS4.0.2.0.XNKCNXM、A 槽、启动计数 243、内核 `6.18.68-android17-6-4k-vermeer-kiwiref`。用户报告刷入 `519a37f9a6f0` 对应镜像后自动重启。重启后的启动原因为 `reboot`，`bootinfo.pureason=0x80001`、`bootinfo.pdreason=0x2`，未保存到内核 panic 或崩溃转储。pstore 只剩 431717 字节的 pmsg 区域，PM 页签名不匹配，三个阶段槽和镜像均无可校验记录，无法确定复位发生在哪个休眠阶段。该启动随后运行超过 2000 秒，`wlan0` 保持 up，CNSS2 显示 `boot_skip=1 keep_fw=1` 和已接受开启请求。
+- 同次启动确认 GCC 和 GPUCC 的 `state_synced` 都为 0，内核报告 `sync_state() pending due to 3d6a000.gmu`。该 GMU 设备树节点包含时钟和电源域，但由 Adreno 通过 phandle 直接控制，不绑定平台驱动。严格 `fw_devlink` 因此一直等待该消费者，GCC、GPUCC 的启动时钟和 `K70XO` 中四路 USB 时钟均保留 `boot_hold=1`。
+- 对照小米 13 参考提交 `53ef33eacdc4f7ac737451e4cfc91963d59e3956` 的 [互联初始化](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/53ef33eacdc4f7ac737451e4cfc91963d59e3956/drivers/interconnect/qcom/icc-rpmh.c)、[GCC](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/53ef33eacdc4f7ac737451e4cfc91963d59e3956/drivers/clk/qcom/gcc-kalama.c) 和 [GPUCC](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/53ef33eacdc4f7ac737451e4cfc91963d59e3956/drivers/clk/qcom/gpucc-kalama.c)，确认两处缺失。`519a37f9a6f0` 在探测期提交了全部 BCM，并把未获客户端请求的非 keepalive BCM 写成零票；交接时又重提全部 BCM。参考实现只处理 `keepalive` 和 `MM0 early keepalive`，其他 BCM 继续保留固件启动配置，直到真实客户端接管。
+- `20acfee7ef1a` 将互联探测期和最终交接都限制为只提交 `keepalive` 与 `keepalive_early`，并在初始化 BCM 时检查错误、跳过共享 BCM 的第二次启动票提交。Vermeer 的 GCC、GPUCC、CAMCC、DISPCC 和 VIDEOCC 现在安装同时调用 `clk_sync_state()` 与 `of_genpd_sync_state()` 的回调，顺序与显示时钟驱动一致。GCC 在匹配 `xiaomi,vermeer` 时为本轮启动请求 `fw_devlink` 延迟同步超时，显式命令行 `fw_devlink.sync_state=` 仍优先；关闭 `CONFIG_XIAOMI_VERMEER` 时不编译该接口，ACK 默认行为不变。
+- 该提交通过 202 项主机测试，新增检查覆盖 BCM 过滤、五个时钟驱动的同步回调及 Vermeer 专属超时入口。关闭 `CONFIG_XIAOMI_VERMEER` 后编译 64 个公共对象通过，并确认 `CONFIG_FW_DEVLINK_SYNC_STATE_TIMEOUT` 未启用。SukiSU 完整构建生成 Build ID `86977dd0b6326ace6f9c0c4a5bbaec987aa4c367`，包 SHA-256 为 `bebd58dfbcc01a296fa6cecd435aed4c85ee92ad00be8141ecfa2801408c116e`；`verify-boot`、`verify-modules` 校验 22 个 EROFS 模块、2921 项符号 CRC 和 170 个 SELinux 标签全部通过。新镜像尚未刷入，仍需实机确认 GCC 和 GPUCC 的 `state_synced` 变为 1、`3d6a000.gmu` 的等待告警消失、USB 四路时钟的 `boot_hold` 归零，以及拔线息屏后不再自动重启并开始累计 AOSD、CXSD 和 DDR 低功耗计数。
+
 ## Vermeer WLAN 切换到 Kiwi v2
 
 - `d971b8cae8c0` 将 `drivers/net/wireless`、`net/mac80211` 和 `net/wireless` 恢复到 ACK 6.18.68。此前 ath12k 的待机策略、日志和实机结论仅适用于对应旧版本。
