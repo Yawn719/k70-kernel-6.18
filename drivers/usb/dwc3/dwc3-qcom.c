@@ -22,6 +22,7 @@
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
 #include <linux/vermeer_diag.h>
+#include <trace/events/power.h>
 
 #include "core.h"
 #include "glue.h"
@@ -668,6 +669,7 @@ static void dwc3_qcom_gadget_suspended(struct dwc3 *dwc)
 	}
 
 	/* Keep the active-mode PHY quirks until RUN_STOP has completed. */
+	trace_suspend_resume(TPS("vermeer_usb_unplug"), 0, true);
 	events = qcom->qscratch_base + pwr_evnt_irq_stat_reg[0];
 	writel(PWR_EVNT_LPM_IN_L2_MASK | PWR_EVNT_LPM_OUT_L2_MASK, events);
 	dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL, UTMI_OTG_VBUS_VALID);
@@ -682,6 +684,7 @@ static void dwc3_qcom_gadget_suspended(struct dwc3 *dwc)
 	dev_info_ratelimited(qcom->dev, "K70USB: unplug role=%d hs_valid=%d ss_present=%d l2=%d\n",
 			     qcom->current_role, !!(hs & UTMI_OTG_VBUS_VALID),
 			     !!(ss & LANE0_PWR_PRESENT), !ret);
+	trace_suspend_resume(TPS("vermeer_usb_unplug"), 0, false);
 }
 
 struct dwc3_glue_ops dwc3_qcom_glue_ops = {

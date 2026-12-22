@@ -10,8 +10,12 @@
 
 ### 尚未提交
 
+- 启动 230 去除了 MC0、SH0、SN0、CN0 的最终最低票，开机后 `K70ICC` 已执行、Wi-Fi 验证通过。用户拔线测试后再次死机重启到启动计数 231。启动 230 的复位参数为 `pureason=0x80011/pdreason=0x2`，启动 231 变为 `0x80081/0x80`；`vendor.minidump.crash_reason=Normal`，pstore 没有内核 panic。无法仅凭现有日志判断复位发生在拔线瞬间还是休眠后段，但释放最低互连票与复现相关。
+- 原 PM 页位于 console 区域尾部。启动 231 只保留页头签名，三个槽和镜像均丢失，阶段全部为空；pmsg 页的签名和 62 字节数据仍在。现把 4 KiB PM 页改放在 pmsg 区域尾部，pmsg 起始地址不变，并增加清理前的 `K70STORE pm raw`。实验中的初始化票交接与释放最低保护一并回退到 `e6561e397682` 的稳定实现，下一次先隔离新的 DWC3 回调。
+- 为隔离新的 DWC3 离线回调，在进入清除寄存器前写入 `vermeer_usb_unplug begin`，完成后写 `end`。若再次复位，PM 阶段可直接区分回调内部与休眠后续阶段。尚未实机验证。
+
 - 启动 229 的拔线窗口约 185 秒，其中成功 s2idle 一次共 76.232 秒，由电源键唤醒；没有新的重启。旧版四项 DDR 独立统计已出现在 `K70PM`，但计数和时长均为零。`K70RPMH` 显示四个 BCM 仍为 `X=0 Y=1`，说明上一轮永久保护仍阻止休眠票下降。元数据未保留，不能据此核对上一轮 PM 落盘内容。
-- 对照小米 13 [BCM voter](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/interconnect/qcom/bcm-voter.c) 与 [接口同步流程](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/interconnect/qcom/icc-rpmh.c)，补齐启动期间对 keepalive 和 MM0 early keepalive 的统一睡眠票，在 14 个 qnoc 提供者全部 `sync_state` 后清除 init 并重新提交。移除永久 MC0、SH0、SN0、CN0 保护。该实现保留 ACK 在非 Vermeer 目标上的行为，尚未实机验证。
+- 对照小米 13 [BCM voter](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/interconnect/qcom/bcm-voter.c) 与 [接口同步流程](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/interconnect/qcom/icc-rpmh.c)，补齐启动期间对 keepalive 和 MM0 early keepalive 的统一睡眠票，在 14 个 qnoc 提供者全部 `sync_state` 后清除 init 并重新提交。该实验移除永久 MC0、SH0、SN0、CN0 保护后出现上述复位，因此后续完整回退到 `e6561e397682` 的稳定互连实现，只保留 USB、PM 记录和统计诊断改动。
 - DDR 模式表仍按固件目录读取，但 SM8550 需要 QMP `freqsync` 才更新时长。参考小米 13 [统计驱动](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/soc/qcom/soc_sleep_stats.c)，在挂起准备和恢复后的阻塞通知上下文中发送刷新请求并报告失败。
 
 - OS4.0.2.0.XNKCNXM、A 槽、内核 `6.18.68-android17-6-4k-vermeer-kiwiref`，启动计数 229。电池历史中拔线约 185 秒，期间未见再次启动。休眠成功一次 76.232 秒，由电源键唤醒，另一次被 eventpoll 中止。内核日志起点约 3.31 秒，未保留启动初期的 PM 页和 AOSS 解析信息，不能确认旧记录恢复。APSS 累计毫秒数回退，该窗口不计算驻留率。

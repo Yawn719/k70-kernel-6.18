@@ -289,15 +289,15 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 
 拔线进入 s2idle 时，DWC3 在 gadget 挂起和中断同步完成后、关闭 PHY 前检查 PMIC。核心仍处于设备模式且 USB 已离线时，即使 UCSI 角色已变为 NONE，也会清除 HS 和 SS 在位信号，临时允许 USB2 PHY 进入 L2，最多等待 5 ms。检查 `K70USB: unplug` 的寄存器回读，`hs_valid=0 ss_present=0 l2=1` 表示清除成功并观察到 L2 事件。`keep VBUS` 的 online 为正数表示在线，负数表示查询失败。恢复时按原有流程重建核心和设备连接。接回 USB 后检查 ADB 枚举和网络状态。
 
-启动探测 qnoc 期间，SM8550 的 CN0、MC0、SH0、SN0 和 QUP 保持启动休眠票，MM0 使用临时的 early keepalive。等 14 个 qnoc 提供者全部同步后，日志出现 `K70ICC: boot vote handoff after 14 qnoc providers`，随后重新提交这些 BCM 的普通活动票并释放启动票。有效 USB、存储或其他客户端仍按真实带宽保留请求。将接电与拔线结果分开记录，不要强制清零仍在使用的睡眠投票或关闭仍需 XO 的时钟。
+启动同步完成后，Vermeer 继续保留 CN0、MC0、SH0、SN0 的最低睡眠票。实机验证，完全释放这些票后会在拔线待机中再次复位，因此当前版本优先保留稳定保护；`K70RPMH(in_susp#...)` 中看到这四个 BCM 的非零票属于预期。有效 USB、存储或其他客户端仍按真实带宽保留请求。
 
-意外重启后先保存 `/sys/fs/pstore` 和本次启动的早期内核日志。查找 `K70STORE previous phase` 和 `uptime`，后者是上一轮最后一条完整阶段记录写入时的开机秒数。若有 `K70STORE previous snapshot`，其中三个值为上一轮最近一次完整记录所带的累计进入次数，采样点在探测或休眠准备、恢复阶段，可能早于重启。若早期日志已被覆盖，首次进入 s2idle 的准备后期还会输出 `K70STORE readback`。1 表示本次启动首次带计数的记录与镜像均回读一致，-1 表示不一致，0 表示未验证。`previous=1` 表示找到上次启动的有效阶段，`phase_code` 的高位为 `ramoops_phases` 下标，最低位为 1 表示开始。仅在旧计数通过校验时打印 `K70STORE retained`。本次回读成功不能证明重启后内存仍会保留。只把阶段标记用作线索，断电或内存被覆盖时可能没有记录。不要跨启动比较累计计数。
+意外重启后先保存 `/sys/fs/pstore` 和本次启动的早期内核日志。PM 阶段记录现放在缩小 4 KiB 后的 pmsg 区域尾部，pmsg 起始地址不变。查找 `K70STORE previous phase` 和 `uptime`，后者是上一轮最后一条完整阶段记录写入时的开机秒数。查找 `K70STORE pm raw` 可判断上一轮槽位是否保留了 magic；这是清理前的原始首字。若阶段为 `vermeer_usb_unplug begin`，说明复位发生在 DWC3 离线回调内；若为 `end` 或更后的阶段，则回调已经返回。若有 `K70STORE previous snapshot`，其中三个值为上一轮最近一次完整记录所带的累计进入次数。若早期日志已被覆盖，首次进入 s2idle 的准备后期还会输出 `K70STORE readback`。1 表示首次带计数的记录与镜像回读一致，-1 表示不一致，0 表示未验证。仅在旧计数通过校验时打印 `K70STORE retained`。回读成功不能证明重启后内存仍会保留。只把阶段标记用作线索，断电或内存被覆盖时可能没有记录。不要跨启动比较累计计数。
 
 记录 `/sys/power/suspend_stats/` 和 `vermeer-usb-session` 事件计数，熄屏后停止轮询，稍后发起一次有超时的查询。对比启动 ID、唤醒来源和 USB 枚举状态，再测拔线待机。保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y` 以完成 UART 探测及关联驱动的 `sync_state()`，由 ABL 的 `qcom_geni_serial.con_enabled=0` 控制常规串口输出。
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。脚本用 `invalid apss` 等标记列出因回退或时长越界而排除的样本数。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 
-核对启动日志 `K70AOSS` 中的休眠表和 DDR 模式表偏移及来源。`firmware` 表示目录指向的记录通过校验，`default` 表示使用固定偏移，不能仅根据启动时的零值判定休眠失败。域名正常但计数不增长时，检查 `K70XO` 时钟引用和 `K70RPMH(in_susp#...)` 的休眠投票。脚本中的 `MC0_nonzero`、`SH0_nonzero` 只统计有效且非零的投票，`rpmh_samples` 为可见的休眠快照数。USB 数据会话会保留互连投票，需与拔线窗口分开比较。脚本按资源列出 `vote` 的 X、Y 原始值和出现次数，按时钟汇总 `K70XO` 的直接引用。启动交接完成后，空闲 MC0、SH0、SN0 和 CN0 不再需要维持永久的 `X=0 Y=1`；若 `K70RPMH(in_susp#...)` 仍出现非零票，结合 USB、PCIe、Wi-Fi 和存储请求排查。日志中缺少某项表示没有可见的非零睡眠命令，需与客户端请求一起判断。
+核对启动日志 `K70AOSS` 中的休眠表和 DDR 模式表偏移及来源。`firmware` 表示目录指向的记录通过校验，`default` 表示使用固定偏移，不能仅根据启动时的零值判定休眠失败。域名正常但计数不增长时，检查 `K70XO` 时钟引用和 `K70RPMH(in_susp#...)` 的休眠投票。脚本中的 `MC0_nonzero`、`SH0_nonzero` 只统计有效且非零的投票，`rpmh_samples` 为可见的休眠快照数。USB 数据会话会保留互连投票，需与拔线窗口分开比较。脚本按资源列出 `vote` 的 X、Y 原始值和出现次数，按时钟汇总 `K70XO` 的直接引用。当前稳定保护下，空闲 MC0、SH0、SN0 和 CN0 会继续显示非零票；只有显式移除该保护后，非零票才代表仍有客户端请求。日志中缺少某项表示没有可见的非零睡眠命令，需与客户端请求一起判断。
 
 `K70PM` 中的 `ddr` 来自 SoC 休眠表。`lpmXX` 单独读取 DDR 模式表前四项中的低功耗记录，XX 为十六进制模式编号。挂起准备和恢复后的快照前，驱动在阻塞的 PM 通知上下文中发送 `{class: ddr, action: freqsync}`，刷新 SM8550 固件中的 DDR 时长。若日志出现 `K70DDR: ... freqsync rc=`，该次 LPM 时长可能仍是上次同步值。脚本汇总进入次数和原始 ticks，不再自行发送 QMP。缺项、模式编号重复或计数回退时跳过该模式的当前窗口。
 

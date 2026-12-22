@@ -186,7 +186,7 @@ int main(void)
 #include <stdbool.h>
 struct power_supply { int value; } supply;
 union power_supply_propval { int intval; };
-static int writes, refs;
+static int writes, refs, traces;
 static bool present = true, vermeer = true;
 #define POWER_SUPPLY_PROP_ONLINE 1
 static struct power_supply *power_supply_get_by_name(const char *name)
@@ -227,6 +227,8 @@ static int pm_suspend_target_state, event, pwr_evnt_irq_stat_reg[1];
 #define readl_poll_timeout(p,v,cond,delay,limit) \
     (assert(*(int *)(p) == 3 && writes == 15 && limit == 5000), (v) = 1, (cond) ? 0 : -1)
 #define dev_info_ratelimited(dev,fmt,...) ((void)printf(fmt, __VA_ARGS__))
+#define TPS(x) x
+#define trace_suspend_resume(...) (traces++)
 #include <stdio.h>
 """ + online + gate + r"""
 static void check(int state, bool asleep, int role, int core, int expected)
@@ -234,10 +236,11 @@ static void check(int state, bool asleep, int role, int core, int expected)
     struct dwc3 dwc = {core, 1};
     q = (struct dwc3_qcom){asleep, role, 1, &event};
     pm_suspend_target_state = state;
-    event = writes = 0;
+    event = writes = traces = 0;
     dwc3_qcom_gadget_suspended(&dwc);
     assert(event == (expected ? 3 : 0));
     assert(writes == expected && refs == 0);
+    assert(traces == (expected ? 2 : 0));
 }
 int main(void)
 {

@@ -9,7 +9,6 @@
 #include <linux/interconnect.h>
 #include <linux/interconnect-provider.h>
 #include <linux/module.h>
-#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/slab.h>
@@ -17,10 +16,6 @@
 #include "bcm-voter.h"
 #include "icc-common.h"
 #include "icc-rpmh.h"
-
-static LIST_HEAD(qnoc_probe_list);
-static DEFINE_MUTEX(qnoc_probe_list_lock);
-static int qnoc_sync_count;
 
 /* QNOC QoS */
 #define QOSGEN_MAINCTL_LO(p, qp)	(0x8 + (p->port_offsets[qp]))
@@ -251,7 +246,6 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 	qp = devm_kzalloc(dev, sizeof(*qp), GFP_KERNEL);
 	if (!qp)
 		return -ENOMEM;
-	INIT_LIST_HEAD(&qp->probe_list);
 
 	data = devm_kzalloc(dev, struct_size(data, nodes, num_nodes), GFP_KERNEL);
 	if (!data)
@@ -280,24 +274,6 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 
 	for (i = 0; i < qp->num_bcms; i++)
 		qcom_icc_bcm_init(qp->bcms[i], dev);
-
-	/*
-	 * The Kalama boot protocol holds sleep votes on these BCMs until
-	 * every NoC provider has probed. Other targets retain ACK behavior.
-	 */
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
-	    of_machine_is_compatible("xiaomi,vermeer")) {
-		for (i = 0; i < qp->num_bcms; i++) {
-			struct qcom_icc_bcm *bcm = qp->bcms[i];
-
-			if (!bcm->keepalive && !bcm->keepalive_early)
-				continue;
-			qcom_icc_bcm_voter_add(qp->voter, bcm);
-			ret = qcom_icc_bcm_voter_commit(qp->voter);
-			if (ret)
-				goto err_remove_nodes;
-		}
-	}
 
 	for (i = 0; i < num_nodes; i++) {
 		qn = qnodes[i];
@@ -378,13 +354,6 @@ skip_qos_config:
 			goto err_deregister_provider;
 	}
 
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
-	    of_machine_is_compatible("xiaomi,vermeer")) {
-		mutex_lock(&qnoc_probe_list_lock);
-		list_add_tail(&qp->probe_list, &qnoc_probe_list);
-		mutex_unlock(&qnoc_probe_list_lock);
-	}
-
 	return 0;
 
 err_deregister_provider:
@@ -400,64 +369,10 @@ void qcom_icc_rpmh_remove(struct platform_device *pdev)
 {
 	struct qcom_icc_provider *qp = platform_get_drvdata(pdev);
 
-	if (!list_empty(&qp->probe_list)) {
-		mutex_lock(&qnoc_probe_list_lock);
-		list_del_init(&qp->probe_list);
-		mutex_unlock(&qnoc_probe_list_lock);
-	}
 	icc_provider_deregister(&qp->provider);
 	icc_nodes_remove(&qp->provider);
 }
 EXPORT_SYMBOL_GPL(qcom_icc_rpmh_remove);
-
-/*
- * Match Kalama's boot vote handoff: retain keepalive sleep requests while
- * NoC providers are probing, then drop init only after the last one syncs.
- */
-void qcom_icc_rpmh_sync_state(struct device *dev)
-{
-	const struct of_device_id *matches;
-	struct qcom_icc_provider *qp;
-	int expected = 0;
-
-	icc_sync_state(dev);
-
-	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) ||
-	    !of_machine_is_compatible("xiaomi,vermeer"))
-		return;
-
-	matches = dev->driver->of_match_table;
-	while (matches[expected].data)
-		expected++;
-
-	mutex_lock(&qnoc_probe_list_lock);
-	qnoc_sync_count++;
-	if (qnoc_sync_count < expected) {
-		mutex_unlock(&qnoc_probe_list_lock);
-		return;
-	}
-
-	dev_info(dev, "K70ICC: boot vote handoff after %d qnoc providers\n", expected);
-	list_for_each_entry(qp, &qnoc_probe_list, probe_list)
-		qcom_icc_bcm_voter_clear_init(qp->voter);
-
-	list_for_each_entry(qp, &qnoc_probe_list, probe_list) {
-		size_t i;
-
-		for (i = 0; i < qp->num_bcms; i++) {
-			struct qcom_icc_bcm *bcm = qp->bcms[i];
-
-			if (!bcm->keepalive && !bcm->keepalive_early)
-				continue;
-
-			bcm->keepalive_early = false;
-			qcom_icc_bcm_voter_add(qp->voter, bcm);
-			qcom_icc_bcm_voter_commit(qp->voter);
-		}
-	}
-	mutex_unlock(&qnoc_probe_list_lock);
-}
-EXPORT_SYMBOL_GPL(qcom_icc_rpmh_sync_state);
 
 MODULE_DESCRIPTION("Qualcomm RPMh interconnect driver");
 MODULE_LICENSE("GPL v2");

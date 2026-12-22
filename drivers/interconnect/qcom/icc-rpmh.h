@@ -25,7 +25,6 @@
  * @regmap: used for QoS, register access
  * @clks : clks required for register access
  * @num_clks: number of @clks
- * @probe_list: Vermeer qnoc providers awaiting boot vote handoff
  */
 struct qcom_icc_provider {
 	struct icc_provider provider;
@@ -38,7 +37,6 @@ struct qcom_icc_provider {
 	struct regmap *regmap;
 	struct clk_bulk_data *clks;
 	int num_clks;
-	struct list_head probe_list;
 };
 
 /**
@@ -124,7 +122,6 @@ struct qcom_icc_node {
  * @enable_mask: optional mask to send as vote instead of vote_x/vote_y
  * @dirty: flag used to indicate whether the bcm needs to be committed
  * @keepalive: flag used to indicate whether a keepalive is required
- * @keepalive_early: keep a sleep vote until all Vermeer qnoc providers sync
  * @aux_data: auxiliary data used when calculating threshold values and
  * communicating with RPMh
  * @list: used to link to other bcms when compiling lists for commit
@@ -142,7 +139,6 @@ struct qcom_icc_bcm {
 	u32 enable_mask;
 	bool dirty;
 	bool keepalive;
-	bool keepalive_early;
 	struct bcm_db aux_data;
 	struct list_head list;
 	struct list_head ws_list;
@@ -172,6 +168,5 @@ int qcom_icc_bcm_init(struct qcom_icc_bcm *bcm, struct device *dev);
 void qcom_icc_pre_aggregate(struct icc_node *node);
 int qcom_icc_rpmh_probe(struct platform_device *pdev);
 void qcom_icc_rpmh_remove(struct platform_device *pdev);
-void qcom_icc_rpmh_sync_state(struct device *dev);
 
 #endif

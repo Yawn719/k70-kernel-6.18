@@ -734,7 +734,7 @@ static int ramoops_parse_dt(struct platform_device *pdev,
 
 /*
  * Previous boots lost the console header on Vermeer. Keep a small independent
- * record at the far end of the console area. Never log untrusted strings
+ * record at the tail of the pmsg area. Never log untrusted strings
  * from retained memory: only decode known phase numbers and their complements.
  */
 static const char * const ramoops_phases[] = {
@@ -742,6 +742,7 @@ static const char * const ramoops_phases[] = {
 	"dpm_prepare", "dpm_suspend", "dpm_suspend_late", "dpm_suspend_noirq",
 	"machine_suspend", "dpm_resume_noirq", "dpm_resume_early",
 	"dpm_resume", "dpm_complete", "console_resume_all",
+	"vermeer_usb_unplug",
 };
 
 struct ramoops_phase {
@@ -770,6 +771,10 @@ static void ramoops_report_phase(struct persistent_ram_zone *zone)
 #if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND) && !defined(MODULE)
 	u32 code, seconds;
 
+	if (of_machine_is_compatible("xiaomi,vermeer"))
+		pr_info("K70STORE pm raw mirror=%#x slot0=%#x slot1=%#x\n",
+			readl(zone->vaddr + 16), readl(zone->vaddr + 1024),
+			readl(zone->vaddr + 3072));
 	if (vermeer_pm_previous(zone->vaddr, 2 * ARRAY_SIZE(ramoops_phases),
 				&code, &seconds)) {
 		pr_info("K70STORE previous phase=%s %s uptime=%us\n",
@@ -902,7 +907,7 @@ static int ramoops_probe(struct platform_device *pdev)
 	    cxt->pmsg_size == SZ_1M && !cxt->ftrace_size &&
 	    !cxt->ecc_info.ecc_size && PAGE_SIZE == SZ_4K) {
 		pm_size = PAGE_SIZE;
-		cxt->console_size -= pm_size;
+		cxt->pmsg_size -= pm_size;
 	}
 
 	err = ramoops_init_prz("console", dev, cxt, &cxt->cprz, &paddr,
@@ -910,6 +915,12 @@ static int ramoops_probe(struct platform_device *pdev)
 	if (err)
 		goto fail_init;
 
+	err = ramoops_init_prz("pmsg", dev, cxt, &cxt->mprz, &paddr,
+				cxt->pmsg_size, 0);
+	if (err)
+		goto fail_init;
+
+	/* The pmsg page survived resets while the carved console tail did not. */
 	if (pm_size) {
 		cxt->pmprz = persistent_ram_new(paddr, pm_size, 0x4b37504d,
 					       &cxt->ecc_info, cxt->memtype,
@@ -923,11 +934,6 @@ static int ramoops_probe(struct platform_device *pdev)
 		}
 		paddr += pm_size;
 	}
-
-	err = ramoops_init_prz("pmsg", dev, cxt, &cxt->mprz, &paddr,
-				cxt->pmsg_size, 0);
-	if (err)
-		goto fail_init;
 
 	cxt->max_ftrace_cnt = (cxt->flags & RAMOOPS_FLAG_FTRACE_PER_CPU)
 				? nr_cpu_ids
