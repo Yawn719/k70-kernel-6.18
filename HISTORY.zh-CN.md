@@ -24,6 +24,13 @@
 - `074cc311625f` 在 `cnss_plat_data` 增加原子 `kiwi_recovery_pending`，`cnss_schedule_recovery()` 为 Kiwi 占用该状态后才排队事件，已有恢复事件等待或处理中时直接丢弃重复原因，`cnss_driver_recovery_hdlr()` 在所有退出路径释放。恢复处理器在 `cnss_bus_dev_powerup()` 成功后记录 `Kiwi MHI restarted, waiting for firmware ready`，便于区分 MHI 重启成功和后续固件就绪。该提交通过 200 项主机检查、完整启动镜像、22 个 EROFS 模块与 2921 项符号 CRC，以及 64 个关闭板级配置的公共对象编译，仍待刷入实机验证。
 - OS4.0.2.0.XNKCNXM、A 槽、启动计数 241，运行 `074cc311625f` 对应镜像。内核、`cnss2` 和 `kiwi_v2` Build ID 均与本地构建产物一致。约 274.65 秒时 Kiwi 再次由 PMO 唤醒触发固件断言，后到的重复 RDDM 原因 2 被合并一次。恢复依次完成 WLAN 断电重上电、RC0 重建、PERST 复位和 MHI 重启，并在 307.74 秒记录 `Kiwi recovery completed after host reinit`。本次只有一次恢复启动、一次完成，没有恢复中止、PERST 失败、`wiphy_suspend/resume` 返回 `-11` 或 `RAMDUMP DOWNLOAD MODE` 错误。恢复后 `boot_status` 全零，原厂 HAL 保持接管，`wlan0` 自动重连并通过 `VALIDATED`。采样时内核已运行约 693 秒，恢复后继续运行约 386 秒，未再次触发固件断言；期间继续存在 s2idle 成功样本，但四项互连最低保护下 AOSD、CXSD、DDR 计数仍为零。
 
+### 互联启动票交接与低功耗排查（`519a37f9a6f0`）
+
+- 对照小米 13 的 [BCM voter](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/interconnect/qcom/bcm-voter.c)、[接口初始化](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/interconnect/qcom/icc-rpmh.c) 与 [内核同步流程](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/interconnect/core.c)，并核对设备实际 FDT。运行设备树中的 14 个 qnoc 提供者都指向同一个 `qcom,bcm-voter`，不包含参考源码用于显示和相机的另外四个 RSC voter。此前移植保留了 `MC0`、`SH0`、`SN0`、`CN0` 的永久最低票，s2idle 中四项睡眠票始终非零，AOSD、CXSD、DDR 和 DDR LPM 计数因此无法用于确认低功耗状态。
+- `519a37f9a6f0` 限定 Vermeer 的 QNOC 使用返回零的 `get_bw` 桩，避免 ACK 核心把探测期带宽提升为 `INT_MAX`。探测阶段按 Kalama 的 `init` 规则提交全部 BCM，其中 `QUP0`、`QUP1`、`QUP2`、`MC0`、`SH0`、`SN0`、`CN0` 和 `MM0` early keepalive 在 AMC、WAKE、SLEEP 三桶保留 16000。14 个 qnoc 提供者全部同步后，驱动先完成 ACK 的通用 `icc_sync_state()` 记账，再清除 BCM voter 的 `init` 和 MM0 的 early keepalive，并重提全部 BCM。正常阶段按参考实现处理 `enable_mask`，活动时发送 `X=0`、`Y=mask`，空闲 keepalive 仅在 AMC 与 WAKE 保留 1，SLEEP 交给真实请求决定。Vermeer 的 AMC `-EBUSY` 按参考实现忽略，关闭板级配置时仍保留 ACK 的原行为和 `icc_sync_state()` 路径。
+- 此前启动 230 已出现一次拔线待机复位，但没有保留可定位阶段的 pstore 内容，无法据此确认完整释放启动票是否为唯一根因。本次修正了该实验相对参考实现仍存在的初始带宽、MM0 early keepalive、BCM 掩码和同步顺序差异，仍需实机核对低功耗计数与拔线待机稳定性。
+- 该提交通过 201 项主机测试，新增测试覆盖启动票、交接后归零、MM0 early keepalive、CN0 掩码以及非 Vermeer 的 ACK 分支。SukiSU 调试构建完成，`verify-boot` 和 `verify-modules` 校验 22 个 EROFS 模块及 2921 项符号 CRC，关闭 `CONFIG_XIAOMI_VERMEER` 后编译 64 个公共对象通过。尚未刷入本版。
+
 ### LPASS RC0 交接与 L1SS 超时（`9a9122f85088`）
 
 - OS4.0.2.0.XNKCNXM、A 槽、启动计数 236、内核 `6.18.68-android17-6-4k-vermeer-kiwiref`。本次采样累计出现 5 次 `DRV RC0 handed to LPASS` 和 5 次 `DRV RC0 reclaim: 0`，每次唤醒都取回 AP 时钟。`K70XO` 中 PCIe 0 的 AUX、PHY RCHNG 和 CLKREF 引用已消失，接电时剩下 USB 的 4 路时钟。Wi-Fi 保持连接并通过网络验证，读取时内核已运行约 536 秒，系统休眠成功 6 次、失败 13 次，没有复位，也未再出现此前的 WLAN 固件断言。
