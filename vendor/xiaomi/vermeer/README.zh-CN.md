@@ -66,7 +66,7 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 Vermeer 的 Kiwi 端点使用 `power-ctrl-mode = <2>`，由 PCI pwrseq 管理 WCN7850 共享供电和 WLAN_EN。CNSS2 保留首次 MHI 启动前的 D0 状态。设备树未选择此模式、机型不匹配或由固件管理供电时，不启用这条路径。
 
-当 CNSS2 成功进入系统挂起 WoW 状态时，会通知板级 WLAN 休眠状态。符合条件的 s2idle 中，PCIe RC0 通过 LPASS 的 `pcie_drv` rpmsg 服务握手，第一次验证后，后续在 `AUX`、`RCHNG`、`PIPE`、`CLKREF` 四路时钟仍由 AP 持有时才执行交接。检查 `DRV handshake mode`、`DRV RC0 handed to LPASS` 和 `DRV RC0 reclaim`；通道缺失、CLKREQ 被占用、存在待处理唤醒或协议失败时，AP 保留时钟并停止本次开机的后续交接。L1SS 睡眠在释放时钟后由 `ENABLE_L1SS_SLEEP` 请求，不要求交接前已进入 L1SS。
+当 CNSS2 成功进入系统挂起 WoW 状态时，会通知板级 WLAN 休眠状态。符合条件的 s2idle 中，PCIe RC0 通过 LPASS 的 `pcie_drv` rpmsg 服务握手，第一次验证后，后续在 `AUX`、`RCHNG`、`PIPE`、`CLKREF` 四路时钟仍由 AP 持有时才执行交接。检查 `DRV handshake mode`、`DRV RC0 handed to LPASS` 和 `DRV RC0 reclaim`；通道缺失、CLKREQ 被占用、存在待处理唤醒或协议失败时，AP 保留时钟并停止本次开机的后续交接。L1SS 睡眠在释放时钟后由 `ENABLE_L1SS_SLEEP` 请求，不要求交接前已进入 L1SS。超时值默认 100000 微秒，可用设备树属性 `qcom,drv-l1ss-timeout-us` 覆盖。动态 TSF 同步未启用时，恢复路径只记录调试信息，不再报告 Host TSF sync 初始化错误。
 
 `/sys/module/cnss2/parameters/boot_status` 在 CNSS2 驻留时提供只读状态。各项可能来自不同的重试，缺项可能表示尚未返回或未走该分支。
 

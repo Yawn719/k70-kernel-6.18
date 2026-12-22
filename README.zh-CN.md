@@ -289,7 +289,7 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 
 拔线进入 s2idle 时，DWC3 在 gadget 挂起和中断同步完成后、关闭 PHY 前检查 PMIC。核心仍处于设备模式且 USB 已离线时，即使 UCSI 角色已变为 NONE，也会清除 HS 和 SS 在位信号，临时允许 USB2 PHY 进入 L2，最多等待 5 ms。检查 `K70USB: unplug` 的寄存器回读，`hs_valid=0 ss_present=0 l2=1` 表示清除成功并观察到 L2 事件。`keep VBUS` 的 online 为正数表示在线，负数表示查询失败。恢复时按原有流程重建核心和设备连接。接回 USB 后检查 ADB 枚举和网络状态。
 
-CNSS2 报告 WoW Entry 后，RC0 在 s2idle 中尝试把 `AUX`、`RCHNG`、`PIPE` 和 `CLKREF` 交接给 LPASS 的 `pcie_drv` 服务。第一次符合条件的休眠执行握手，之后才实际停用 AP 时钟；检查 `DRV handshake mode`、`DRV RC0 handed to LPASS` 和 `DRV RC0 reclaim`。若通道缺失、CLKREQ 仍被占用、存在待处理唤醒或协议失败，保留 AP 时钟并在本次开机内停止继续交接。L1SS 是否已进入会记录在诊断行中，但不再作为交接前置条件；小米 13 的顺序是先发送 DRV_ENABLE，再释放 AP 时钟并发送 ENABLE_L1SS_SLEEP。`K70PCIE: s2idle` 列出 PCIe 侧条件，`K70PCIE: skip` 列出 irq、mode、channel、M3、wakeup、L1SS 和 CLKREQ 状态。成功交接时 `K70XO` 中的 PCIe 引用应消失，`DRV reclaim` 必须恢复时钟后才能进行 DBI 访问。
+CNSS2 报告 WoW Entry 后，RC0 在 s2idle 中尝试把 `AUX`、`RCHNG`、`PIPE` 和 `CLKREF` 交接给 LPASS 的 `pcie_drv` 服务。第一次符合条件的休眠执行握手，之后才实际停用 AP 时钟；检查 `DRV handshake mode`、`DRV RC0 handed to LPASS` 和 `DRV RC0 reclaim`。若通道缺失、CLKREQ 仍被占用、存在待处理唤醒或协议失败，保留 AP 时钟并在本次开机内停止继续交接。L1SS 是否已进入会记录在诊断行中，但不再作为交接前置条件；小米 13 的顺序是先发送 DRV_ENABLE，再释放 AP 时钟并发送 ENABLE_L1SS_SLEEP。该命令的 L1SS 超时由 `qcom,drv-l1ss-timeout-us` 按微秒配置，缺省为 100000 微秒，发送时换算为毫秒。`K70PCIE: s2idle` 列出 PCIe 侧条件，`K70PCIE: skip` 列出 irq、mode、channel、M3、wakeup、L1SS 和 CLKREQ 状态。成功交接时 `K70XO` 中的 PCIe 引用应消失，`DRV reclaim` 必须恢复时钟后才能进行 DBI 访问。
 
 启动同步完成后，Vermeer 继续保留 CN0、MC0、SH0、SN0 的最低睡眠票。实机验证，完全释放这些票后会在拔线待机中再次复位，因此当前版本优先保留稳定保护；`K70RPMH(in_susp#...)` 中看到这四个 BCM 的非零票属于预期。有效 USB、存储或其他客户端仍按真实带宽保留请求。
 

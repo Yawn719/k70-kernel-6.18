@@ -8,7 +8,14 @@
 
 - `d971b8cae8c0` 将 `drivers/net/wireless`、`net/mac80211` 和 `net/wireless` 恢复到 ACK 6.18.68。此前 ath12k 的待机策略、日志和实机结论仅适用于对应旧版本。
 
-### 尚未提交
+### LPASS RC0 交接与 L1SS 超时（`9a9122f85088`）
+
+- OS4.0.2.0.XNKCNXM、A 槽、启动计数 236、内核 `6.18.68-android17-6-4k-vermeer-kiwiref`。本次采样累计出现 5 次 `DRV RC0 handed to LPASS` 和 5 次 `DRV RC0 reclaim: 0`，每次唤醒都取回 AP 时钟。`K70XO` 中 PCIe 0 的 AUX、PHY RCHNG 和 CLKREF 引用已消失，接电时剩下 USB 的 4 路时钟。Wi-Fi 保持连接并通过网络验证，读取时内核已运行约 536 秒，系统休眠成功 6 次、失败 13 次，没有复位，也未再出现此前的 WLAN 固件断言。
+- 实际进入挂起的 `K70RPMH` 快照不含 CX、MMCX 和 MXC 睡眠票，说明这些电源域在休眠阶段可降到零。保留下来的非零项是 XO 与 MC0、SH0、SN0、CN0 四个互连最低票。AOSD、CXSD、DDR 及 DDR LPM 0/3/4/11 仍为零，因此本次接电采样不能证明拔线深待机。下一次需要在携带 LPASS 交接的版本上拔线并保持息屏，区分 USB XO 票和四个互连最低票的实际影响。
+- 休眠中止日志仍有一次 `FW not ready to WOW reason code: 0`，该编号对应固件 `WOW_REASON_NLOD`。QCACLD 返回 `QDF_STATUS_E_AGAIN`，CNSS2 转成 `-EAGAIN`，后续系统重新发起休眠并成功。它属于固件暂时拒绝，不是此前的 WoW 等待超时。
+- `9a9122f85088` 对照小米 13 `msm_pcie_drv_suspend`，将 DRV L1SS 超时从固定 5 毫秒改为默认 100000 微秒，并允许设备树通过 `qcom,drv-l1ss-timeout-us` 按微秒覆盖，发送协议时换算为毫秒。动态 TSF 同步未启用时，WLAN 恢复路径也不再报告 `Host TSF sync is not initialized` 错误。193 项主机检查、完整启动镜像、22 个 EROFS 模块及 2920 项符号 CRC、64 个关闭板级配置公共对象通过，改动本身仍待实机验证。
+
+### RC0 交接、互连释放与复位记录（`409989efd8da`、`172595fe35ff`、`cedffa33e528`、`85b58e4b8a1d`）
 
 - 启动 235 的条件诊断显示所有 LPASS 门槛均满足：`opp=1`、`suspended=0`、M3=1、channel=1、aux=1、wake=0、clkreq=0、IRQ 未禁用；唯一阻挡为 `l1ss=0`，因此没有 `DRV handshake`。对照小米 13 `msm_pcie_drv_suspend`，先发送 DRV_ENABLE，再释放时钟，最后发送 ENABLE_L1SS_SLEEP，并未要求交接前已处于 L1SS。现移除该前置条件并保留 CLKREQ、wakeup 和协议错误保护。尚未实机验证。
 
