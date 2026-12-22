@@ -14,6 +14,8 @@
 - 同次启动约 133.392 秒时，Kiwi 的 MHI 进入 RDDM，内核记录 `Firmware crash reason: cmnos_thread_patch.c:1170` 和 `Asserted in:0x1c8fc98:0x1c99f08, line#2370`，随后开始固件恢复、停止 WMI 并重置 HDD 适配器。约 30 秒后转储保存超时，关闭 MHI 时端点仍停在 `RAMDUMP DOWNLOAD MODE`，再次上电返回 `RAMDUMP DOWNLOAD MODE is not a valid EE for power on` 和 `-EIO`，最终记录 `Kiwi recovery stopped, error -5`。此后已关闭的 WLAN 仍让 `wiphy_suspend` 连续返回 `-11`，共有 13 次系统休眠被中止。
 - `450d2d37383f` 在 Vermeer 的 Kiwi 恢复流程关闭链路前，调用 RC0 的 `vermeer_pcie_reset_endpoint()` 拉低 PERST 100 毫秒并等待链路恢复，最多轮询 200 毫秒，让端点从 RDDM 回到 PBL 后重新执行 MHI 上电。该路径仅匹配 domain 0 的 `17cb:1107`、`xiaomi,vermeer` 和 `qcom,pcie-sm8550`，不影响正常关机或普通挂起。`cnss_pci_suspend()` 在恢复状态未结束时返回 `-EAGAIN`，`cnss_pci_resume()` 跳过总线操作。驱动模块未启用时，`wlan_hdd_cfg80211_suspend_wlan()` 直接返回成功，避免 Wi-Fi 已关闭后继续阻断系统休眠。
 - 该提交通过 196 项主机检查、完整启动镜像校验、22 个 EROFS 模块与 2921 项符号 CRC 校验，以及 64 个关闭板级配置的公共对象编译。真实断言后的恢复仍需实机核对 `K70PCIE: Kiwi endpoint reset over PERST`、`Kiwi recovery completed after host reinit` 和后续联网状态，尚未主动触发固件断言验证。
+- OS4.0.2.0.XNKCNXM、A 槽，启动计数未取得，内核 `6.18.68-android17-6-4k-vermeer-kiwiref`。内核、`cnss2` 和 `kiwi_v2` 的 Build ID 均与本轮 `450d2d37383f` 构建产物一致，命令行不再包含 SH0 实验参数。冷启动后 `boot_skip=1`、`keep_fw=1`、`boot_status` 各项为零，原厂 `libwifi-kiwi.so` 已被 Wi-Fi 服务映射，`wlan0` 完成关联和 Android 网络验证，链路层统计持续递增，APF v4 能力可用。运行超过 160 秒未复现上一轮的固件断言。
+- 同次启动在约 296 秒自然息屏后进入 s2idle。读取时系统累计休眠成功 5 次、失败 8 次，`DRV RC0 handed to LPASS` 与 `DRV RC0 reclaim: 0` 各出现 4 次，交接后 `K70XO` 中 PCIe 0 的 AUX 和 PHY RCHNG 引用消失。期间没有 `wiphy_suspend returns -11`、`Kiwi recovery starting` 或固件断言。采样时仍连接 USB，MC0 和 SH0 保持非零活动票，`K70XO` 保留 USB 时钟，AOSD、CXSD、DDR 及 DDR LPM 仍为零。真实 RDDM 后的 PERST 恢复分支本次没有触发，仍待自然断言或独立受控测试核对。
 
 ### LPASS RC0 交接与 L1SS 超时（`9a9122f85088`）
 
