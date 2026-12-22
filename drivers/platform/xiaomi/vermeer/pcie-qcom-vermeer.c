@@ -261,8 +261,13 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 
 	pm_sts = readl(parf + PARF_PM_STTS);
 	clkreq = readl(parf + PARF_CLKREQ_OVERRIDE);
-	if (!m3 || wake ||
-	    !(pm_sts & PARF_IN_L1SS) || (clkreq & CLKREQ_ENABLE)) {
+	/*
+	 * Xiaomi's Kalama driver enables L1SS sleep only after DRV_ENABLE
+	 * and after releasing the AP clocks. Requiring the link to already
+	 * be in L1SS blocks that protocol completely when Linux has not
+	 * enabled L1SS before suspend.
+	 */
+	if (!m3 || wake || (clkreq & CLKREQ_ENABLE)) {
 		dev_info_ratelimited(dev,
 			"K70PCIE: skip irq_off=%d auto=%d mode=%u verified=%d fault=%d owner=%d channel=%d aux=%d m3=%d wake=%d l1ss=%d clkreq=%d\n",
 			0, READ_ONCE(auto_handoff), mode, verified,
@@ -283,8 +288,7 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 	ret = drv_send(DRV_ENABLE);
 	if (ret || mode == 1 || !vermeer_wlan_in_system_sleep() ||
 	    pm_wakeup_pending() ||
-	    (readl(parf + PARF_CLKREQ_OVERRIDE) & CLKREQ_ENABLE) ||
-	    !(readl(parf + PARF_PM_STTS) & PARF_IN_L1SS)) {
+	    (readl(parf + PARF_CLKREQ_OVERRIDE) & CLKREQ_ENABLE)) {
 		/* An ACK timeout does not prove the request was not received. */
 		undo = 0;
 		if (!ret || ret == -ETIMEDOUT)

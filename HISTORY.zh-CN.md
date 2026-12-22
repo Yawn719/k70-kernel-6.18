@@ -10,6 +10,8 @@
 
 ### 尚未提交
 
+- 启动 235 的条件诊断显示所有 LPASS 门槛均满足：`opp=1`、`suspended=0`、M3=1、channel=1、aux=1、wake=0、clkreq=0、IRQ 未禁用；唯一阻挡为 `l1ss=0`，因此没有 `DRV handshake`。对照小米 13 `msm_pcie_drv_suspend`，先发送 DRV_ENABLE，再释放时钟，最后发送 ENABLE_L1SS_SLEEP，并未要求交接前已处于 L1SS。现移除该前置条件并保留 CLKREQ、wakeup 和协议错误保护。尚未实机验证。
+
 - 启动 234 刷入 RC0 LPASS 交接版，`Vermeer RC0 DRV channel ready` 正常出现，WLAN 也多次报告 WoW Entry，但没有任何 `DRV handshake`；`K70XO` 仍保留 PCIe 0 的 AUX、PHY RCHNG 和 CLKREF 引用。约 227 秒后再次出现同一 WLAN 固件断言和 `Kiwi recovery stopped, error -5`。当前正为 PCIe 侧和交接函数增加限频条件日志，以确定是 `use_pm_opp`、`irqs_disabled`、M3、L1SS 或 CLKREQ 中的哪一项阻止交接。
 
 - 启动 233 的 MC0 单变量实验仅加入 `icc_bcm_voter.vermeer_allow_mc0_idle=1`，保留 SH0、SN0、CN0 最低票。约 54.229 秒实际休眠中未复位，`K70RPMH` 确认 MC0 消失而另外三项保留；AOSD/CXSD/DDR 及四个 DDR LPM 仍为零，说明 MC0 不是唯一阻塞项。实验配置已恢复，未提交。
