@@ -1008,10 +1008,13 @@ struct dwc3_scratchpad_array {
  *				need to be passed on to glue layer
  * @pre_set_role: Notify glue of role switch notifications
  * @pre_run_stop: Notify run stop enable/disable information to glue
+ * @gadget_suspended: System sleep only, after gadget IRQ drain and before
+ *	PHY shutdown. The callback runs in process context and may sleep.
  */
 struct dwc3_glue_ops {
 	void	(*pre_set_role)(struct dwc3 *dwc, enum usb_role role);
 	void	(*pre_run_stop)(struct dwc3 *dwc, bool is_on);
+	void	(*gadget_suspended)(struct dwc3 *dwc);
 };
 
 /**

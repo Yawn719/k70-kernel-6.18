@@ -142,3 +142,15 @@ int main(void)
         ])
         self.assertEqual(totals['ddr'], (1, 0, 0, 19200))
         self.assertEqual(stats, dict(lpmd4_windows=1, lpmd4_entries=2, lpmd4_ticks=5))
+
+    def test_usb_readback_and_apss_rollback(self):
+        ok = 'K70USB: unplug role=0 hs_valid=0 ss_present=0 l2=1'
+        timeout = 'K70USB: unplug role=2 hs_valid=0 ss_present=0 l2=0'
+        (_, _, totals), stats = analyze([
+            'K70PM(pre_suspend): apss=7/132899ms ddr=0/0ms counter=19200',
+            'K70USB: released unplugged gadget VBUS for s2idle',
+            ok, timeout, 'port-1 HS-PHY not in L2',
+            'K70PM(post_suspend): apss=8/76237ms ddr=0/0ms counter=38400',
+        ])
+        self.assertEqual(stats, {ok: 1, timeout: 1, 'invalid apss': 1, 'usb_l2_warnings': 1})
+        self.assertEqual(totals, {'ddr': (1, 0, 0, 19200)})

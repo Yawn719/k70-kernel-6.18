@@ -10,6 +10,16 @@
 
 ### 尚未提交
 
+- 启动 229 的拔线窗口约 185 秒，其中成功 s2idle 一次共 76.232 秒，由电源键唤醒；没有新的重启。旧版四项 DDR 独立统计已出现在 `K70PM`，但计数和时长均为零。`K70RPMH` 显示四个 BCM 仍为 `X=0 Y=1`，说明上一轮永久保护仍阻止休眠票下降。元数据未保留，不能据此核对上一轮 PM 落盘内容。
+- 对照小米 13 [BCM voter](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/interconnect/qcom/bcm-voter.c) 与 [接口同步流程](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/interconnect/qcom/icc-rpmh.c)，补齐启动期间对 keepalive 和 MM0 early keepalive 的统一睡眠票，在 14 个 qnoc 提供者全部 `sync_state` 后清除 init 并重新提交。移除永久 MC0、SH0、SN0、CN0 保护。该实现保留 ACK 在非 Vermeer 目标上的行为，尚未实机验证。
+- DDR 模式表仍按固件目录读取，但 SM8550 需要 QMP `freqsync` 才更新时长。参考小米 13 [统计驱动](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/soc/qcom/soc_sleep_stats.c)，在挂起准备和恢复后的阻塞通知上下文中发送刷新请求并报告失败。
+
+- OS4.0.2.0.XNKCNXM、A 槽、内核 `6.18.68-android17-6-4k-vermeer-kiwiref`，启动计数 229。电池历史中拔线约 185 秒，期间未见再次启动。休眠成功一次 76.232 秒，由电源键唤醒，另一次被 eventpoll 中止。内核日志起点约 3.31 秒，未保留启动初期的 PM 页和 AOSS 解析信息，不能确认旧记录恢复。APSS 累计毫秒数回退，该窗口不计算驻留率。
+- 三个 SoC 域和 DDR 模式 11、d0、d3、d4 均无增长。MC0、SH0、SN0、CN0 均为 X=0、Y=1，XO 仅见 PCIe 0 的 AUX、PHY RCHNG、CLKREF。对照小米 13 [PCIe 驱动](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/pci/controller/pci-msm.c)，该镜像的 Kiwi ECAM 后端未启用 DRV 接管，仍保留链路时钟；当时的互连移植也仍使用永久最低保护。
+- gadget 停止成功后出现 `HS-PHY not in L2`，未见原 VBUS 释放标记。K70 设备树运行时禁用 SUSPHY 与 ENBLSLPM，旧处理发生在核心退出后。参照小米 13 [DWC3 挂起流程](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/usb/dwc3/dwc3-msm-core.c)，增加 PHY 断电前的可选回调、离线在位信号回读和有界 L2 等待。新增首次挂起时 PM 页回读与上轮记录摘要。尚未实机验证，无法将此前的重启归因于 USB。
+
+### 拔线在位信号与 DDR 模式统计（`e6561e397682`）
+
 - OS4.0.2.0.XNKCNXM、A 槽、内核 `6.18.68-android17-6-4k-vermeer-kiwiref`。启动 227、228 都由 init 成功启动 CDSP，两次 K70AOSS 目录均通过校验，休眠表为 `0x48`，DDR 模式表为 `0xb8`。启动 227 前 61 秒和启动 228 前 264 秒未观察到 `sleep_statsi.c:532`。
 - 用户确认拔线后、接线前自动重启。启动计数由 227 增至 228，系统原因仅为 reboot。PM 页头匹配，但旧环为空，两个槽均无有效阶段，pstore 无可读记录。无法判定重启阶段或拔线时的计数。新增页头附近的镜像记录，保留三个域最近的累计次数，独立校验计数与阶段。
 - 启动 228 接电时，系统休眠成功 6 次、失败 6 次，累计休眠 133.877 秒。7 对快照覆盖 135.97 秒，APSS 驻留率 98.43%，三个域均无增长。6 份休眠投票中 MC0、SH0 均为 X=57、Y=666，CN0 为 X=0、Y=1，USB 和 PCIe 保留 XO 引用。对照小米 13 [统计驱动](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/soc/qcom/soc_sleep_stats.c)，补充独立 DDR 低功耗记录与投票分布。接电数据不能代替拔线窗口。

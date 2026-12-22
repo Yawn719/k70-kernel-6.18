@@ -67,6 +67,9 @@ struct vermeer_pm_record {
 
 static_assert(sizeof(struct vermeer_pm_record) <= 64 - 16);
 
+static struct vermeer_pm_record previous;
+static bool previous_counts;
+static int pm_readback;
 static u32 pm_sequence;
 static u32 pm_aosd, pm_cxsd, pm_ddr;
 static bool pm_have_counts;
@@ -128,6 +131,18 @@ void vermeer_pm_save(void __iomem *page, u32 phase)
 	 * This dedicated page has no ring payload writers or ECC.
 	 */
 	vermeer_pm_commit(page + 16, &rec);
+
+	/* Verify the first PM write with counters, not the empty boot marker. */
+	if (!pm_readback && pm_have_counts && phase) {
+		struct vermeer_pm_record copy;
+
+		rec.magic = VERMEER_PM_MAGIC;
+		memcpy_fromio(&copy, slot, sizeof(copy));
+		pm_readback = memcmp(&copy, &rec, sizeof(rec)) ? -1 : 1;
+		memcpy_fromio(&copy, page + 16, sizeof(copy));
+		if (memcmp(&copy, &rec, sizeof(rec)))
+			pm_readback = -1;
+	}
 }
 
 bool vermeer_pm_previous(void __iomem *page, u32 limit, u32 *phase, u32 *seconds)
@@ -156,7 +171,10 @@ bool vermeer_pm_previous(void __iomem *page, u32 limit, u32 *phase, u32 *seconds
 	/* Retire all old slots before starting a new sequence. */
 	wmb();
 	pm_sequence = 0;
-	if (found && best.check == ~best.check_inv && best.check == vermeer_pm_check(&best))
+	previous = best;
+	previous_counts = found && best.check == ~best.check_inv &&
+			  best.check == vermeer_pm_check(&best);
+	if (previous_counts)
 		pr_info("K70STORE previous snapshot aosd=%u cxsd=%u ddr=%u\n",
 			best.aosd, best.cxsd, best.ddr);
 	return found;
@@ -172,6 +190,13 @@ static void vermeer_suspend_resume(void *unused, const char *action,
 /* Clock and SMEM snapshots need process context, outside the tracepoint. */
 static int vermeer_prepare_late(void)
 {
+	/* Early boot output often rolls off before ADB reconnects. */
+	pr_info_once("K70STORE readback=%d previous=%d phase_code=%u uptime=%us\n",
+		     pm_readback, previous.magic == VERMEER_PM_MAGIC,
+		     previous.phase, previous.seconds);
+	if (previous_counts)
+		pr_info_once("K70STORE retained aosd=%u cxsd=%u ddr=%u\n",
+			     previous.aosd, previous.cxsd, previous.ddr);
 	vermeer_xo_s2idle(true);
 	vermeer_dsp_s2idle(true);
 	return 0;

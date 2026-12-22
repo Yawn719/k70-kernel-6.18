@@ -60,6 +60,8 @@ def summarize(lines, modes=None):
             # Ignore resets and torn samples. The firmware totals are rounded
             # down to milliseconds separately at each end of the window.
             if entries < 0 or ms < 0 or ms * TICKS_PER_MS > elapsed + TICKS_PER_MS:
+                if modes is not None:
+                    modes[f'invalid {name}'] += 1
                 continue
             n, count, sleep, ticks = totals.get(name, (0, 0, 0, 0))
             totals[name] = n + 1, count + entries, sleep + ms, ticks + elapsed
@@ -87,6 +89,12 @@ def analyze(lines):
                         stats[name + '_nonzero'] += 1
                         x, y = (cmd >> 14) & 0x3fff, cmd & 0x3fff
                         stats[f'vote {name} X={x} Y={y}'] += 1
+            elif 'K70USB: unplug ' in line:
+                result = re.search(r'K70USB: unplug role=\d+ hs_valid=[01] ss_present=[01] l2=[01]\b', line)
+                if result:
+                    stats[result[0]] += 1
+            elif 'HS-PHY not in L2' in line:
+                stats['usb_l2_warnings'] += 1
             elif 'K70XO:' in line:
                 ref = re.search(r'K70XO: (\S+) direct=(\d+) boot_hold=(\d+)', line)
                 if ref:
@@ -102,7 +110,7 @@ def main():
           f"rpmh_samples={stats['rpmh_samples']} MC0_nonzero={stats['MC0_nonzero']} "
           f"SH0_nonzero={stats['SH0_nonzero']}")
     for key in sorted(stats):
-        if key.startswith(('vote ', 'K70XO:')):
+        if key.startswith(('vote ', 'K70XO:', 'K70USB:', 'invalid ', 'usb_l2_warnings')):
             print(f'{key} samples={stats[key]}')
     for mode in sorted(k.removesuffix('_windows') for k in stats if k.startswith('lpm') and k.endswith('_windows')):
         print(f"{mode} windows={stats[mode + '_windows']} entries={stats[mode + '_entries']} "

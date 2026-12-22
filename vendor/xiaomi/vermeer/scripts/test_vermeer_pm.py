@@ -46,11 +46,13 @@ int main(void)
     vermeer_pm_counts(1, 2, 3);
     seconds_now = 233;
     vermeer_pm_save(page, 17);
+    assert(pm_readback == 1);
     seconds_now++;
     vermeer_pm_save(page, 16);
     memset(page, 0xff, 128); /* damaged legacy ring cursors */
     assert(vermeer_pm_previous(page, 28, &code, &seconds));
     assert(code == 16 && seconds == 234 && reports == 1);
+    assert(previous_counts && previous.ddr == 3);
     assert(!vermeer_pm_previous(page, 28, &code, &seconds));
 
     vermeer_pm_save(page, 17);
@@ -77,7 +79,7 @@ int main(void)
     odd->ddr ^= 1;
     reports = 0;
     assert(vermeer_pm_previous(page, 28, &code, &seconds) && code == 17);
-    assert(!reports);
+    assert(!reports && !previous_counts);
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,9 +172,14 @@ int main(void)
         source = (ROOT / 'drivers/usb/dwc3/dwc3-qcom.c').read_text()
         start = source.index('static int dwc3_qcom_usb_online(')
         online = source[start:source.index('\n}', start) + 2]
-        start = source.index('if (IS_ENABLED(CONFIG_XIAOMI_VERMEER)', source.index(
-            'static int dwc3_qcom_pm_suspend('))
-        gate = source[start:source.index('ret = dwc3_qcom_suspend(', start)]
+        start = source.index('static void dwc3_qcom_gadget_suspended(')
+        gate = source[start:source.index('\n}', start) + 2]
+        core = (ROOT / 'drivers/usb/dwc3/core.c').read_text()
+        call = core.index('dwc->glue_ops->gadget_suspended(dwc)')
+        self.assertLess(core.index('synchronize_irq(dwc->irq_gadget);',
+                                   core.index('static int dwc3_suspend_common')), call)
+        self.assertLess(call, core.index('dwc3_core_exit(dwc);',
+                                         core.index('static int dwc3_suspend_common')))
         test = r"""
 #include <assert.h>
 #include <errno.h>
@@ -198,24 +205,44 @@ static int power_supply_get_property(struct power_supply *s, int prop,
 #define IS_ENABLED(x) 1
 #define of_machine_is_compatible(x) vermeer
 #define PM_SUSPEND_TO_IDLE 1
-#define USB_ROLE_DEVICE 2
+#define USB_ROLE_HOST 1
 #define DWC3_GCTL_PRTCAP_DEVICE 2
 #define UTMI_OTG_VBUS_VALID 1
 #define LANE0_PWR_PRESENT 2
+#define DWC3_GUSB2PHYCFG_ENBLSLPM 4
+#define DWC3_GUSB2PHYCFG_SUSPHY 8
+#define PWR_EVNT_LPM_IN_L2_MASK 1
+#define PWR_EVNT_LPM_OUT_L2_MASK 2
+#define __iomem
+typedef unsigned int u32;
+struct dwc3 { int current_dr_role, num_usb2_ports; };
+struct dwc3_qcom { bool is_suspended; int current_role, num_ports; void *qscratch_base; };
+static struct dwc3_qcom q;
+static int pm_suspend_target_state, event, pwr_evnt_irq_stat_reg[1];
+#define to_dwc3_qcom(d) (&q)
 #define dwc3_qcom_clrbits(base,reg,bits) (writes |= (bits))
-#define dev_info_once(...) ((void)0)
-""" + online + r"""
-static void check(int pm_suspend_target_state, bool asleep, int role, int core, int expected)
+#define dwc3_qcom_setbits(base,reg,bits) (writes |= (bits))
+#define writel(v,p) (*(int *)(p) = (v))
+#define readl(p) 0
+#define readl_poll_timeout(p,v,cond,delay,limit) \
+    (assert(*(int *)(p) == 3 && writes == 15 && limit == 5000), (v) = 1, (cond) ? 0 : -1)
+#define dev_info_ratelimited(dev,fmt,...) ((void)printf(fmt, __VA_ARGS__))
+#include <stdio.h>
+""" + online + gate + r"""
+static void check(int state, bool asleep, int role, int core, int expected)
 {
-    struct { bool is_suspended; int current_role; } q = {asleep, role}, *qcom = &q;
-    struct { int current_dr_role; } d = {core}, *dwc = &d;
-    writes = 0;
-""" + gate + r"""
+    struct dwc3 dwc = {core, 1};
+    q = (struct dwc3_qcom){asleep, role, 1, &event};
+    pm_suspend_target_state = state;
+    event = writes = 0;
+    dwc3_qcom_gadget_suspended(&dwc);
+    assert(event == (expected ? 3 : 0));
     assert(writes == expected && refs == 0);
 }
 int main(void)
 {
-    check(1, false, 2, 2, 3);
+    check(1, false, 2, 2, 15);
+    check(1, false, 0, 2, 15);
     check(1, true, 2, 2, 0);
     check(1, false, 1, 2, 0);
     check(1, false, 2, 1, 0);

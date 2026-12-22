@@ -364,7 +364,19 @@ static void k70_log_qcom_stats(const char *tag)
 {
 	char buf[640] = "";
 	int pos = 0;
+	int ret;
 	size_t i;
+
+	/*
+	 * SM8550 leaves DDR duration fields stale until AOP services this
+	 * request. PM notifiers run in blocking process context; skip the
+	 * probe message so boot does not depend on an AOP round trip.
+	 */
+	if (k70_ddr_modes && qcom_stats_qmp && strcmp(tag, "probe")) {
+		ret = qmp_send(qcom_stats_qmp, "{class: ddr, action: freqsync}");
+		if (ret)
+			pr_warn_ratelimited("K70DDR: %s freqsync rc=%d\n", tag, ret);
+	}
 
 	if (k70_soc_stats) {
 		u32 counts[3];
@@ -409,8 +421,7 @@ static void k70_log_qcom_stats(const char *tag)
 	}
 	/*
 	 * Kalama exposes up to four DDR low-power modes independently of
-	 * the SoC "ddr" record. Read only the resident LPM counters here.
-	 * A frequency sync would send a QMP request in the PM path.
+	 * the SoC "ddr" record. The freqsync above refreshes their duration.
 	 */
 	if (k70_ddr_modes && readl(k70_ddr_modes) == DDR_STATS_MAGIC_KEY) {
 		u32 n = readl(k70_ddr_modes + DDR_STATS_NUM_MODES_ADDR);

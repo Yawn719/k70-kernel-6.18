@@ -628,9 +628,66 @@ static void dwc3_qcom_run_stop_notifier(struct dwc3 *dwc, bool is_on)
 	pm_runtime_mark_last_busy(qcom->dev);
 }
 
+/* A failed PMIC read is not evidence of a cable disconnect. */
+static int dwc3_qcom_usb_online(void)
+{
+	union power_supply_propval online;
+	struct power_supply *usb;
+	int ret;
+
+	usb = power_supply_get_by_name("usb");
+	if (!usb)
+		return -ENODEV;
+	ret = power_supply_get_property(usb, POWER_SUPPLY_PROP_ONLINE, &online);
+	power_supply_put(usb);
+
+	return ret ? ret : !!online.intval;
+}
+
+static void dwc3_qcom_gadget_suspended(struct dwc3 *dwc)
+{
+	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+	void __iomem *events;
+	u32 val, hs, ss;
+	int online, ret;
+
+	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) ||
+	    pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
+	    !of_machine_is_compatible("xiaomi,vermeer") ||
+	    qcom->is_suspended || qcom->current_role == USB_ROLE_HOST ||
+	    dwc->current_dr_role != DWC3_GCTL_PRTCAP_DEVICE ||
+	    !dwc->num_usb2_ports || !qcom->num_ports)
+		return;
+
+	/* UCSI may already report NONE while the stopped core is a gadget. */
+	online = dwc3_qcom_usb_online();
+	if (online) {
+		dev_info_ratelimited(qcom->dev, "K70USB: keep VBUS role=%d online=%d\n",
+				     qcom->current_role, online);
+		return;
+	}
+
+	/* Keep the active-mode PHY quirks until RUN_STOP has completed. */
+	events = qcom->qscratch_base + pwr_evnt_irq_stat_reg[0];
+	writel(PWR_EVNT_LPM_IN_L2_MASK | PWR_EVNT_LPM_OUT_L2_MASK, events);
+	dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL, UTMI_OTG_VBUS_VALID);
+	dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_SS_PHY_CTRL, LANE0_PWR_PRESENT);
+	dwc3_qcom_setbits(dwc->regs, DWC3_GUSB2PHYCFG(0) - DWC3_GLOBALS_REGS_START,
+			  DWC3_GUSB2PHYCFG_ENBLSLPM | DWC3_GUSB2PHYCFG_SUSPHY);
+
+	/* Leave the event for dwc3_qcom_suspend(). Core init restores quirks. */
+	ret = readl_poll_timeout(events, val, val & PWR_EVNT_LPM_IN_L2_MASK, 50, 5000);
+	hs = readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
+	ss = readl(qcom->qscratch_base + QSCRATCH_SS_PHY_CTRL);
+	dev_info_ratelimited(qcom->dev, "K70USB: unplug role=%d hs_valid=%d ss_present=%d l2=%d\n",
+			     qcom->current_role, !!(hs & UTMI_OTG_VBUS_VALID),
+			     !!(ss & LANE0_PWR_PRESENT), !ret);
+}
+
 struct dwc3_glue_ops dwc3_qcom_glue_ops = {
 	.pre_set_role	= dwc3_qcom_set_role_notifier,
 	.pre_run_stop	= dwc3_qcom_run_stop_notifier,
+	.gadget_suspended = dwc3_qcom_gadget_suspended,
 };
 
 static void dwc3_qcom_check_session(struct work_struct *work);
@@ -786,22 +843,6 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 	pm_runtime_put_noidle(qcom->dev);
 }
 
-/* A failed PMIC read is not evidence of a cable disconnect. */
-static int dwc3_qcom_usb_online(void)
-{
-	union power_supply_propval online;
-	struct power_supply *usb;
-	int ret;
-
-	usb = power_supply_get_by_name("usb");
-	if (!usb)
-		return -ENODEV;
-	ret = power_supply_get_property(usb, POWER_SUPPLY_PROP_ONLINE, &online);
-	power_supply_put(usb);
-
-	return ret ? ret : !!online.intval;
-}
-
 static bool dwc3_qcom_vermeer_usb_session(struct dwc3 *dwc);
 
 static int dwc3_qcom_pm_suspend(struct device *dev)
@@ -831,24 +872,6 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
 	ret = dwc3_pm_suspend(&qcom->dwc);
 	if (ret)
 		return ret;
-
-	/*
-	 * The forced session can outlive the cable. Once the gadget has
-	 * stopped, drop both presence bits while QSCRATCH is still powered.
-	 * Resume restores the override before restarting the device core.
-	 */
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
-	    pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
-	    of_machine_is_compatible("xiaomi,vermeer") &&
-	    !qcom->is_suspended && qcom->current_role == USB_ROLE_DEVICE &&
-	    dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE &&
-	    dwc3_qcom_usb_online() == 0) {
-		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL,
-				  UTMI_OTG_VBUS_VALID);
-		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_SS_PHY_CTRL,
-				  LANE0_PWR_PRESENT);
-		dev_info_once(dev, "K70USB: released unplugged gadget VBUS for s2idle\n");
-	}
 
 	ret = dwc3_qcom_suspend(qcom, wakeup);
 	if (ret)

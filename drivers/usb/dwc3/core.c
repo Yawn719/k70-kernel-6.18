@@ -2487,6 +2487,8 @@ static int dwc3_suspend_common(struct dwc3 *dwc, pm_message_t msg)
 		if (ret)
 			return ret;
 		synchronize_irq(dwc->irq_gadget);
+		if (!PMSG_IS_AUTO(msg) && dwc->glue_ops && dwc->glue_ops->gadget_suspended)
+			dwc->glue_ops->gadget_suspended(dwc);
 		dwc3_core_exit(dwc);
 		break;
 	case DWC3_GCTL_PRTCAP_HOST:
