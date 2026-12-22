@@ -291,7 +291,7 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 
 CNSS2 报告 WoW Entry 后，RC0 在 s2idle 中尝试把 `AUX`、`RCHNG`、`PIPE` 和 `CLKREF` 交接给 LPASS 的 `pcie_drv` 服务。第一次符合条件的休眠执行握手，之后才实际停用 AP 时钟；检查 `DRV handshake mode`、`DRV RC0 handed to LPASS` 和 `DRV RC0 reclaim`。若通道缺失、CLKREQ 仍被占用、存在待处理唤醒或协议失败，保留 AP 时钟并在本次开机内停止继续交接。L1SS 是否已进入会记录在诊断行中，但不再作为交接前置条件；小米 13 的顺序是先发送 DRV_ENABLE，再释放 AP 时钟并发送 ENABLE_L1SS_SLEEP。该命令的 L1SS 超时由 `qcom,drv-l1ss-timeout-us` 按微秒配置，缺省为 100000 微秒，发送时换算为毫秒。`K70PCIE: s2idle` 列出 PCIe 侧条件，`K70PCIE: skip` 列出 irq、mode、channel、M3、wakeup、L1SS 和 CLKREQ 状态。成功交接时 `K70XO` 中的 PCIe 引用应消失，`DRV reclaim` 必须恢复时钟后才能进行 DBI 访问。
 
-启动同步完成后，Vermeer 继续保留 CN0、MC0、SH0、SN0 的最低睡眠票。实机验证，完全释放这些票后会在拔线待机中再次复位，因此当前版本优先保留稳定保护；`K70RPMH(in_susp#...)` 中看到这四个 BCM 的非零票属于预期。有效 USB、存储或其他客户端仍按真实带宽保留请求。
+Vermeer 按小米 13 的 Kalama 流程完成互连启动交接。全部 qnoc 提供者探测期间，QUP0、QUP1、QUP2、MC0、SH0、SN0、CN0 和 MM0 early keepalive 在 AMC、WAKE、SLEEP 三个桶都保留启动票。14 个 qnoc 提供者全部同步后，驱动清除启动票并重新提交当前请求，检查 `K70SYNC: icc_sync_state ALL 14 providers synced` 和 `K70ICC: boot vote handoff after 14 qnoc providers`。交接完成后，keepalive 资源仅在 AMC 和 WAKE 保留 1，SLEEP 由有效 USB、存储或其他客户端请求决定；MM0 early keepalive 随即退出。
 
 Kiwi 运行期进入 RDDM 后，恢复流程会关闭 MHI 和 PCIe 链路。Vermeer 在设置链路 DOWN 前先回收可能交给 LPASS 的 RC0 时钟，再关闭主机控制器和 PHY，并保持 PERST，通过 WLAN 的 pwrseq 目标断电 100 毫秒后重新上电，随后执行完整 RC0 主机初始化和核心复位，重新配置根端口并启动、等待 LTSSM 恢复，最后允许 MHI 重新上电。共享 BT 电源由 pwrseq 引用计数保护，WLAN 恢复不会关闭仍被蓝牙使用的供电。Kiwi 一次只接受一个待处理恢复事件，原崩溃产生的重复 RDDM 事件会被合并，避免误中止已进入 Mission mode 的 MHI 重启。检查 `K70PCIE: Kiwi WLAN power cycled`、`K70PCIE: Kiwi endpoint reset over PERST`、`Kiwi MHI restarted, waiting for firmware ready`、`Kiwi recovery completed after host reinit` 和 `K70PCIE: Kiwi PERST recovery failed`，失败时会同时打印 LTSSM 与链路状态。恢复状态未结束前，CNSS2 的挂起回调返回 `-EAGAIN`，恢复结束后系统重新发起休眠。WLAN 主机模块未启用时，cfg80211 的挂起和恢复回调都直接成功，恢复失败后留下的关闭 WLAN 不会继续阻断整机休眠。
 
@@ -301,7 +301,7 @@ Kiwi 运行期进入 RDDM 后，恢复流程会关闭 MHI 和 PCIe 链路。Verm
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。脚本用 `invalid apss` 等标记列出因回退或时长越界而排除的样本数。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 
-核对启动日志 `K70AOSS` 中的休眠表和 DDR 模式表偏移及来源。`firmware` 表示目录指向的记录通过校验，`default` 表示使用固定偏移，不能仅根据启动时的零值判定休眠失败。域名正常但计数不增长时，检查 `K70XO` 时钟引用和 `K70RPMH(in_susp#...)` 的休眠投票。脚本中的 `MC0_nonzero`、`SH0_nonzero` 只统计有效且非零的投票，`rpmh_samples` 为可见的休眠快照数。USB 数据会话会保留互连投票，需与拔线窗口分开比较。脚本按资源列出 `vote` 的 X、Y 原始值和出现次数，按时钟汇总 `K70XO` 的直接引用。当前稳定保护下，空闲 MC0、SH0、SN0 和 CN0 会继续显示非零票；只有显式移除该保护后，非零票才代表仍有客户端请求。日志中缺少某项表示没有可见的非零睡眠命令，需与客户端请求一起判断。
+核对启动日志 `K70AOSS` 中的休眠表和 DDR 模式表偏移及来源。`firmware` 表示目录指向的记录通过校验，`default` 表示使用固定偏移，不能仅根据启动时的零值判定休眠失败。域名正常但计数不增长时，检查 `K70XO` 时钟引用和 `K70RPMH(in_susp#...)` 的休眠投票。脚本中的 `MC0_nonzero`、`SH0_nonzero` 只统计有效且非零的投票，`rpmh_samples` 为可见的休眠快照数。USB 数据会话会保留互连投票，需与拔线窗口分开比较。脚本按资源列出 `vote` 的 X、Y 原始值和出现次数，按时钟汇总 `K70XO` 的直接引用。完成启动交接后，空闲 MC0、SH0、SN0 和 CN0 的 SLEEP 票应为零；若非零，结合客户端请求排查。日志中缺少某项表示没有可见的非零睡眠命令。
 
 `K70PM` 中的 `ddr` 来自 SoC 休眠表。`lpmXX` 单独读取 DDR 模式表前四项中的低功耗记录，XX 为十六进制模式编号。挂起准备和恢复后的快照前，驱动在阻塞的 PM 通知上下文中发送 `{class: ddr, action: freqsync}`，刷新 SM8550 固件中的 DDR 时长。若日志出现 `K70DDR: ... freqsync rc=`，该次 LPM 时长可能仍是上次同步值。脚本汇总进入次数和原始 ticks，不再自行发送 QMP。缺项、模式编号重复或计数回退时跳过该模式的当前窗口。
 

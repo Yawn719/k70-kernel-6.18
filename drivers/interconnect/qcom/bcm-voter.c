@@ -19,27 +19,6 @@
 static LIST_HEAD(bcm_voters);
 static DEFINE_MUTEX(bcm_voter_lock);
 
-/* Boot-only: never change a cached BCM vote mid-transition. */
-static bool vermeer_allow_mc0_idle;
-module_param_named(vermeer_allow_mc0_idle, vermeer_allow_mc0_idle, bool, 0444);
-MODULE_PARM_DESC(vermeer_allow_mc0_idle,
-		 "Allow an idle Vermeer MC0 sleep vote to reach zero");
-
-static bool vermeer_allow_sh0_idle;
-module_param_named(vermeer_allow_sh0_idle, vermeer_allow_sh0_idle, bool, 0444);
-MODULE_PARM_DESC(vermeer_allow_sh0_idle,
-		 "Allow an idle Vermeer SH0 sleep vote to reach zero");
-
-static bool vermeer_allow_cn0_idle;
-module_param_named(vermeer_allow_cn0_idle, vermeer_allow_cn0_idle, bool, 0444);
-MODULE_PARM_DESC(vermeer_allow_cn0_idle,
-		 "Allow an idle Vermeer CN0 sleep vote to reach zero");
-
-static bool vermeer_allow_sn0_idle;
-module_param_named(vermeer_allow_sn0_idle, vermeer_allow_sn0_idle, bool, 0444);
-MODULE_PARM_DESC(vermeer_allow_sn0_idle,
-		 "Allow an idle Vermeer SN0 sleep vote only with MC0 floor");
-
 /**
  * struct bcm_voter - Bus Clock Manager voter
  * @dev: reference to the device that communicates with the BCM
@@ -48,7 +27,8 @@ MODULE_PARM_DESC(vermeer_allow_sn0_idle,
  * @commit_list: list containing bcms to be committed to hardware
  * @ws_list: list containing bcms that have different wake/sleep votes
  * @voter_node: list of bcm voters
- * @vermeer: apply Vermeer sleep vote floors
+ * @vermeer: use the Vermeer boot vote handoff
+ * @init: keep boot sleep votes until all qnoc providers sync
  * @tcs_wait: mask for which buckets require TCS completion
  */
 struct bcm_voter {
@@ -59,6 +39,7 @@ struct bcm_voter {
 	struct list_head ws_list;
 	struct list_head voter_node;
 	bool vermeer;
+	bool init;
 	u32 tcs_wait;
 };
 
@@ -81,8 +62,8 @@ static u64 bcm_div(u64 num, u32 base)
 	return num;
 }
 
-/* BCMs with enable_mask use one-hot-encoding for on/off signaling */
-static void bcm_aggregate_mask(struct qcom_icc_bcm *bcm)
+/* BCMs with enable_mask use one-hot-encoding for on/off signaling. */
+static void bcm_aggregate_mask(struct qcom_icc_bcm *bcm, bool apply_keepalive)
 {
 	struct qcom_icc_node *node;
 	int bucket, i;
@@ -103,7 +84,7 @@ static void bcm_aggregate_mask(struct qcom_icc_bcm *bcm)
 		}
 	}
 
-	if (bcm->keepalive) {
+	if (apply_keepalive && bcm->keepalive) {
 		bcm->vote_x[QCOM_ICC_BUCKET_AMC] = bcm->enable_mask;
 		bcm->vote_x[QCOM_ICC_BUCKET_WAKE] = bcm->enable_mask;
 		bcm->vote_y[QCOM_ICC_BUCKET_AMC] = bcm->enable_mask;
@@ -111,7 +92,7 @@ static void bcm_aggregate_mask(struct qcom_icc_bcm *bcm)
 	}
 }
 
-static void bcm_aggregate(struct qcom_icc_bcm *bcm)
+static void bcm_aggregate(struct qcom_icc_bcm *bcm, bool apply_keepalive)
 {
 	struct qcom_icc_node *node;
 	size_t i, bucket;
@@ -138,8 +119,29 @@ static void bcm_aggregate(struct qcom_icc_bcm *bcm)
 		bcm->vote_y[bucket] = bcm_div(temp, bcm->aux_data.unit);
 	}
 
-	if (bcm->keepalive && bcm->vote_x[QCOM_ICC_BUCKET_AMC] == 0 &&
+	if (apply_keepalive && bcm->keepalive &&
+	    bcm->vote_x[QCOM_ICC_BUCKET_AMC] == 0 &&
 	    bcm->vote_y[QCOM_ICC_BUCKET_AMC] == 0) {
+		bcm->vote_x[QCOM_ICC_BUCKET_AMC] = 1;
+		bcm->vote_x[QCOM_ICC_BUCKET_WAKE] = 1;
+		bcm->vote_y[QCOM_ICC_BUCKET_AMC] = 1;
+		bcm->vote_y[QCOM_ICC_BUCKET_WAKE] = 1;
+	}
+}
+
+static void bcm_apply_vermeer_keepalive(struct bcm_voter *voter,
+					struct qcom_icc_bcm *bcm)
+{
+	if (voter->init && (bcm->keepalive || bcm->keepalive_early)) {
+		bcm->vote_x[QCOM_ICC_BUCKET_AMC] = 16000;
+		bcm->vote_x[QCOM_ICC_BUCKET_WAKE] = 16000;
+		bcm->vote_x[QCOM_ICC_BUCKET_SLEEP] = 16000;
+		bcm->vote_y[QCOM_ICC_BUCKET_AMC] = 16000;
+		bcm->vote_y[QCOM_ICC_BUCKET_WAKE] = 16000;
+		bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] = 16000;
+	} else if ((bcm->keepalive || bcm->keepalive_early) &&
+		   !bcm->vote_x[QCOM_ICC_BUCKET_AMC] &&
+		   !bcm->vote_y[QCOM_ICC_BUCKET_AMC]) {
 		bcm->vote_x[QCOM_ICC_BUCKET_AMC] = 1;
 		bcm->vote_x[QCOM_ICC_BUCKET_WAKE] = 1;
 		bcm->vote_y[QCOM_ICC_BUCKET_AMC] = 1;
@@ -309,33 +311,14 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 
 	mutex_lock(&voter->lock);
 	list_for_each_entry(bcm, &voter->commit_list, list) {
-		if (!bcm->enable_mask) {
-			bcm_aggregate(bcm);
-			/*
-			 * USB is the last sleep request on this path when
-			 * storage is idle. Keep a minimum peak through the
-			 * system NoC, LLCC and DDR after disconnect.
-			 */
-			if (voter->vermeer && bcm->keepalive &&
-			    !bcm->vote_x[QCOM_ICC_BUCKET_SLEEP] &&
-			    !bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] &&
-			    (((!vermeer_allow_sn0_idle || vermeer_allow_mc0_idle) &&
-			      !strcmp(bcm->name, "SN0")) ||
-			     (!vermeer_allow_sh0_idle && !strcmp(bcm->name, "SH0")) ||
-			     (!vermeer_allow_mc0_idle && !strcmp(bcm->name, "MC0"))))
-				bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] = 1;
-			continue;
-		}
+		if (bcm->enable_mask)
+			bcm_aggregate_mask(bcm, !voter->vermeer);
+		else
+			bcm_aggregate(bcm, !voter->vermeer);
 
-		bcm_aggregate_mask(bcm);
-		/*
-		 * Vermeer resets during suspend after ICC sync drops the
-		 * boot votes. Preserve only CN0's previous one-hot sleep
-		 * request (X=0, Y=mask), without pinning DDR bandwidth.
-		 */
-		if (voter->vermeer && !vermeer_allow_cn0_idle &&
-		    !strcmp(bcm->name, "CN0"))
-			bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] = bcm->enable_mask;
+		/* Match Kalama's handoff; other targets keep ACK's helpers. */
+		if (voter->vermeer)
+			bcm_apply_vermeer_keepalive(voter, bcm);
 	}
 
 	/*
@@ -360,10 +343,11 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 
 	ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
 			       cmds, commit_idx);
-	if (ret) {
+	if (ret && !(voter->vermeer && ret == -EBUSY)) {
 		pr_err("Error sending AMC RPMH requests (%d)\n", ret);
 		goto out;
 	}
+	ret = 0;
 
 	list_for_each_entry_safe(bcm, bcm_tmp, &voter->commit_list, list)
 		list_del_init(&bcm->list);
@@ -413,6 +397,17 @@ out:
 }
 EXPORT_SYMBOL_GPL(qcom_icc_bcm_voter_commit);
 
+void qcom_icc_bcm_voter_clear_init(struct bcm_voter *voter)
+{
+	if (!voter)
+		return;
+
+	mutex_lock(&voter->lock);
+	voter->init = false;
+	mutex_unlock(&voter->lock);
+}
+EXPORT_SYMBOL_GPL(qcom_icc_bcm_voter_clear_init);
+
 static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
@@ -424,7 +419,9 @@ static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
 
 	voter->dev = &pdev->dev;
 	voter->np = np;
-	voter->vermeer = of_machine_is_compatible("xiaomi,vermeer");
+	voter->vermeer = IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+			 of_machine_is_compatible("xiaomi,vermeer");
+	voter->init = true;
 
 	if (of_property_read_u32(np, "qcom,tcs-wait", &voter->tcs_wait))
 		voter->tcs_wait = QCOM_ICC_TAG_ACTIVE_ONLY;

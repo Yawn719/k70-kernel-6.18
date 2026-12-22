@@ -473,3 +473,172 @@ int main(void)
             subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
                            input=test, text=True, check=True)
             subprocess.run([exe], check=True)
+
+    def test_interconnect_boot_handoff(self):
+        voter = (ROOT / 'drivers/interconnect/qcom/bcm-voter.c').read_text()
+        rpmh = (ROOT / 'drivers/interconnect/qcom/icc-rpmh.c').read_text()
+        sm8550 = (ROOT / 'drivers/interconnect/qcom/sm8550.c').read_text()
+
+        self.assertNotIn('vermeer_allow_', voter)
+        self.assertIn('voter->init = true', voter)
+        self.assertIn('qcom_icc_bcm_voter_clear_init', voter)
+        self.assertIn('provider->get_bw = vermeer_icc_get_bw_stub', rpmh)
+        self.assertIn('void qcom_icc_rpmh_sync_state(struct device *dev)', rpmh)
+        self.assertIn('qcom_icc_bcm_voter_clear_init(qp->voter)', rpmh)
+        self.assertNotIn('if (!bcm->keepalive && !bcm->keepalive_early)', rpmh)
+        self.assertLess(rpmh.index('icc_sync_state(dev);'),
+                        rpmh.index('if (!vermeer_qnoc())'))
+        self.assertIn('.keepalive_early = true', sm8550)
+        self.assertIn('.sync_state = qcom_icc_rpmh_sync_state', sm8550)
+
+        div = voter[voter.index('static u64 bcm_div'):
+                    voter.index('/* BCMs with enable_mask')]
+        mask = voter[voter.index('static void bcm_aggregate_mask'):
+                     voter.index('\nstatic void bcm_aggregate(')]
+        aggregate = voter[voter.index('static void bcm_aggregate('):
+                          voter.index('\nstatic void bcm_apply_vermeer_keepalive(')]
+        keepalive = voter[voter.index('static void bcm_apply_vermeer_keepalive('):
+                          voter.index('\nstatic inline void tcs_cmd_gen')]
+        get_bw = rpmh[rpmh.index('static int vermeer_icc_get_bw_stub'):
+                      rpmh.index('\n}', rpmh.index('static int vermeer_icc_get_bw_stub')) + 2]
+        test = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint32_t u32;
+typedef uint16_t u16;
+typedef uint64_t u64;
+#define QCOM_ICC_NUM_BUCKETS 5
+#define QCOM_ICC_BUCKET_AMC 0
+#define QCOM_ICC_BUCKET_WAKE 1
+#define QCOM_ICC_BUCKET_SLEEP 2
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define do_div(n, b) ((n) /= (b))
+struct bcm_db { u32 unit; u16 width; };
+struct qcom_icc_node {
+    u64 sum_avg[QCOM_ICC_NUM_BUCKETS];
+    u64 max_peak[QCOM_ICC_NUM_BUCKETS];
+    u16 channels;
+    u16 buswidth;
+};
+struct qcom_icc_bcm {
+    bool keepalive;
+    bool keepalive_early;
+    u32 enable_mask;
+    u64 vote_scale;
+    u64 vote_x[QCOM_ICC_NUM_BUCKETS];
+    u64 vote_y[QCOM_ICC_NUM_BUCKETS];
+    struct bcm_db aux_data;
+    size_t num_nodes;
+    struct qcom_icc_node *nodes[1];
+};
+struct bcm_voter { bool init; };
+struct icc_node { int unused; };
+""" + div + '\n' + mask + '\n' + aggregate + '\n' + keepalive + '\n' + get_bw + r"""
+static void init_bcm(struct qcom_icc_bcm *bcm, struct qcom_icc_node *node)
+{
+    memset(bcm, 0, sizeof(*bcm));
+    memset(node, 0, sizeof(*node));
+    bcm->num_nodes = 1;
+    bcm->nodes[0] = node;
+    bcm->vote_scale = 1;
+    bcm->aux_data.width = 1;
+    bcm->aux_data.unit = 1;
+    node->buswidth = 1;
+    node->channels = 1;
+}
+
+static void votes(const struct qcom_icc_bcm *bcm, int bucket, u64 x, u64 y)
+{
+    assert(bcm->vote_x[bucket] == x);
+    assert(bcm->vote_y[bucket] == y);
+}
+
+int main(void)
+{
+    struct qcom_icc_node node;
+    struct qcom_icc_bcm bcm;
+    struct bcm_voter voter = { .init = true };
+    struct icc_node inode = {0};
+    u32 avg = 123, peak = 456;
+
+    assert(!vermeer_icc_get_bw_stub(&inode, &avg, &peak));
+    assert(!avg && !peak);
+
+    init_bcm(&bcm, &node);
+    bcm.keepalive = true;
+    bcm_aggregate(&bcm, false);
+    bcm_apply_vermeer_keepalive(&voter, &bcm);
+    votes(&bcm, QCOM_ICC_BUCKET_AMC, 16000, 16000);
+    votes(&bcm, QCOM_ICC_BUCKET_SLEEP, 16000, 16000);
+
+    voter.init = false;
+    memset(bcm.vote_x, 0, sizeof(bcm.vote_x));
+    memset(bcm.vote_y, 0, sizeof(bcm.vote_y));
+    bcm_aggregate(&bcm, false);
+    bcm_apply_vermeer_keepalive(&voter, &bcm);
+    votes(&bcm, QCOM_ICC_BUCKET_AMC, 1, 1);
+    votes(&bcm, QCOM_ICC_BUCKET_SLEEP, 0, 0);
+
+    node.sum_avg[QCOM_ICC_BUCKET_AMC] = 100;
+    node.max_peak[QCOM_ICC_BUCKET_AMC] = 200;
+    bcm_aggregate(&bcm, false);
+    bcm_apply_vermeer_keepalive(&voter, &bcm);
+    votes(&bcm, QCOM_ICC_BUCKET_AMC, 100, 200);
+
+    init_bcm(&bcm, &node);
+    bcm.keepalive_early = true;
+    bcm_aggregate(&bcm, false);
+    bcm_apply_vermeer_keepalive(&voter, &bcm);
+    votes(&bcm, QCOM_ICC_BUCKET_AMC, 1, 1);
+    bcm.keepalive_early = false;
+    memset(bcm.vote_x, 0, sizeof(bcm.vote_x));
+    memset(bcm.vote_y, 0, sizeof(bcm.vote_y));
+    bcm_aggregate(&bcm, false);
+    bcm_apply_vermeer_keepalive(&voter, &bcm);
+    votes(&bcm, QCOM_ICC_BUCKET_AMC, 0, 0);
+    votes(&bcm, QCOM_ICC_BUCKET_SLEEP, 0, 0);
+
+    init_bcm(&bcm, &node);
+    bcm.keepalive = true;
+    bcm.enable_mask = 1;
+    node.sum_avg[QCOM_ICC_BUCKET_AMC] = 1;
+    node.sum_avg[QCOM_ICC_BUCKET_WAKE] = 1;
+    bcm_aggregate_mask(&bcm, false);
+    bcm_apply_vermeer_keepalive(&voter, &bcm);
+    votes(&bcm, QCOM_ICC_BUCKET_AMC, 0, 1);
+    votes(&bcm, QCOM_ICC_BUCKET_WAKE, 0, 1);
+    votes(&bcm, QCOM_ICC_BUCKET_SLEEP, 0, 0);
+
+    memset(&node, 0, sizeof(node));
+    bcm_aggregate_mask(&bcm, false);
+    bcm_apply_vermeer_keepalive(&voter, &bcm);
+    votes(&bcm, QCOM_ICC_BUCKET_AMC, 1, 1);
+    votes(&bcm, QCOM_ICC_BUCKET_SLEEP, 0, 0);
+
+    voter.init = true;
+    bcm_aggregate_mask(&bcm, false);
+    bcm_apply_vermeer_keepalive(&voter, &bcm);
+    votes(&bcm, QCOM_ICC_BUCKET_AMC, 16000, 16000);
+    votes(&bcm, QCOM_ICC_BUCKET_SLEEP, 16000, 16000);
+
+    /* ACK behavior for non-Vermeer targets stays unchanged. */
+    voter.init = false;
+    node.sum_avg[QCOM_ICC_BUCKET_AMC] = 1;
+    bcm_aggregate_mask(&bcm, true);
+    votes(&bcm, QCOM_ICC_BUCKET_AMC, 1, 1);
+    memset(&node, 0, sizeof(node));
+    node.buswidth = node.channels = 1;
+    bcm_aggregate(&bcm, true);
+    votes(&bcm, QCOM_ICC_BUCKET_AMC, 1, 1);
+    votes(&bcm, QCOM_ICC_BUCKET_SLEEP, 0, 0);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'icc'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=test, text=True, check=True)
+            subprocess.run([exe], check=True)
