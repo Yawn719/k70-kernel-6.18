@@ -641,6 +641,7 @@ struct cnss_plat_data {
 	u32 recovery_count;
 	bool kiwi_recovery_used;
 	bool kiwi_restarting;
+	bool kiwi_recovery_pending;
 	u8 recovery_enabled;
 	u8 recovery_pcss_enabled;
 	u8 hds_enabled;

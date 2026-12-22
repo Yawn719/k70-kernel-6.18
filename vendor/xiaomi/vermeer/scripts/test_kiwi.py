@@ -126,6 +126,47 @@ int main(void)
 }
 """)
 
+    def test_kiwi_recovery_event_dedup(self):
+        src = (WLAN / 'platform/cnss2/main.c').read_text()
+        start = src.index('static bool cnss_kiwi_recovery_claim(')
+        end = src.index('static void cnss_kiwi_recovery_failed(', start)
+        helpers = src[start:end]
+        self.assertIn('cnss_kiwi_recovery_claim(plat_priv)',
+                      src[src.index('void cnss_schedule_recovery('):
+                          src.index('EXPORT_SYMBOL(cnss_schedule_recovery)')])
+        driver = src[src.index('static int cnss_driver_recovery_hdlr('):
+                     src.index('int cnss_self_recovery(')]
+        self.assertIn('cnss_kiwi_recovery_release(plat_priv);', driver)
+        run_c(r"""
+#include <assert.h>
+#include <stdbool.h>
+struct cnss_plat_data {
+    bool pwrseq_managed;
+    bool kiwi_recovery_pending;
+    int event_lock;
+};
+#define spin_lock_irqsave(lock, flags) ((void)(lock), (void)(flags))
+#define spin_unlock_irqrestore(lock, flags) ((void)(lock), (void)(flags))
+""" + helpers + r"""
+int main(void)
+{
+    struct cnss_plat_data p = {0};
+
+    assert(cnss_kiwi_recovery_claim(&p));
+    assert(cnss_kiwi_recovery_claim(&p));
+    assert(!p.kiwi_recovery_pending);
+    cnss_kiwi_recovery_release(&p);
+
+    p.pwrseq_managed = true;
+    assert(cnss_kiwi_recovery_claim(&p));
+    assert(p.kiwi_recovery_pending);
+    assert(!cnss_kiwi_recovery_claim(&p));
+    cnss_kiwi_recovery_release(&p);
+    assert(!p.kiwi_recovery_pending);
+    assert(cnss_kiwi_recovery_claim(&p));
+}
+""")
+
     def test_cfg80211_closed_resume(self):
         src = (WLAN / 'qcacld-3.0/core/hdd/src/wlan_hdd_power.c').read_text()
         start = src.index('int wlan_hdd_cfg80211_resume_wlan(')
@@ -716,6 +757,7 @@ int main(void) {
 #define clear_bit(b,p) (*(p) &= ~BIT(b))
 #define READ_ONCE(a) (a)
 #define cnss_pr_err(...)
+#define cnss_pr_info(...)
 #define cnss_pr_dbg(...)
 #define __pm_relax(ws) (++relaxed)
 #define complete_all(p) (++*(p))

@@ -1471,6 +1471,35 @@ static int cnss_cal_file_download_to_mem(struct cnss_plat_data *plat_priv,
 }
 
 /* CNSS driver events serialize FW_READY, crash and timeout handling. */
+static bool cnss_kiwi_recovery_claim(struct cnss_plat_data *plat_priv)
+{
+	unsigned long flags;
+	bool claimed = false;
+
+	if (!plat_priv || !plat_priv->pwrseq_managed)
+		return true;
+
+	spin_lock_irqsave(&plat_priv->event_lock, flags);
+	if (!plat_priv->kiwi_recovery_pending) {
+		plat_priv->kiwi_recovery_pending = true;
+		claimed = true;
+	}
+	spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+	return claimed;
+}
+
+static void cnss_kiwi_recovery_release(struct cnss_plat_data *plat_priv)
+{
+	unsigned long flags;
+
+	if (!plat_priv || !plat_priv->pwrseq_managed)
+		return;
+
+	spin_lock_irqsave(&plat_priv->event_lock, flags);
+	plat_priv->kiwi_recovery_pending = false;
+	spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+}
+
 static void cnss_kiwi_recovery_failed(struct cnss_plat_data *plat_priv,
 				      int error)
 {
@@ -3284,6 +3313,8 @@ void cnss_recovery_handler(struct cnss_plat_data *plat_priv)
 	}
 
 	ret = cnss_bus_dev_powerup(plat_priv);
+	if (!ret && plat_priv->kiwi_restarting)
+		cnss_pr_info("Kiwi MHI restarted, waiting for firmware ready\n");
 	if (ret) {
 		if (plat_priv->kiwi_restarting) {
 			cnss_kiwi_recovery_failed(plat_priv, ret);
@@ -3560,6 +3591,7 @@ static int cnss_driver_recovery_hdlr(struct cnss_plat_data *plat_priv,
 	ret = cnss_do_recovery(plat_priv, recovery_data->reason);
 
 out:
+	cnss_kiwi_recovery_release(plat_priv);
 	kfree(data);
 	return ret;
 }
@@ -3578,6 +3610,7 @@ void cnss_schedule_recovery(struct device *dev,
 	struct cnss_plat_data *plat_priv = cnss_bus_dev_to_plat_priv(dev);
 	struct cnss_recovery_data *data;
 	int gfp = GFP_KERNEL;
+	int ret;
 
 	if (!test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state))
 		cnss_bus_update_status(plat_priv, CNSS_FW_DOWN);
@@ -3588,17 +3621,29 @@ void cnss_schedule_recovery(struct device *dev,
 		return;
 	}
 
+	if (!cnss_kiwi_recovery_claim(plat_priv)) {
+		cnss_pr_info("Kiwi recovery already pending, ignore reason %d\n",
+			     reason);
+		return;
+	}
+
 	if (in_interrupt() || irqs_disabled())
 		gfp = GFP_ATOMIC;
 
 	data = kzalloc(sizeof(*data), gfp);
-	if (!data)
+	if (!data) {
+		cnss_kiwi_recovery_release(plat_priv);
 		return;
+	}
 
 	data->reason = reason;
-	cnss_driver_event_post(plat_priv,
-			       CNSS_DRIVER_EVENT_RECOVERY,
-			       0, data);
+	ret = cnss_driver_event_post(plat_priv,
+				     CNSS_DRIVER_EVENT_RECOVERY,
+				     0, data);
+	if (ret) {
+		cnss_kiwi_recovery_release(plat_priv);
+		kfree(data);
+	}
 }
 EXPORT_SYMBOL(cnss_schedule_recovery);
 
