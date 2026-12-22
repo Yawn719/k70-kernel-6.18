@@ -29,6 +29,7 @@
 #define DRV_ACK			0xa
 #define DRV_CMD			0xc
 #define DRV_TIMEOUT_MS		250
+#define DRV_L1SS_TIMEOUT_US	100000
 
 struct drv_header {
 	__le16 major, minor, id, seq, reply, size;
@@ -94,15 +95,24 @@ static int drv_rx(struct rpmsg_device *rpdev, void *data, int len, void *priv, u
 	return 0;
 }
 
+static u32 vermeer_drv_l1ss_timeout_ms(struct device *dev)
+{
+	u32 timeout_us = DRV_L1SS_TIMEOUT_US;
+
+	of_property_read_u32(dev->of_node, "qcom,drv-l1ss-timeout-us",
+			     &timeout_us);
+	return timeout_us / 1000;
+}
+
 /* RC0 only. The Kalama DT specifies the L1SS timeout in us, DRV uses ms. */
-static int drv_send(u32 cmd)
+static int drv_send(u32 cmd, u32 l1ss_timeout_ms)
 {
 	struct drv_request msg = {
 		.hdr.major = cpu_to_le16(1),
 		.hdr.id = cpu_to_le16(DRV_CMD),
 		.hdr.size = cpu_to_le16(sizeof(msg.payload)),
 		.payload[0] = cpu_to_le32(cmd),
-		.payload[2] = cpu_to_le32(cmd == DRV_SLEEP ? 5 : 0),
+		.payload[2] = cpu_to_le32(cmd == DRV_SLEEP ? l1ss_timeout_ms : 0),
 	};
 	unsigned long flags;
 	int ret, retry;
@@ -199,7 +209,7 @@ static int drv_reclaim(struct device *dev, void __iomem *parf)
 	u32 val;
 
 	lockdep_assert_held(&drv_lock);
-	err = fault ? -ENOTCONN : drv_send(DRV_WAKE);
+	err = fault ? -ENOTCONN : drv_send(DRV_WAKE, 0);
 	for (i = 0; i < ARRAY_SIZE(votes); i++) {
 		ret = clk_prepare_enable(votes[i]);
 		if (ret) {
@@ -222,7 +232,7 @@ static int drv_reclaim(struct device *dev, void __iomem *parf)
 		writel(val & ~CLKREQ_ENABLE, parf + PARF_CLKREQ_OVERRIDE);
 		writel(val & ~(CLKREQ_ENABLE | CLKREQ_VALUE), parf + PARF_CLKREQ_OVERRIDE);
 	}
-	ret = fault ? -ENOTCONN : drv_send(DRV_DISABLE);
+	ret = fault ? -ENOTCONN : drv_send(DRV_DISABLE, 0);
 	owner = NULL;
 	return err ?: ret;
 }
@@ -231,6 +241,7 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 			 struct phy *phy, struct clk *aux)
 {
 	unsigned int mode;
+	u32 l1ss_timeout_ms;
 	int i, ret, undo;
 	bool irq_disabled = irqs_disabled();
 	bool m3 = vermeer_wlan_in_system_sleep();
@@ -278,6 +289,7 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 	}
 
 	votes[0] = aux;
+	l1ss_timeout_ms = vermeer_drv_l1ss_timeout_ms(dev);
 	ret = vermeer_pcie_phy_clks(phy, &votes[1], &votes[2], &votes[3]);
 	if (ret) {
 		dev_warn(dev, "DRV PHY not ready: %d\n", ret);
@@ -285,14 +297,14 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 	}
 
 	/* All child noirq config traffic has finished. GLINK uses IRQF_NO_SUSPEND. */
-	ret = drv_send(DRV_ENABLE);
+	ret = drv_send(DRV_ENABLE, 0);
 	if (ret || mode == 1 || !vermeer_wlan_in_system_sleep() ||
 	    pm_wakeup_pending() ||
 	    (readl(parf + PARF_CLKREQ_OVERRIDE) & CLKREQ_ENABLE)) {
 		/* An ACK timeout does not prove the request was not received. */
 		undo = 0;
 		if (!ret || ret == -ETIMEDOUT)
-			undo = drv_send(DRV_DISABLE);
+			undo = drv_send(DRV_DISABLE, 0);
 		fault = ret || undo;
 		verified = !fault;
 		dev_info(dev, "DRV handshake mode=%u enable=%d disable=%d\n",
@@ -303,7 +315,7 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 	owner = dev;
 	for (i = ARRAY_SIZE(votes) - 1; i >= 0; i--)
 		clk_disable_unprepare(votes[i]);
-	ret = drv_send(DRV_SLEEP);
+	ret = drv_send(DRV_SLEEP, l1ss_timeout_ms);
 	if (ret) {
 		/* A failed suspend callback does not get a resume callback. */
 		undo = drv_reclaim(dev, parf);

@@ -15,6 +15,50 @@ class VermeerPM(unittest.TestCase):
         self.assertIn('mem_sleep_default=s2idle', cmdline)
         self.assertNotIn('icc_bcm_voter.vermeer_allow_', cmdline)
 
+    def test_pcie_drv_l1ss_timeout(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/pcie-qcom-vermeer.c').read_text()
+        start = src.index('static u32 vermeer_drv_l1ss_timeout_ms(')
+        helper = src[start:src.index('\n}', start) + 2]
+        self.assertIn('DRV_L1SS_TIMEOUT_US\t100000', src)
+        self.assertIn('drv_send(DRV_SLEEP, l1ss_timeout_ms)', src)
+        test = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint32_t u32;
+struct node { int unused; } node;
+struct device { struct node *of_node; };
+static int prop_ret;
+static u32 prop_value;
+#define DRV_L1SS_TIMEOUT_US 100000
+static int of_property_read_u32(const struct node *np, const char *name, u32 *out)
+{
+    assert(np == &node);
+    assert(!strcmp(name, "qcom,drv-l1ss-timeout-us"));
+    if (!prop_ret)
+        *out = prop_value;
+    return prop_ret;
+}
+""" + helper + r"""
+int main(void)
+{
+    struct device dev = { &node };
+    prop_ret = -EINVAL;
+    assert(vermeer_drv_l1ss_timeout_ms(&dev) == 100);
+    prop_ret = 0;
+    prop_value = 250000;
+    assert(vermeer_drv_l1ss_timeout_ms(&dev) == 250);
+    prop_value = 999;
+    assert(vermeer_drv_l1ss_timeout_ms(&dev) == 0);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'l1ss'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=test, text=True, check=True)
+            subprocess.run([exe], check=True)
+
     def test_retained_phases(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/suspend.c').read_text()
         helper = src[src.index('#define VERMEER_PM_MAGIC'):src.index('static void vermeer_suspend_resume')]

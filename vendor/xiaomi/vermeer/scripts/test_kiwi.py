@@ -17,6 +17,51 @@ def run_c(source, *flags):
 
 
 class Kiwi(unittest.TestCase):
+    def test_tsf_resume_state(self):
+        src = (WLAN / 'qcacld-3.0/core/hdd/src/wlan_hdd_tsf.c').read_text()
+        start = src.index('void hdd_restart_tsf_sync_post_wlan_resume(')
+        body = src[start:src.index('\n}', start) + 2]
+        run_c(r"""
+#include <assert.h>
+#include <stdbool.h>
+typedef int QDF_STATUS;
+#define QDF_STATUS_SUCCESS 0
+typedef struct { int state; } qdf_mc_timer_t;
+struct hdd_tsf {
+    qdf_mc_timer_t host_target_sync_timer;
+    bool host_target_sync_force;
+    bool enable_dynamic_tsf_sync;
+};
+struct hdd_adapter { struct hdd_tsf tsf; };
+static int ready, errors, debugs;
+#define QDF_TIMER_STATE_RUNNING 1
+#define hdd_get_th_sync_status(a) ((void)(a), ready)
+#define hdd_err(...) (errors++)
+#define hdd_debug(...) (debugs++)
+#define qdf_mc_timer_get_current_state(t) ((void)(t), 0)
+#define qdf_mc_timer_stop_sync(t) ((void)(t), QDF_STATUS_SUCCESS)
+#define qdf_mc_timer_start(t, delay) ((void)(t), (void)(delay), QDF_STATUS_SUCCESS)
+""" + body + r"""
+int main(void)
+{
+    struct hdd_adapter adapter = {0};
+    ready = 0;
+    adapter.tsf.enable_dynamic_tsf_sync = false;
+    hdd_restart_tsf_sync_post_wlan_resume(&adapter);
+    assert(!errors && debugs == 1 && !adapter.tsf.host_target_sync_force);
+
+    errors = debugs = 0;
+    adapter.tsf.enable_dynamic_tsf_sync = true;
+    hdd_restart_tsf_sync_post_wlan_resume(&adapter);
+    assert(errors == 1 && !debugs);
+
+    errors = debugs = 0;
+    ready = 1;
+    hdd_restart_tsf_sync_post_wlan_resume(&adapter);
+    assert(!errors && !debugs && !adapter.tsf.host_target_sync_force);
+}
+""")
+
     def test_action_range(self):
         base = WLAN / 'qcacld-3.0/components/action_oui'
         header = (base / 'dispatcher/inc/wlan_action_oui_public_struct.h').read_text()
