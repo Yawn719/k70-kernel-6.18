@@ -4,6 +4,17 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## GPU VM_BIND 映射生命周期
+
+### UNMAP 对象保活与 VM 关闭等待（`21fc30bb9a94`）
+
+- 国行 OS4.0.2.0.XNKCNXM、A 槽、启动计数 245、内核 `6.18.68-android17-6-4k-vermeer-kiwiref`。用户报告刷入 `20acfee7ef1a` 对应镜像后仍会卡死重启。复位后的启动原因为 `reboot`，`vendor.minidump.crash_reason=Normal`，pstore 仍没有可校验的阶段记录，无法确定上一轮复位发生在内核、用户空间还是待机阶段。
+- 同次启动在 26.666 秒接受 `com.miui.home` 的 Flutter 渲染线程第 100 次提交后，27.153 秒出现 `gpu fault: ttbr0=000000091089b000 iova=0000000104cac000 dir=READ type=TRANSLATION source=CP`。`a6xx_irq` 记录 ring 2、`fence ffffffb9`、`ib1=0000000104CAC000`、`ib2=0000000104CAA000`，随后 `a6xx_recover` 完成并恢复 GPU 提交。用户空间的 `1.raster` 线程在该故障后因 Impeller `HostBuffer::Create` 分配失败而收到 SIGABRT；本轮没有 Kiwi 固件断言或 `wiphy_suspend/resume` 返回 `-11`。
+- 对照小米 13 参考提交 `53ef33eacdc4f7ac737451e4cfc91963d59e3956` 的 [msm_gem.c](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/53ef33eacdc4f7ac737451e4cfc91963d59e3956/drivers/gpu/drm/msm/msm_gem.c) 和 [msm_gem_submit.c](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/53ef33eacdc4f7ac737451e4cfc91963d59e3956/drivers/gpu/drm/msm/msm_gem_submit.c)，旧提交路径会在每次 GPU 提交时 pin BO 并增加 active 计数，直到提交退休才撤销。当前 ACK 的异步 VM_BIND 会在 ioctl 返回时关闭 VMA，但页表删除要等串行任务真正运行；6.18.68 在该窗口没有为 UNMAP、重映射的删除半段或替换旧映射保留 fence，也没有预留 fence 槽，内存回收器会把这些对象当成空闲。`msm_gem_vm_close()` 还只等待 GPU submit 的 fence，未覆盖仍有依赖等待的 VM_BIND 任务，任务释放队列引用也早于最后一次使用 VM。
+- `21fc30bb9a94` 移植后续上游修复。UNMAP 入队时为对象预留 fence 槽，任务 fence 同时附加到被删除映射的对象；VM 的 `last_fence` 合并 VM_BIND 任务，关闭 VM 前等待全部提交和绑定任务；释放任务时最后才放下可能持有 context 和 VM 引用的 submitqueue。Vermeer 的 PRIME 导入对象继续使用 BOOKKEEP，保持原有防等待死锁策略，同时让 MSM 回收器查询 BOOKKEEP 时仍能看见任务尚未完成。
+- 该提交通过 203 项主机测试，新增检查覆盖 UNMAP fence 槽预留、失败传播以及映射和未映射对象的 BOOKKEEP/KERNEL 分类；关闭 `CONFIG_XIAOMI_VERMEER` 后编译 64 个公共对象通过。SukiSU 发布构建生成 Build ID `f17e80761f772bbbfc81e0a4c7cb1608385475e4`，包 SHA-256 为 `d80728ae939490e3516ce73a8e4019c32d141bd3f53f35328d020c26876de0bc`；`verify-boot` 和 `verify-modules` 校验 22 个 EROFS 模块、2921 项符号 CRC 和 168 个 SELinux 标签全部通过。新镜像尚未刷入，需要实机确认 launcher 启动时不再出现 GPU 地址转换故障，并继续观察长时间运行和待机复位。
+- 同次实机启动后续运行超过 1700 秒，`wlan0` 保持 up，系统累计 s2idle 成功 39 次、失败 66 次；其中一次 `wiphy_suspend returns -22` 对应 QCACLD 的 `Connection is in progress, rejecting suspend`，随后恢复界面并重新发起休眠。接电状态下 AOSD、CXSD 和 DDR 低功耗计数仍为零，本提交未改变该功耗限制。
+
 ## PQ 主屏合成与线性 AB30（未提交）
 
 - 国行 OS4.0.2.0.XNKCNXM，B 槽，启动计数 1172，`hdrplay6`。用户确认壁纸和息屏唤醒正常，天空仍有色块。相册提供 3840×2176 RGBA1010102、BT2020_ITU_PQ，主屏仍合成到 RGBA8888。
