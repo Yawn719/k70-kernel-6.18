@@ -786,6 +786,22 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 	pm_runtime_put_noidle(qcom->dev);
 }
 
+/* A failed PMIC read is not evidence of a cable disconnect. */
+static int dwc3_qcom_usb_online(void)
+{
+	union power_supply_propval online;
+	struct power_supply *usb;
+	int ret;
+
+	usb = power_supply_get_by_name("usb");
+	if (!usb)
+		return -ENODEV;
+	ret = power_supply_get_property(usb, POWER_SUPPLY_PROP_ONLINE, &online);
+	power_supply_put(usb);
+
+	return ret ? ret : !!online.intval;
+}
+
 static bool dwc3_qcom_vermeer_usb_session(struct dwc3 *dwc);
 
 static int dwc3_qcom_pm_suspend(struct device *dev)
@@ -815,6 +831,24 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
 	ret = dwc3_pm_suspend(&qcom->dwc);
 	if (ret)
 		return ret;
+
+	/*
+	 * The forced session can outlive the cable. Once the gadget has
+	 * stopped, drop both presence bits while QSCRATCH is still powered.
+	 * Resume restores the override before restarting the device core.
+	 */
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	    of_machine_is_compatible("xiaomi,vermeer") &&
+	    !qcom->is_suspended && qcom->current_role == USB_ROLE_DEVICE &&
+	    dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE &&
+	    dwc3_qcom_usb_online() == 0) {
+		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL,
+				  UTMI_OTG_VBUS_VALID);
+		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_SS_PHY_CTRL,
+				  LANE0_PWR_PRESENT);
+		dev_info_once(dev, "K70USB: released unplugged gadget VBUS for s2idle\n");
+	}
 
 	ret = dwc3_qcom_suspend(qcom, wakeup);
 	if (ret)
@@ -866,11 +900,8 @@ static void dwc3_qcom_complete(struct device *dev)
 
 static bool dwc3_qcom_vermeer_usb_session(struct dwc3 *dwc)
 {
-	union power_supply_propval online;
-	struct power_supply *usb;
 	unsigned long flags;
 	bool configured;
-	int ret;
 
 	if (!of_machine_is_compatible("xiaomi,vermeer"))
 		return false;
@@ -887,13 +918,7 @@ static bool dwc3_qcom_vermeer_usb_session(struct dwc3 *dwc)
 	 * The board forces VBUS-valid, so the PHY can retain stale link
 	 * state after unplug. Confirm that the PMIC still detects input.
 	 */
-	usb = power_supply_get_by_name("usb");
-	if (!usb)
-		return false;
-	ret = power_supply_get_property(usb, POWER_SUPPLY_PROP_ONLINE, &online);
-	power_supply_put(usb);
-
-	return !ret && online.intval;
+	return dwc3_qcom_usb_online() > 0;
 }
 
 /*

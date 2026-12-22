@@ -116,4 +116,29 @@ int main(void)
             'K70RPMH(in_susp#9): b:MC0=0x40000001 b:SH0=0x60000000',
         ]
         self.assertEqual(analyze(lines)[1], dict(rx_aborts=1, alarm_busy=1,
-                                               rpmh_samples=2, MC0_nonzero=1, SH0_nonzero=1))
+                                               rpmh_samples=2, MC0_nonzero=1, SH0_nonzero=1,
+                                               **{'vote MC0 X=57 Y=666': 1,
+                                                  'vote SH0 X=57 Y=666': 1}))
+
+    def test_minimum_votes_and_direct_clocks(self):
+        _, stats = analyze([
+            'K70RPMH(in_susp#1): b:MC0=0x60000001 b:SH0=0x20000001 b:CN0=0x60000004',
+            'K70RPMH(in_susp#2): b:MC0=0x20000001 b:SN0=0x20000001oops',
+            'K70XO: refs=1 incomplete=0',
+            'K70XO: gcc_pcie_0_aux_clk direct=2 boot_hold=0',
+        ])
+        self.assertEqual(stats['vote MC0 X=0 Y=1'], 2)
+        self.assertEqual(stats['vote SH0 X=0 Y=1'], 1)
+        self.assertEqual(stats['vote CN0 X=0 Y=4'], 1)
+        self.assertEqual(stats['SN0_nonzero'], 0)
+        self.assertEqual(stats['K70XO: gcc_pcie_0_aux_clk direct=2 boot_hold=0'], 1)
+
+    def test_independent_ddr_modes(self):
+        (_, _, totals), stats = analyze([
+            'K70PM(pre_suspend): ddr=0/0ms lpmd4=3/4ticks lpmd3=2/3ticks counter=1',
+            'K70PM(post_suspend): ddr=0/0ms lpmd4=5/9ticks lpmd3=1/1ticks counter=19201',
+            'K70PM(pre_suspend): lpmd4=1/1ticks lpmd4=2/2ticks counter=19202',
+            'K70PM(post_suspend): lpmd4=5/9ticks counter=38402',
+        ])
+        self.assertEqual(totals['ddr'], (1, 0, 0, 19200))
+        self.assertEqual(stats, dict(lpmd4_windows=1, lpmd4_entries=2, lpmd4_ticks=5))

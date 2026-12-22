@@ -20,6 +20,8 @@ class VermeerPM(unittest.TestCase):
         helper = src[src.index('#define VERMEER_PM_MAGIC'):src.index('static void vermeer_suspend_resume')]
         test = r"""
 #include <assert.h>
+static unsigned int reports;
+#define pr_info(...) (reports++)
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -41,17 +43,24 @@ int main(void)
     struct vermeer_pm_record *odd = vermeer_pm_slot(page, 1);
     struct vermeer_pm_record *even = vermeer_pm_slot(page, 0);
     assert(!vermeer_pm_previous(page, 28, &code, &seconds));
+    vermeer_pm_counts(1, 2, 3);
     seconds_now = 233;
     vermeer_pm_save(page, 17);
     seconds_now++;
     vermeer_pm_save(page, 16);
     memset(page, 0xff, 128); /* damaged legacy ring cursors */
     assert(vermeer_pm_previous(page, 28, &code, &seconds));
-    assert(code == 16 && seconds == 234);
+    assert(code == 16 && seconds == 234 && reports == 1);
     assert(!vermeer_pm_previous(page, 28, &code, &seconds));
 
     vermeer_pm_save(page, 17);
     vermeer_pm_save(page, 16);
+    odd->magic = even->magic = 0; /* only the header cache line survived */
+    assert(vermeer_pm_previous(page, 28, &code, &seconds) && code == 16);
+    assert(!vermeer_pm_previous(page, 28, &code, &seconds));
+    vermeer_pm_save(page, 17);
+    vermeer_pm_save(page, 16);
+    page[4] = 0;
     even->magic = 0; /* reset before commit */
     assert(vermeer_pm_previous(page, 28, &code, &seconds) && code == 17);
     vermeer_pm_save(page, 17);
@@ -63,6 +72,12 @@ int main(void)
     vermeer_pm_save(page, 16);
     assert(vermeer_pm_previous(page, 28, &code, &seconds) && code == 16);
     assert(page[0] == UINT32_MAX && page[1023] == 0);
+    vermeer_pm_save(page, 17);
+    page[4] = 0;
+    odd->ddr ^= 1;
+    reports = 0;
+    assert(vermeer_pm_previous(page, 28, &code, &seconds) && code == 17);
+    assert(!reports);
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
@@ -147,6 +162,77 @@ int main(void)
 """
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'cdsp'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=test, text=True, check=True)
+            subprocess.run([exe], check=True)
+
+    def test_unplugged_gadget(self):
+        source = (ROOT / 'drivers/usb/dwc3/dwc3-qcom.c').read_text()
+        start = source.index('static int dwc3_qcom_usb_online(')
+        online = source[start:source.index('\n}', start) + 2]
+        start = source.index('if (IS_ENABLED(CONFIG_XIAOMI_VERMEER)', source.index(
+            'static int dwc3_qcom_pm_suspend('))
+        gate = source[start:source.index('ret = dwc3_qcom_suspend(', start)]
+        test = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+struct power_supply { int value; } supply;
+union power_supply_propval { int intval; };
+static int writes, refs;
+static bool present = true, vermeer = true;
+#define POWER_SUPPLY_PROP_ONLINE 1
+static struct power_supply *power_supply_get_by_name(const char *name)
+{
+    if (!present) return 0;
+    refs++;
+    return &supply;
+}
+static int power_supply_get_property(struct power_supply *s, int prop,
+                                     union power_supply_propval *val)
+{
+    val->intval = s->value;
+    return s->value < 0 ? s->value : 0;
+}
+#define power_supply_put(s) (refs--)
+#define IS_ENABLED(x) 1
+#define of_machine_is_compatible(x) vermeer
+#define PM_SUSPEND_TO_IDLE 1
+#define USB_ROLE_DEVICE 2
+#define DWC3_GCTL_PRTCAP_DEVICE 2
+#define UTMI_OTG_VBUS_VALID 1
+#define LANE0_PWR_PRESENT 2
+#define dwc3_qcom_clrbits(base,reg,bits) (writes |= (bits))
+#define dev_info_once(...) ((void)0)
+""" + online + r"""
+static void check(int pm_suspend_target_state, bool asleep, int role, int core, int expected)
+{
+    struct { bool is_suspended; int current_role; } q = {asleep, role}, *qcom = &q;
+    struct { int current_dr_role; } d = {core}, *dwc = &d;
+    writes = 0;
+""" + gate + r"""
+    assert(writes == expected && refs == 0);
+}
+int main(void)
+{
+    check(1, false, 2, 2, 3);
+    check(1, true, 2, 2, 0);
+    check(1, false, 1, 2, 0);
+    check(1, false, 2, 1, 0);
+    check(0, false, 2, 2, 0);
+    vermeer = false;
+    check(1, false, 2, 2, 0);
+    vermeer = true;
+    supply.value = 1;
+    check(1, false, 2, 2, 0);
+    supply.value = -EIO;
+    check(1, false, 2, 2, 0);
+    present = false;
+    check(1, false, 2, 2, 0);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'unplug'
             subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
                            input=test, text=True, check=True)
             subprocess.run([exe], check=True)

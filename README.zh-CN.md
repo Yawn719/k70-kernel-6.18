@@ -287,15 +287,19 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 
 默认 `mem_sleep_default=s2idle`。PSCI `deep` 有卡死重启风险，长时待机功耗需单独测量。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。
 
+在 s2idle 中，USB 处于设备模式、gadget 已停止、控制器尚未运行时挂起且 PMIC 确认离线时，DWC3 清除强制的 HS 和 SS 在位信号。查找首次执行时的 `K70USB: released unplugged gadget VBUS`。恢复时先恢复互连、时钟和设备模式在位信号，再启动核心。接回 USB 后检查 ADB 枚举和网络状态。
+
 拔线待机时保留 MC0、SH0、SN0 的最低空闲请求和 CN0 保护。有效 USB 数据会话另有真实带宽请求。将接电与拔线结果分开记录，不要强制清零睡眠投票或关闭仍在使用的 XO 时钟。这些保护可能增加待机功耗。
 
-意外重启后先保存 `/sys/fs/pstore` 和本次启动的早期内核日志。查找 `K70STORE previous phase` 和 `uptime`，后者是上一轮最后一条完整阶段记录写入时的开机秒数。只把阶段标记用作线索，断电或内存被覆盖时可能没有记录。不要跨启动比较累计计数。
+意外重启后先保存 `/sys/fs/pstore` 和本次启动的早期内核日志。查找 `K70STORE previous phase` 和 `uptime`，后者是上一轮最后一条完整阶段记录写入时的开机秒数。若有 `K70STORE previous snapshot`，其中三个值为上一轮最近一次完整记录所带的累计进入次数，采样点在探测或休眠准备、恢复阶段，可能早于重启。只把阶段标记用作线索，断电或内存被覆盖时可能没有记录。不要跨启动比较累计计数。
 
 记录 `/sys/power/suspend_stats/` 和 `vermeer-usb-session` 事件计数，熄屏后停止轮询，稍后发起一次有超时的查询。对比启动 ID、唤醒来源和 USB 枚举状态，再测拔线待机。保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y` 以完成 UART 探测及关联驱动的 `sync_state()`，由 ABL 的 `qcom_geni_serial.con_enabled=0` 控制常规串口输出。
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 
-核对启动日志 `K70AOSS` 中的休眠表和 DDR 模式表偏移及来源。`firmware` 表示目录指向的记录通过校验，`default` 表示使用固定偏移，不能仅根据启动时的零值判定休眠失败。域名正常但计数不增长时，检查 `K70XO` 时钟引用和 `K70RPMH(in_susp#...)` 的休眠投票。脚本中的 `MC0_nonzero`、`SH0_nonzero` 只统计有效且非零的投票，`rpmh_samples` 为可见的休眠快照数。USB 数据会话会保留互连投票，需与拔线窗口分开比较。DDR 模式表和 `K70PM` 中的 `ddr` 休眠记录相互独立。
+核对启动日志 `K70AOSS` 中的休眠表和 DDR 模式表偏移及来源。`firmware` 表示目录指向的记录通过校验，`default` 表示使用固定偏移，不能仅根据启动时的零值判定休眠失败。域名正常但计数不增长时，检查 `K70XO` 时钟引用和 `K70RPMH(in_susp#...)` 的休眠投票。脚本中的 `MC0_nonzero`、`SH0_nonzero` 只统计有效且非零的投票，`rpmh_samples` 为可见的休眠快照数。USB 数据会话会保留互连投票，需与拔线窗口分开比较。脚本按资源列出 `vote` 的 X、Y 原始值和出现次数，按时钟汇总 `K70XO` 的直接引用。MC0、SH0 的 `X=0 Y=1` 与最低保护值一致，单凭该值无法区分保护和同值的设备请求。日志中缺少某项也不能认定资源已关闭。
+
+`K70PM` 中的 `ddr` 来自 SoC 休眠表。`lpmXX` 单独读取 DDR 模式表前四项中的低功耗记录，XX 为十六进制模式编号。脚本分别汇总有效窗口内的进入次数和原始 ticks，不触发频率同步。缺项、模式编号重复或计数回退时跳过该模式的当前窗口。
 
 `rx_aborts` 和 `alarm_busy` 只统计内核明确记录的 WLAN 接收锁中止和闹钟设备忙中止。不要将同一次的 PM 提示、唤醒源计数和 `Abort` 重复相加。对照同一时段的总尝试数、累计休眠时间及 `qcom_rx_wakelock` 事件数和持锁时长增量。
 

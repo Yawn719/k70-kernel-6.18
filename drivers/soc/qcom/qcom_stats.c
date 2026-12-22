@@ -47,6 +47,7 @@
 static struct qmp *qcom_stats_qmp;
 static struct stats_data *k70_soc_stats;
 static size_t k70_soc_records;
+static void __iomem *k70_ddr_modes;
 static bool k70_subsys_in_smem;
 static struct notifier_block k70_stats_pm_nb;
 static char k70_pd_susp_buf[448];
@@ -361,11 +362,13 @@ void k70_trace_suspend_uevent(const char *subsys, const char *act,
 
 static void k70_log_qcom_stats(const char *tag)
 {
-	char buf[384] = "";
+	char buf[640] = "";
 	int pos = 0;
 	size_t i;
 
 	if (k70_soc_stats) {
+		u32 counts[3];
+
 		for (i = 0; i < k70_soc_records; i++) {
 			struct sleep_stats st;
 			char name[5] = {};
@@ -373,6 +376,8 @@ static void k70_log_qcom_stats(const char *tag)
 			int j;
 
 			memcpy_fromio(&st, k70_soc_stats[i].base, sizeof(st));
+			if (i < ARRAY_SIZE(counts))
+				counts[i] = st.count;
 			type = st.stat_type;
 			for (j = 0; j < 4; j++) {
 				name[j] = type & 0xff;
@@ -383,6 +388,8 @@ static void k70_log_qcom_stats(const char *tag)
 					 "%s=%u/%llums ", name, st.count,
 					 div_u64(qcom_sleep_ticks(&st), 19200));
 		}
+		if (k70_ddr_modes && k70_soc_records == ARRAY_SIZE(counts))
+			vermeer_pm_counts(counts[0], counts[1], counts[2]);
 	}
 	if (k70_subsys_in_smem) {
 		for (i = 0; i < ARRAY_SIZE(subsystems); i++) {
@@ -398,6 +405,27 @@ static void k70_log_qcom_stats(const char *tag)
 					 "%s=%u/%llums ", subsystems[i].name,
 					 snapshot.count,
 					 div_u64(qcom_sleep_ticks(&snapshot), 19200));
+		}
+	}
+	/*
+	 * Kalama exposes up to four DDR low-power modes independently of
+	 * the SoC "ddr" record. Read only the resident LPM counters here.
+	 * A frequency sync would send a QMP request in the PM path.
+	 */
+	if (k70_ddr_modes && readl(k70_ddr_modes) == DDR_STATS_MAGIC_KEY) {
+		u32 n = readl(k70_ddr_modes + DDR_STATS_NUM_MODES_ADDR);
+
+		for (i = 0; n <= DDR_STATS_MAX_NUM_MODES && i < min(n, 4U); i++) {
+			struct ddr_stats_entry entry;
+
+			memcpy_fromio(&entry, k70_ddr_modes + DDR_STATS_ENTRY_START_ADDR +
+				      i * sizeof(entry), sizeof(entry));
+			if (DDR_STATS_TYPE(entry.name))
+				continue;
+			pos += scnprintf(buf + pos, sizeof(buf) - pos,
+					 "lpm%02lx=%u/%lluticks ",
+					 DDR_STATS_LPM_NAME(entry.name), entry.count,
+					 entry.duration);
 		}
 	}
 	pr_info("K70PM(%s): %scounter=%llu\n", tag, buf, arch_timer_read_counter());
@@ -440,6 +468,7 @@ static void k70_stats_release(struct dentry *root)
 	qmp_put(qcom_stats_qmp);
 	qcom_stats_qmp = NULL;
 	k70_soc_stats = NULL;
+	k70_ddr_modes = NULL;
 	k70_soc_records = 0;
 	k70_subsys_in_smem = false;
 }
@@ -493,6 +522,12 @@ static int qcom_stats_probe(struct platform_device *pdev)
 		vermeer_sleep_offsets(reg, res->start, resource_size(res),
 				      &layout.stats_offset, &layout.ddr_stats_offset);
 		config = &layout;
+		if (of_machine_is_compatible("xiaomi,vermeer") &&
+		    layout.ddr_stats_offset &&
+		    resource_size(res) >= layout.ddr_stats_offset +
+					  DDR_STATS_ENTRY_START_ADDR +
+					  4 * sizeof(struct ddr_stats_entry))
+			k70_ddr_modes = reg + layout.ddr_stats_offset;
 	}
 
 	qcom_create_subsystem_stat_files(root, config);

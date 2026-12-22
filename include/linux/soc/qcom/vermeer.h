@@ -19,9 +19,11 @@ static inline void vermeer_cdsp_unregister(struct rproc *rproc) { }
 #endif
 
 #if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND) && !defined(MODULE)
+void vermeer_pm_counts(u32 aosd, u32 cxsd, u32 ddr);
 void vermeer_sleep_offsets(void __iomem *base, resource_size_t start,
 			   resource_size_t size, size_t *soc, size_t *ddr);
 #else
+static inline void vermeer_pm_counts(u32 aosd, u32 cxsd, u32 ddr) { }
 static inline void vermeer_sleep_offsets(void __iomem *base, resource_size_t start,
 					 resource_size_t size, size_t *soc, size_t *ddr) { }
 #endif

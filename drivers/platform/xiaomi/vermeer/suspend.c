@@ -62,13 +62,45 @@ struct vermeer_pm_record {
 	u32 seq, seq_inv;
 	u32 phase, phase_inv;
 	u32 seconds, seconds_inv;
+	u32 aosd, cxsd, ddr, check, check_inv;
 };
 
+static_assert(sizeof(struct vermeer_pm_record) <= 64 - 16);
+
 static u32 pm_sequence;
+static u32 pm_aosd, pm_cxsd, pm_ddr;
+static bool pm_have_counts;
+
+/* The PM notifier samples the counters outside the atomic trace callback. */
+void vermeer_pm_counts(u32 aosd, u32 cxsd, u32 ddr)
+{
+	pm_aosd = aosd;
+	pm_cxsd = cxsd;
+	pm_ddr = ddr;
+	pm_have_counts = true;
+}
+
+static u32 vermeer_pm_check(const struct vermeer_pm_record *rec)
+{
+	return rec->seq ^ rec->aosd ^ rec->cxsd ^ rec->ddr ^ VERMEER_PM_MAGIC;
+}
 
 static void __iomem *vermeer_pm_slot(void __iomem *page, u32 seq)
 {
 	return page + 1024 + (seq & 1) * 2048;
+}
+
+static void vermeer_pm_commit(void __iomem *slot, const struct vermeer_pm_record *rec)
+{
+	writel(0, slot);
+	/* Invalidate the old slot before overwriting its contents. */
+	wmb();
+	memcpy_toio(slot, rec, sizeof(*rec));
+	/* Publish only after the complete record reaches the WC mapping. */
+	wmb();
+	writel(VERMEER_PM_MAGIC, slot);
+	/* Complete the commit before advancing to the next PM phase. */
+	wmb();
 }
 
 void vermeer_pm_save(void __iomem *page, u32 phase)
@@ -82,42 +114,51 @@ void vermeer_pm_save(void __iomem *page, u32 phase)
 		.seconds = seconds, .seconds_inv = ~seconds,
 	};
 
-	writel(0, slot);
-	/* Invalidate the old slot before overwriting its contents. */
-	wmb();
-	memcpy_toio(slot, &rec, sizeof(rec));
-	/* Publish only after the complete record reaches the WC mapping. */
-	wmb();
-	writel(VERMEER_PM_MAGIC, slot);
-	/* Complete the commit before advancing to the next PM phase. */
-	wmb();
+	if (pm_have_counts) {
+		rec.aosd = pm_aosd;
+		rec.cxsd = pm_cxsd;
+		rec.ddr = pm_ddr;
+		rec.check = vermeer_pm_check(&rec);
+		rec.check_inv = ~rec.check;
+	}
+	vermeer_pm_commit(slot, &rec);
+	/*
+	 * A reset can retain the 12-byte ramoops header but neither distant
+	 * slot. Mirror the last committed record in that same cache line.
+	 * This dedicated page has no ring payload writers or ECC.
+	 */
+	vermeer_pm_commit(page + 16, &rec);
 }
 
 bool vermeer_pm_previous(void __iomem *page, u32 limit, u32 *phase, u32 *seconds)
 {
-	struct vermeer_pm_record rec;
+	struct vermeer_pm_record rec, best = {};
 	bool found = false;
 	u32 latest = 0, i;
 
-	for (i = 0; i < 2; i++) {
-		void __iomem *slot = vermeer_pm_slot(page, i);
+	for (i = 0; i < 3; i++) {
+		void __iomem *slot = i == 2 ? page + 16 : vermeer_pm_slot(page, i);
 
 		memcpy_fromio(&rec, slot, sizeof(rec));
 		writel(0, slot);
-		if (rec.magic != VERMEER_PM_MAGIC || (rec.seq & 1) != i ||
+		if (rec.magic != VERMEER_PM_MAGIC || (i < 2 && (rec.seq & 1) != i) ||
 		    rec.seq != ~rec.seq_inv || rec.phase != ~rec.phase_inv ||
 		    rec.seconds != ~rec.seconds_inv || rec.phase >= limit)
 			continue;
 		if (!found || (s32)(rec.seq - latest) > 0) {
 			found = true;
 			latest = rec.seq;
+			best = rec;
 			*phase = rec.phase;
 			*seconds = rec.seconds;
 		}
 	}
-	/* Retire both old slots before starting a new sequence. */
+	/* Retire all old slots before starting a new sequence. */
 	wmb();
 	pm_sequence = 0;
+	if (found && best.check == ~best.check_inv && best.check == vermeer_pm_check(&best))
+		pr_info("K70STORE previous snapshot aosd=%u cxsd=%u ddr=%u\n",
+			best.aosd, best.cxsd, best.ddr);
 	return found;
 }
 

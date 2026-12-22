@@ -10,6 +10,13 @@
 
 ### 尚未提交
 
+- OS4.0.2.0.XNKCNXM、A 槽、内核 `6.18.68-android17-6-4k-vermeer-kiwiref`。启动 227、228 都由 init 成功启动 CDSP，两次 K70AOSS 目录均通过校验，休眠表为 `0x48`，DDR 模式表为 `0xb8`。启动 227 前 61 秒和启动 228 前 264 秒未观察到 `sleep_statsi.c:532`。
+- 用户确认拔线后、接线前自动重启。启动计数由 227 增至 228，系统原因仅为 reboot。PM 页头匹配，但旧环为空，两个槽均无有效阶段，pstore 无可读记录。无法判定重启阶段或拔线时的计数。新增页头附近的镜像记录，保留三个域最近的累计次数，独立校验计数与阶段。
+- 启动 228 接电时，系统休眠成功 6 次、失败 6 次，累计休眠 133.877 秒。7 对快照覆盖 135.97 秒，APSS 驻留率 98.43%，三个域均无增长。6 份休眠投票中 MC0、SH0 均为 X=57、Y=666，CN0 为 X=0、Y=1，USB 和 PCIe 保留 XO 引用。对照小米 13 [统计驱动](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/soc/qcom/soc_sleep_stats.c)，补充独立 DDR 低功耗记录与投票分布。接电数据不能代替拔线窗口。
+- 对照小米 13 [DWC3 外设停止路径](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/usb/dwc3/dwc3-msm-core.c)，在拔线且 gadget 成功挂起后撤销两处强制在位信号。保持原有接电会话、互连保护和 PCIe 策略。尚未实机验证该差异与重启的因果关系。
+
+### CDSP 启动与拔线互连保护（`64fc7e249d71`）
+
 - OS4.0.2.0.XNKCNXM、A 槽、启动计数 226、内核 `6.18.68-android17-6-4k-vermeer-kiwiref`。用户报告上一轮拔线待机约 4 分钟后重启。本次启动原因仅为 reboot，pstore 无可读记录，原 PM 日志头匹配但游标大于有效长度。未取得重启前的休眠快照。K70AOSS 两张表均使用默认偏移，启动时三个域均为零，复查时系统休眠成功与失败计数均为零。
 - 此次 CDSP 在约 4.93 秒上线，35.77 秒报告固件 `sleep_statsi.c:532`，37.64 秒恢复。OS4 在约 34.39 秒请求启动 CDSP，旧内核缺少对应节点。对照小米 13 [Kalama PAS 驱动](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/remoteproc/qcom_q6v5_pas.c) 的手动启动配置，接入原厂 early-boot 请求，保留恢复环境自动启动。AOSS 目录按原厂基址与目录字按位或处理，仍限制在映射范围内且校验记录。
 - 接电时 DWC3 保持带宽，拔线时可能释放最后一个真实请求。恢复 `7da502f748b0` 的保守互连保护组合，撤销 SH0、SN0 和 CN0 的启动放宽项。未强制释放 XO 或降低 MC0 保护。沿用 `35b6e41dc769` 的 PM 专页，用独立双槽降低游标损坏造成的信息丢失。上述变更尚未实机验证，不能据此确定重启原因。
