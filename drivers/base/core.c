@@ -1753,15 +1753,32 @@ static int fw_devlink_sync_state;
 static int fw_devlink_sync_state = FW_DEVLINK_SYNC_STATE_TIMEOUT;
 #endif
 
+#ifdef CONFIG_XIAOMI_VERMEER
+static bool fw_devlink_sync_state_cmdline;
+
+/* Vermeer's GMU is a phandle consumer without a binding platform driver. */
+void fw_devlink_sync_state_timeout(void)
+{
+	if (!fw_devlink_sync_state_cmdline)
+		fw_devlink_sync_state = FW_DEVLINK_SYNC_STATE_TIMEOUT;
+}
+#endif
+
 static int __init fw_devlink_sync_state_setup(char *arg)
 {
 	if (!arg)
 		return -EINVAL;
 
 	if (strcmp(arg, "strict") == 0) {
+#ifdef CONFIG_XIAOMI_VERMEER
+		fw_devlink_sync_state_cmdline = true;
+#endif
 		fw_devlink_sync_state = FW_DEVLINK_SYNC_STATE_STRICT;
 		return 0;
 	} else if (strcmp(arg, "timeout") == 0) {
+#ifdef CONFIG_XIAOMI_VERMEER
+		fw_devlink_sync_state_cmdline = true;
+#endif
 		fw_devlink_sync_state = FW_DEVLINK_SYNC_STATE_TIMEOUT;
 		return 0;
 	}

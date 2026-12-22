@@ -1820,7 +1820,8 @@ static int disp_cc_sm8550_probe(struct platform_device *pdev)
 	qcom_branch_set_clk_en(regmap, 0xe054); /* DISP_CC_XO_CLK */
 
 	/* GDSC registration otherwise installs a domain-only callback. */
-	if (of_machine_is_compatible("xiaomi,vermeer")) {
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    of_machine_is_compatible("xiaomi,vermeer")) {
 		ret = dev_set_drv_sync_state(&pdev->dev, disp_cc_vermeer_sync_state);
 		if (ret)
 			goto err_put_rpm;

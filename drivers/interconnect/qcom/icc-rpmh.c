@@ -296,22 +296,27 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 	if (IS_ERR(qp->voter))
 		return PTR_ERR(qp->voter);
 
-	for (i = 0; i < qp->num_bcms; i++)
-		qcom_icc_bcm_init(qp->bcms[i], dev);
+	for (i = 0; i < qp->num_bcms; i++) {
+		struct qcom_icc_bcm *bcm = qp->bcms[i];
+		bool first = !bcm->addr;
 
-	/*
-	 * Kalama holds the keepalive and MM0 early keepalive sleep votes
-	 * until every qnoc provider has completed sync_state.
-	 */
-	if (vermeer_qnoc()) {
-		for (i = 0; i < qp->num_bcms; i++) {
-			struct qcom_icc_bcm *bcm = qp->bcms[i];
+		ret = qcom_icc_bcm_init(bcm, dev);
+		if (ret)
+			goto err_remove_nodes;
 
-			qcom_icc_bcm_voter_add(qp->voter, bcm);
-			ret = qcom_icc_bcm_voter_commit(qp->voter);
-			if (ret)
-				goto err_remove_nodes;
-		}
+		/*
+		 * Match Kalama: only keepalive BCMs receive an explicit boot vote.
+		 * Other BCMs keep firmware's boot configuration until a real client
+		 * takes them over.
+		 */
+		if (!vermeer_qnoc() || !first ||
+		    (!bcm->keepalive && !bcm->keepalive_early))
+			continue;
+
+		qcom_icc_bcm_voter_add(qp->voter, bcm);
+		ret = qcom_icc_bcm_voter_commit(qp->voter);
+		if (ret)
+			goto err_remove_nodes;
 	}
 
 	for (i = 0; i < num_nodes; i++) {
@@ -460,6 +465,9 @@ void qcom_icc_rpmh_sync_state(struct device *dev)
 		for (i = 0; i < qp->num_bcms; i++) {
 			struct qcom_icc_bcm *bcm = qp->bcms[i];
 			int ret;
+
+			if (!bcm->keepalive && !bcm->keepalive_early)
+				continue;
 
 			bcm->keepalive_early = false;
 			qcom_icc_bcm_voter_add(qp->voter, bcm);

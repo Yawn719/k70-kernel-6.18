@@ -17,6 +17,10 @@ if grep -E '^CONFIG_(.*VERMEER.*|CPU_FREQ_(DEFAULT_)?GOV_WALT|GOODIX_FOD|QCOM_SM
     echo 'Board options remained active with XIAOMI_VERMEER disabled' >&2
     exit 1
 fi
+if grep -qx 'CONFIG_FW_DEVLINK_SYNC_STATE_TIMEOUT=y' "$tmp/.config"; then
+    echo 'Vermeer fw_devlink timeout remained active with XIAOMI_VERMEER disabled' >&2
+    exit 1
+fi
 objects=(
     arch/arm64/gunyah/gunyah_hypercall.o drivers/virt/gunyah/{rsc_mgr,rsc_mgr_rpc}.o
     arch/arm64/kernel/setup.o fs/namespace.o fs/pstore/ram.o kernel/sys.o

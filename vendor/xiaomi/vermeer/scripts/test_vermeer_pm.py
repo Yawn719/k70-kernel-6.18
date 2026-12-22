@@ -485,7 +485,10 @@ int main(void)
         self.assertIn('provider->get_bw = vermeer_icc_get_bw_stub', rpmh)
         self.assertIn('void qcom_icc_rpmh_sync_state(struct device *dev)', rpmh)
         self.assertIn('qcom_icc_bcm_voter_clear_init(qp->voter)', rpmh)
-        self.assertNotIn('if (!bcm->keepalive && !bcm->keepalive_early)', rpmh)
+        self.assertEqual(rpmh.count('!bcm->keepalive && !bcm->keepalive_early'), 2)
+        self.assertIn('ret = qcom_icc_bcm_init(bcm, dev);', rpmh)
+        self.assertLess(rpmh.index('ret = qcom_icc_bcm_init(bcm, dev);'),
+                        rpmh.index('(!bcm->keepalive && !bcm->keepalive_early)'))
         self.assertLess(rpmh.index('icc_sync_state(dev);'),
                         rpmh.index('if (!vermeer_qnoc())'))
         self.assertIn('.keepalive_early = true', sm8550)
@@ -642,3 +645,39 @@ int main(void)
             subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
                            input=test, text=True, check=True)
             subprocess.run([exe], check=True)
+
+    def test_clock_sync_state(self):
+        core = (ROOT / 'drivers/base/core.c').read_text()
+        self.assertIn('void fw_devlink_sync_state_timeout(void)', core)
+        self.assertIn('fw_devlink_sync_state = FW_DEVLINK_SYNC_STATE_TIMEOUT;', core)
+        self.assertLess(core.index('#ifdef CONFIG_XIAOMI_VERMEER'),
+                        core.index('void fw_devlink_sync_state_timeout(void)'))
+
+        drivers = {
+            'gcc-sm8550.c': ('gcc_vermeer_sync_state',
+                             'qcom_cc_really_probe(&pdev->dev'),
+            'gpucc-sm8550.c': ('gpu_cc_vermeer_sync_state',
+                               'qcom_cc_really_probe(&pdev->dev'),
+            'camcc-sm8550.c': ('cam_cc_vermeer_sync_state',
+                               'ret = qcom_cc_probe(pdev'),
+            'videocc-sm8550.c': ('video_cc_vermeer_sync_state',
+                                 'int ret = qcom_cc_probe(pdev'),
+            'dispcc-sm8550.c': ('disp_cc_vermeer_sync_state',
+                                'qcom_cc_really_probe(&pdev->dev'),
+        }
+        for name, (callback, probe) in drivers.items():
+            with self.subTest(driver=name):
+                src = (ROOT / 'drivers/clk/qcom' / name).read_text()
+                start = src.index(f'static void {callback}(struct device *dev)')
+                end = src.index('\n}', start) + 2
+                fn = src[start:end]
+                self.assertLess(fn.index('clk_sync_state(dev);'),
+                                fn.index('of_genpd_sync_state(dev->of_node);'))
+                self.assertIn('IS_ENABLED(CONFIG_XIAOMI_VERMEER)', src)
+                self.assertIn('of_machine_is_compatible("xiaomi,vermeer")', src)
+                probe_pos = src.index(probe, start)
+                install = src.rfind('dev_set_drv_sync_state', start, probe_pos)
+                self.assertGreater(install, start)
+        gcc = (ROOT / 'drivers/clk/qcom/gcc-sm8550.c').read_text()
+        self.assertLess(gcc.index('fw_devlink_sync_state_timeout();'),
+                        gcc.index('dev_set_drv_sync_state(&pdev->dev,'))

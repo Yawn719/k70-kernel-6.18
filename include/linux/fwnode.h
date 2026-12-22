@@ -238,5 +238,10 @@ void fwnode_links_purge(struct fwnode_handle *fwnode);
 void fw_devlink_purge_absent_suppliers(struct fwnode_handle *fwnode);
 void fw_devlink_refresh_fwnode(struct fwnode_handle *fwnode);
 bool fw_devlink_is_strict(void);
+#ifdef CONFIG_XIAOMI_VERMEER
+void fw_devlink_sync_state_timeout(void);
+#else
+static inline void fw_devlink_sync_state_timeout(void) { }
+#endif
 
 #endif

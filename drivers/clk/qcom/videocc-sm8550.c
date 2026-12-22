@@ -6,6 +6,7 @@
 #include <linux/clk-provider.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 
@@ -599,6 +600,12 @@ static const struct of_device_id video_cc_sm8550_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, video_cc_sm8550_match_table);
 
+static void video_cc_vermeer_sync_state(struct device *dev)
+{
+	clk_sync_state(dev);
+	of_genpd_sync_state(dev->of_node);
+}
+
 
 /*
  * Vermeer (SM8550 / Kalama v2) VIDEO_CC dynamic MMCX/MXC voltage scaling
@@ -831,6 +838,15 @@ EXPORT_SYMBOL_GPL(k70_dump_videocc_regs);
 
 static int video_cc_sm8550_probe(struct platform_device *pdev)
 {
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    of_machine_is_compatible("xiaomi,vermeer")) {
+		int ret = dev_set_drv_sync_state(&pdev->dev,
+						 video_cc_vermeer_sync_state);
+
+		if (ret)
+			return ret;
+	}
+
 	if (of_device_is_compatible(pdev->dev.of_node, "qcom,x1e80100-videocc")) {
 		video_cc_pll0_config.l = 0x1e;
 		video_cc_pll0_config.alpha = 0x0000;

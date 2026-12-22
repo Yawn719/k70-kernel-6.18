@@ -8,6 +8,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,sm8550-gpucc.h>
@@ -575,6 +576,12 @@ static const struct of_device_id gpu_cc_sm8550_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, gpu_cc_sm8550_match_table);
 
+static void gpu_cc_vermeer_sync_state(struct device *dev)
+{
+	clk_sync_state(dev);
+	of_genpd_sync_state(dev->of_node);
+}
+
 static int gpu_cc_sm8550_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -597,6 +604,15 @@ static int gpu_cc_sm8550_probe(struct platform_device *pdev)
 	/* Keep some clocks always-on */
 	qcom_branch_set_clk_en(regmap, 0x9004); /* GPU_CC_CXO_AON_CLK */
 	qcom_branch_set_clk_en(regmap, 0x900c); /* GPU_CC_DEMET_CLK */
+
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    of_machine_is_compatible("xiaomi,vermeer")) {
+		int rc = dev_set_drv_sync_state(&pdev->dev,
+						gpu_cc_vermeer_sync_state);
+
+		if (rc)
+			return rc;
+	}
 
 	{
 		int rc = qcom_cc_really_probe(&pdev->dev, &gpu_cc_sm8550_desc, regmap);

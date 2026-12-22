@@ -6,9 +6,11 @@
  */
 
 #include <linux/clk-provider.h>
+#include <linux/fwnode.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,sm8550-gcc.h>
@@ -3382,6 +3384,12 @@ static const struct of_device_id gcc_sm8550_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, gcc_sm8550_match_table);
 
+static void gcc_vermeer_sync_state(struct device *dev)
+{
+	clk_sync_state(dev);
+	of_genpd_sync_state(dev->of_node);
+}
+
 static bool gcc_vermeer_pcie1_disabled(void)
 {
 	struct device_node *pcie, *phy;
@@ -3627,6 +3635,19 @@ static int gcc_sm8550_probe(struct platform_device *pdev)
 	gcc_vermeer_dwc3_handoff(pdev->dev.of_node);
 	gcc_vermeer_uart_handoff(pdev->dev.of_node);
 	gcc_vermeer_ufs_handoff(pdev->dev.of_node);
+
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    of_machine_is_compatible("xiaomi,vermeer")) {
+		/*
+		 * The GPU consumes 3d6a000.gmu through a phandle without
+		 * binding a platform driver. Let deferred probing complete the
+		 * GCC/GPUCC sync_state callbacks instead of waiting forever.
+		 */
+		fw_devlink_sync_state_timeout();
+		ret = dev_set_drv_sync_state(&pdev->dev, gcc_vermeer_sync_state);
+		if (ret)
+			return ret;
+	}
 
 	return qcom_cc_really_probe(&pdev->dev, &gcc_sm8550_desc, regmap);
 }

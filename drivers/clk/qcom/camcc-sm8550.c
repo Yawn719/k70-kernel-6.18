@@ -3606,6 +3606,12 @@ static const struct of_device_id cam_cc_sm8550_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, cam_cc_sm8550_match_table);
 
+static void cam_cc_vermeer_sync_state(struct device *dev)
+{
+	clk_sync_state(dev);
+	of_genpd_sync_state(dev->of_node);
+}
+
 /*
  * Vermeer (SM8550 / Kalama v2) CamX clock voltage corner tables, dynamic
  * MMCX/MXC corner scaling, qcom_clk_get_voltage() for msm-mmrm, and
@@ -4116,6 +4122,14 @@ static struct platform_driver camcc_gdsc_reg_driver = {
 static int cam_cc_sm8550_probe(struct platform_device *pdev)
 {
 	int ret;
+
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    of_machine_is_compatible("xiaomi,vermeer")) {
+		ret = dev_set_drv_sync_state(&pdev->dev,
+						cam_cc_vermeer_sync_state);
+		if (ret)
+			return ret;
+	}
 
 	ret = qcom_cc_probe(pdev, &cam_cc_sm8550_desc);
 	if (ret)
