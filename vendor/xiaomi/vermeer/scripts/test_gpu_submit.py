@@ -103,7 +103,7 @@ int main(void)
             subprocess.run([exe], check=True, timeout=5)
 
     def test_vm_bind_prime_reservation(self):
-        """An importer holding resv must not wait for a page-table-only job."""
+        """Mapped and unmapped objects stay busy without a PRIME deadlock."""
         source = (MSM / "msm_gem_vma.c").read_text()
         start = source.index("static void\nvm_bind_job_attach_fences(")
         attach = source[start:source.index("\n}", start) + 2]
@@ -114,15 +114,38 @@ int main(void)
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 """ + usage + r"""
 struct dma_fence { bool done; };
 struct dma_resv { struct dma_fence *fence; enum dma_resv_usage usage; };
 struct drm_gem_object { struct dma_resv *resv; bool imported; };
+struct list_head { struct list_head *next; };
+struct msm_vm_op {
+    enum { MSM_VM_OP_MAP, MSM_VM_OP_UNMAP } op;
+    struct drm_gem_object *obj;
+    struct list_head node;
+};
 struct msm_vm_bind_job {
     unsigned int nr_ops;
     struct { struct drm_gem_object *obj; } ops[3];
     struct dma_fence *fence;
+    struct list_head vm_ops;
 };
+#define container_of(ptr, type, member) \
+    ((type *)((char *)(ptr) - offsetof(type, member)))
+#define list_for_each_entry(pos, head, member) \
+    for (pos = container_of((head)->next, typeof(*pos), member); \
+         &pos->member != (head); \
+         pos = container_of(pos->member.next, typeof(*pos), member))
+#define INIT_LIST_HEAD(h) ((h)->next = (h))
+static void list_add_tail(struct list_head *new, struct list_head *head)
+{
+    struct list_head *tail = head;
+    while (tail->next != head)
+        tail = tail->next;
+    new->next = head;
+    tail->next = new;
+}
 static bool board;
 #define vermeer_vm_bind_bookkeep() board
 #define drm_gem_is_imported(o) ((o)->imported)
@@ -142,25 +165,137 @@ int main(void)
 {
     for (int i = 0; i < 2; i++) {
         struct dma_fence bind = {};
-        struct dma_resv shared = {}, local = {};
-        struct drm_gem_object a = { &shared, true }, b = { &local, false };
+        struct dma_resv mapped_shared = {}, mapped_local = {};
+        struct dma_resv unmapped_shared = {}, unmapped_local = {};
+        struct drm_gem_object a = { &mapped_shared, true };
+        struct drm_gem_object b = { &mapped_local, false };
+        struct drm_gem_object c = { &unmapped_shared, true };
+        struct drm_gem_object d = { &unmapped_local, false };
         struct msm_vm_bind_job job = { 3, {{&a}, {NULL}, {&b}}, &bind };
+        struct msm_vm_op ops[] = {
+            { .op = MSM_VM_OP_UNMAP, .obj = &c },
+            { .op = MSM_VM_OP_MAP, .obj = &a },
+            { .op = MSM_VM_OP_UNMAP, .obj = &d },
+        };
+
+        INIT_LIST_HEAD(&job.vm_ops);
+        for (unsigned j = 0; j < 3; j++)
+            list_add_tail(&ops[j].node, &job.vm_ops);
 
         board = i;
         vm_bind_job_attach_fences(&job);
-        assert(shared.fence == &bind && local.fence == &bind);
-        /* PRIME maps under resv. The MSM shrinker must still see both. */
-        assert(must_wait(&shared, DMA_RESV_USAGE_KERNEL) == !board);
-        assert(must_wait(&local, DMA_RESV_USAGE_KERNEL));
-        assert(must_wait(&shared, DMA_RESV_USAGE_BOOKKEEP));
-        assert(must_wait(&local, DMA_RESV_USAGE_BOOKKEEP));
+        assert(mapped_shared.fence == &bind && mapped_local.fence == &bind);
+        assert(unmapped_shared.fence == &bind && unmapped_local.fence == &bind);
+        /* Only imported VM_BIND fences avoid PRIME's KERNEL wait. */
+        assert(must_wait(&mapped_shared, DMA_RESV_USAGE_KERNEL) == !board);
+        assert(must_wait(&unmapped_shared, DMA_RESV_USAGE_KERNEL) == !board);
+        assert(must_wait(&mapped_local, DMA_RESV_USAGE_KERNEL));
+        assert(must_wait(&unmapped_local, DMA_RESV_USAGE_KERNEL));
+        /* The MSM shrinker queries BOOKKEEP and must see every object. */
+        assert(must_wait(&mapped_shared, DMA_RESV_USAGE_BOOKKEEP));
+        assert(must_wait(&unmapped_shared, DMA_RESV_USAGE_BOOKKEEP));
+        assert(must_wait(&mapped_local, DMA_RESV_USAGE_BOOKKEEP));
+        assert(must_wait(&unmapped_local, DMA_RESV_USAGE_BOOKKEEP));
         bind.done = true;
-        assert(!must_wait(&shared, DMA_RESV_USAGE_BOOKKEEP));
+        assert(!must_wait(&mapped_shared, DMA_RESV_USAGE_BOOKKEEP));
+        assert(!must_wait(&unmapped_shared, DMA_RESV_USAGE_BOOKKEEP));
     }
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "vm-bind"
+            subprocess.run(["cc", "-Wall", "-Werror", "-x", "c", "-", "-o", exe],
+                           input=code, text=True, check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
+    def test_vm_bind_unmap_reserves_fence(self):
+        """Queued unmaps reserve and propagate the fence slot they need."""
+        source = (MSM / "msm_gem_vma.c").read_text()
+        start = source.index("static int\nvm_op_enqueue(")
+        enqueue = source[start:source.index("\nstatic struct drm_gpuva *", start)]
+        code = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+struct dma_resv {};
+struct drm_gem_object { struct dma_resv *resv; int gets; };
+struct list_head { struct list_head *next; };
+enum msm_vm_op_type { MSM_VM_OP_MAP = 1, MSM_VM_OP_UNMAP = 2 };
+struct msm_vm_op {
+    enum msm_vm_op_type op;
+    int tag;
+    struct drm_gem_object *obj;
+    struct list_head node;
+};
+struct msm_vm_bind_job { struct list_head vm_ops; };
+struct op_arg { struct msm_vm_bind_job *job; };
+static struct msm_vm_op allocated;
+static struct msm_vm_bind_job job;
+static struct op_arg arg = { .job = &job };
+static bool alloc_fail;
+static int reserve_error, reserve_calls;
+static struct dma_resv *reserve_resv;
+#define GFP_KERNEL 0
+#define kmalloc(size, flags) (alloc_fail ? NULL : &allocated)
+#define INIT_LIST_HEAD(h) ((h)->next = (h))
+static void list_add_tail(struct list_head *new, struct list_head *head)
+{
+    new->next = head;
+    head->next = new;
+}
+static int dma_resv_reserve_fences(struct dma_resv *resv, unsigned int nr)
+{
+    assert(nr == 1);
+    reserve_calls++;
+    reserve_resv = resv;
+    return reserve_error;
+}
+static void drm_gem_object_get(struct drm_gem_object *obj) { obj->gets++; }
+""" + enqueue + r"""
+int main(void)
+{
+    struct dma_resv resv = {};
+    struct drm_gem_object obj = { &resv };
+    INIT_LIST_HEAD(&job.vm_ops);
+
+    reserve_error = -ENOMEM;
+    assert(vm_op_enqueue(&arg, (struct msm_vm_op){
+        .op = MSM_VM_OP_UNMAP, .tag = 1, .obj = &obj }) == -ENOMEM);
+    assert(reserve_calls == 1 && reserve_resv == &resv);
+    assert(job.vm_ops.next == &job.vm_ops && !obj.gets);
+
+    reserve_error = 0;
+    reserve_calls = 0;
+    alloc_fail = true;
+    assert(vm_op_enqueue(&arg, (struct msm_vm_op){
+        .op = MSM_VM_OP_UNMAP, .tag = 2, .obj = &obj }) == -ENOMEM);
+    assert(reserve_calls == 1 && !obj.gets);
+    assert(job.vm_ops.next == &job.vm_ops);
+
+    alloc_fail = false;
+    reserve_calls = 0;
+    assert(!vm_op_enqueue(&arg, (struct msm_vm_op){
+        .op = MSM_VM_OP_MAP, .tag = 3, .obj = &obj }));
+    assert(!reserve_calls && obj.gets == 1 && allocated.tag == 3);
+    assert(job.vm_ops.next == &allocated.node && allocated.obj == &obj);
+
+    INIT_LIST_HEAD(&job.vm_ops);
+    obj.gets = 0;
+    assert(!vm_op_enqueue(&arg, (struct msm_vm_op){
+        .op = MSM_VM_OP_UNMAP, .tag = 4, .obj = NULL }));
+    assert(!reserve_calls && !obj.gets && allocated.tag == 4);
+
+    INIT_LIST_HEAD(&job.vm_ops);
+    obj.gets = 0;
+    assert(!vm_op_enqueue(&arg, (struct msm_vm_op){
+        .op = MSM_VM_OP_UNMAP, .tag = 5, .obj = &obj }));
+    assert(reserve_calls == 1 && obj.gets == 1 && allocated.tag == 5);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "vm-op"
             subprocess.run(["cc", "-Wall", "-Werror", "-x", "c", "-", "-o", exe],
                            input=code, text=True, check=True)
             subprocess.run([exe], check=True, timeout=5)
