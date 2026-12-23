@@ -842,7 +842,7 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
         # A random filesystem UUID invalidates the kernel .incbin on every run.
         fsid = uuid.uuid5(uuid.NAMESPACE_URL, "android://xiaomi/vermeer/vendor-overlay")
         # Keep the optional system_ext library inside the 32 MiB ramdisk.
-        compression = (["-zzstd,level=12", "-C32768"] if (root / SF_NAME).is_file()
+        compression = (["-zzstd,level=19", "-C32768"] if (root / SF_NAME).is_file()
                        else ["-zzstd,level=12", "-C4096"])
         subprocess.run(["mkfs.erofs", *compression, "-T0", f"-U{fsid}", image, root],
                        check=True)

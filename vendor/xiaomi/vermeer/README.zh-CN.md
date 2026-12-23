@@ -249,7 +249,7 @@ DDK 覆盖层的 `media_codecs_sw.xml` 同时挂载到 vendor 的三份媒体清
 
 #### 可选的 PQ 主屏合成测试
 
-将原厂 `/system_ext/lib64/libsurfaceflinger.so` 放到所选 `vendor.img` 旁。仅支持上述 ROM，文件 SHA-256 为 `ffb46ce362375a795a7960373ce82ed48ef399a36b048c77cc3c3ca28abdfc29`。不提供此文件时使用原有路径，提供了不匹配的文件则停止构建。启用后 EROFS 使用 32 KiB 压缩簇和 Zstd 级别 9，保留 ram15 的 32 MiB 限制。启动时仅当实际 system_ext 目标库的长度、哈希和 SELinux 标签匹配才绑定覆盖文件。不要单独将此显示库用于缺少 AB30 支持的内核。
+将原厂 `/system_ext/lib64/libsurfaceflinger.so` 放到所选 `vendor.img` 旁。仅支持上述 ROM，文件 SHA-256 为 `ffb46ce362375a795a7960373ce82ed48ef399a36b048c77cc3c3ca28abdfc29`。不提供此文件时使用原有路径，提供了不匹配的文件则停止构建。启用后 EROFS 使用 32 KiB 压缩簇和 Zstd 级别 19，保留 ram15 的 32 MiB 限制。启动时仅当实际 system_ext 目标库的长度、哈希和 SELinux 标签匹配才绑定覆盖文件。不要单独将此显示库用于缺少 AB30 支持的内核。
 
 `Output::pickColorProfile` 使用当前可见图层的 HDR 数据空间。实体屏有 BT.2020 PQ 时请求 RGBA1010102，退出后请求 RGBA8888。虚拟屏和初始化流程保持原样。判断条件适用于所有 PQ 图层，包括使用 PQ 的壁纸。Vermeer 的 SM8550 DPU 仅为原本支持 ARGB2101010 的平面增加线性 ABGR2101010，保留原压缩和旋转限制。
 
