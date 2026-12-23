@@ -8,7 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from overlay import ASSETS, graphics_tail, renderengine_actions, split_frame_history_lock
+from overlay import ASSETS, graphics_tail, patch_camera_egl_version, renderengine_actions, split_frame_history_lock
 
 
 class GraphicsTest(unittest.TestCase):
@@ -53,9 +53,41 @@ class GraphicsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 split_frame_history_lock(invalid)
 
+    @staticmethod
+    def egl_library():
+        tools = ASSETS.parent / 'tools/erofs'
+        return subprocess.check_output(
+            [tools / 'bin/dump.erofs', '--cat', '--path=/libEGL.so',
+             ASSETS / 'vendor-overlay.erofs'],
+            env=dict(os.environ, LD_LIBRARY_PATH=str(tools / 'lib')))
+
+    def test_camera_egl_version(self):
+        original = self.egl_library()
+        patched = patch_camera_egl_version(original)
+        ph_off = 64 + 2 * 56
+        self.assertEqual(struct.unpack_from('<QQ', patched, ph_off + 32), (0x2116c, 0x2116c))
+        self.assertEqual(struct.unpack_from('<I', patched, 0x2781c)[0], 0x1400464b)
+        self.assertEqual(
+            struct.unpack_from('<9I', patched, 0x39148),
+            (0xf0000089, 0x39436129, 0x7100053f, 0x54000081,
+             0xb0fffea0, 0x9110d400, 0x17ffb9a5, 0x39442008, 0x17ffb9ae),
+        )
+        changed = {i for i, (a, b) in enumerate(zip(original, patched, strict=True)) if a != b}
+        self.assertTrue(changed <= (
+            set(range(ph_off + 32, ph_off + 48)) |
+            set(range(0x2781c, 0x27820)) |
+            set(range(0x39148, 0x3916c))
+        ))
+        for invalid in (patched, original[:-1], b''):
+            with self.assertRaises(ValueError):
+                patch_camera_egl_version(invalid)
+
     def test_board_tail(self):
         keep = '\nro.vendor.display.default_fps=120\npersist.vendor.camera.ts.beauty.enabled=0\n'
-        tail = ('\ndebug.sf.disable_backpressure=1\n# Bypass libalAILDC.so (old stack)\n'
+        tail = ('\ndebug.sf.disable_backpressure=1\n'
+                '# Disable MIUI LiveShot (EGL_YUV_BUFFER_EXT unsupported on Route-B ANGLE)\n'
+                'ro.product.camera.livephoto.support=5\n'
+                '# Bypass libalAILDC.so (old stack)\n'
                 'persist.vendor.camera.LDC.debug=192\n' + keep[1:])
         self.assertEqual(graphics_tail(tail), keep)
         self.assertEqual(graphics_tail(keep), keep)

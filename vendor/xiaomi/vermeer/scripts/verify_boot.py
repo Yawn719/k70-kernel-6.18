@@ -13,7 +13,7 @@ from camera_compat import (P010_SHA256, WIDE_FIXED, EIS_SHA256, LIBRARIES, OPENC
                            SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
-from overlay import (ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
+from overlay import (CAMERA_EGL_FIXED_SHA256, ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
                      hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file, SF_NAME, SF_PQ, SF_STOCK)
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
@@ -111,6 +111,12 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
         display = read_vendor_file(overlay, "/libnativedisplay.so")
         if hashlib.sha256(display).hexdigest() != NATIVE_DISPLAY_FIXED_SHA256:
             raise ValueError("Unexpected OS4 LegacySurfaceTexture frame history lock")
+        egl = read_vendor_file(overlay, "/libEGL.so")
+        if hashlib.sha256(egl).hexdigest() != CAMERA_EGL_FIXED_SHA256:
+            raise ValueError("Unexpected OS4 camera EGL version override")
+        if any(line.startswith(b"ro.product.camera.livephoto.support=")
+               for line in props.splitlines()):
+            raise ValueError("OS4 overlay overrides live photo support")
         if read_vendor_file(overlay, "/os402-minidump.rc") != charger_monitor(
                 read_vendor_file(vendor_image, "/etc/init/minidump.rc")):
             raise ValueError("Unexpected OS4 minidump.rc overlay")

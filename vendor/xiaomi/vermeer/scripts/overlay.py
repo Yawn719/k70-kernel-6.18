@@ -25,6 +25,8 @@ COMPOSER3_SHA256 = "576ea1d57b2bee12dc0613430e56d8a53fbb12036517b71d7b85c3f5d460
 DISPLAYFEATURE_SHA256 = "6a03f2c06d4a653a0740f8f240bb90e841a623eb14bb97282a91fec325545cf4"
 NATIVE_DISPLAY_SHA256 = "b7ad33342b4e885fa94dd1567e76504ebed9643d42e4ef7ebe9df0d4d4f4d241"
 NATIVE_DISPLAY_FIXED_SHA256 = "0e6ed4967f4f9f5e3d19dcbbc37af7a3046d8d7e7d80dd55d07db4cc22ba5d14"
+CAMERA_EGL_SHA256 = "bf1c7dc0b54a673ad4fa15dae3c4cb244d5a3ff7c0a3ef58267de05a1508908b"
+CAMERA_EGL_FIXED_SHA256 = "4e739cedf2fd0db183e13f4b74cde9049dbf469ecb3d3edcc91f4807c312a3d9"
 
 
 SF_NAME = "libsurfaceflinger.so"
@@ -97,6 +99,45 @@ def split_frame_history_lock(data):
             struct.pack_into("<I", result, site, add | (0x30 << 10))
     if hashlib.sha256(result).hexdigest() != NATIVE_DISPLAY_FIXED_SHA256:
         raise ValueError("Unexpected frame history patch output")
+    return bytes(result)
+
+
+def patch_camera_egl_version(data):
+    """Report EGL 1.4 only to com.android.camera for LiveShot's RGBA fallback."""
+    if hashlib.sha256(data).hexdigest() != CAMERA_EGL_SHA256:
+        raise ValueError("Unexpected Route-B libEGL.so")
+    # Reuse the existing com.android.camera loader flag at 0x4c0d8 (1 iff
+    # libEGL_vermeercamera.so loaded). Keep driver initialization at EGL 1.5
+    # and only change eglQueryString(EGL_VERSION) so LiveShotManager avoids
+    # YuvEglCore (EGL_YUV_BUFFER_EXT is unsupported on both Mesa and ANGLE).
+    cave = 0x39148
+    trampoline = (
+        0xf0000089,  # adrp x9, 0x4c000
+        0x39436129,  # ldrb w9, [x9, #0xd8]
+        0x7100053f,  # cmp  w9, #1
+        0x54000081,  # b.ne 0x39164
+        0xb0fffea0,  # adrp x0, 0xe000
+        0x9110d400,  # add  x0, x0, #0x435 ("1.4 Android META-EGL")
+        0x17ffb9a5,  # b    0x277f4 (eglQueryStringImpl epilogue)
+        0x39442008,  # ldrb w8, [x0, #0x108] (original at 0x2781c)
+        0x17ffb9ae,  # b    0x27820
+    )
+    patch = b"".join(struct.pack("<I", insn) for insn in trampoline)
+    ph_off = 64 + 2 * 56
+    p_type, p_flags, p_off, p_va, _, p_fsz, p_msz, _ = struct.unpack_from("<IIQQQQQQ", data, ph_off)
+    if (p_type, p_flags, p_off, p_va, p_fsz, p_msz) != (1, 5, 0x18000, 0x18000, 0x21147, 0x21147):
+        raise ValueError("Unexpected libEGL.so RX segment layout")
+    if (struct.unpack_from("<I", data, 0x2781c)[0] != 0x39442008 or
+            data[0xe435:0xe44a] != b"1.4 Android META-EGL\x00" or
+            data[cave:cave + len(patch)] != b"\x00" * len(patch)):
+        raise ValueError("Unexpected libEGL.so eglQueryString layout")
+    result = bytearray(data)
+    new_sz = (cave + len(patch)) - p_off
+    struct.pack_into("<QQ", result, ph_off + 32, new_sz, new_sz)
+    struct.pack_into("<I", result, 0x2781c, 0x1400464b)  # b 0x39148
+    result[cave:cave + len(patch)] = patch
+    if hashlib.sha256(result).hexdigest() != CAMERA_EGL_FIXED_SHA256:
+        raise ValueError("Unexpected camera EGL patch output")
     return bytes(result)
 
 
@@ -188,9 +229,11 @@ on init && {stack}
 def graphics_tail(tail):
     # Leave LDC selection to the camera plugin. Do not overwrite persisted settings.
     # Preserve stock SurfaceFlinger pacing with the Turnip renderer.
+    # Leave LiveShot enablement to the ROM and MiuiCamera defaults.
     return "".join(line for line in tail.splitlines(keepends=True) if not line.startswith((
         "# Bypass libalAILDC.so ", "persist.vendor.camera.LDC.debug=",
         "debug.sf.disable_backpressure=",
+        "# Disable MIUI LiveShot ", "ro.product.camera.livephoto.support=",
     )))
 
 
@@ -752,6 +795,8 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
         if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
             display = root / "libnativedisplay.so"
             display.write_bytes(split_frame_history_lock(display.read_bytes()))
+            egl = root / "libEGL.so"
+            egl.write_bytes(patch_camera_egl_version(egl.read_bytes()))
             pq = pq_surfaceflinger(vendor_image)
             if pq is not None:
                 # Inherit the exact system_lib_file label and mode.
