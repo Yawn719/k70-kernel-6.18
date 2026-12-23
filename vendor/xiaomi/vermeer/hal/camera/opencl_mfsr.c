@@ -28,10 +28,12 @@ typedef cl_bitfield cl_command_queue_properties;
 typedef cl_uint cl_bool;
 
 #define CL_SUCCESS 0
+#define CL_DEVICE_NOT_FOUND -1
 #define CL_INVALID_VALUE -30
 #define CL_INVALID_MEM_OBJECT -38
 #define CL_INVALID_EVENT_WAIT_LIST -57
 #define CL_INVALID_OPERATION -59
+#define F_OK 0
 #define CL_MEM_COPY_HOST_PTR (1ULL << 5)
 #define CL_MEM_USE_HOST_PTR (1ULL << 3)
 #define CL_CONTEXT_REFERENCE_COUNT 0x1080
@@ -66,8 +68,51 @@ extern int pthread_mutex_unlock(pthread_mutex_t *m);
 extern int pthread_create(pthread_t *t, const void *attr,
 			  void *(*fn)(void *), void *arg);
 extern int pthread_join(pthread_t t, void **ret);
+struct dl_info {
+	const char *dli_fname;
+	void *dli_fbase;
+	const char *dli_sname;
+	void *dli_saddr;
+};
+
+extern int access(const char *path, int mode);
 extern void *dlopen(const char *filename, int flags);
 extern void *dlsym(void *handle, const char *symbol);
+extern int dladdr(const void *addr, struct dl_info *info);
+
+/*
+ * On Route-B without /dev/kgsl-3d0, libgsl.so falls back to stub-GPU mode
+ * and still reports a fake GPU device whose OpenCL kernels silently succeed
+ * as no-ops. Refuse to expose that stub GPU to OS4 camera libraries verified
+ * to fail OpenCL initialization cleanly on CL_DEVICE_NOT_FOUND rather than
+ * executing no-op denoise, tone-mapping, overexposure-mask or segmentation
+ * kernels. Leave MFSR (handled on CPU below), AWB, deblur and callers that
+ * ignore clGetDeviceIDs errors untouched.
+ */
+static int hide_stub_gpu_for_caller(const void *caller)
+{
+	static const char *const libs[] = {
+		"libmi_supernight_raw.so",
+		"libmialgo_ellc.so",
+		"libmialgo_aisn.so",
+		"libmialgo_ie_capture.so",
+		"libalAI_Seg_CFR.so",
+	};
+	if (!caller || access("/dev/kgsl-3d0", F_OK) == 0)
+		return 0;
+	struct dl_info info;
+	memset(&info, 0, sizeof(info));
+	if (!dladdr(caller, &info) || !info.dli_fname)
+		return 0;
+	const char *base = info.dli_fname;
+	for (const char *p = info.dli_fname; *p; p++)
+		if (*p == '/')
+			base = p + 1;
+	for (size_t i = 0; i < sizeof(libs) / sizeof(libs[0]); i++)
+		if (strcmp(base, libs[i]) == 0)
+			return 1;
+	return 0;
+}
 
 /* Minimal SHA-256 for verifying exact ArcSoft MFSR binary blobs. */
 static const uint32_t sha256_k[64] = {
@@ -1245,6 +1290,10 @@ void *clCreateContext(const intptr_t *props, cl_uint n, void *const *devices,
 void *clCreateContextFromType(const intptr_t *props, cl_device_type type,
 			      context_notify_t notify, void *data, cl_int *err)
 {
+	if (hide_stub_gpu_for_caller(__builtin_return_address(0))) {
+		if (err) *err = CL_DEVICE_NOT_FOUND;
+		return NULL;
+	}
 	typedef void *(*create_t)(const intptr_t *, cl_device_type,
 				  context_notify_t, void *, cl_int *);
 	create_t create = (create_t)cb_sym("cb_create_context_from_type");
@@ -2126,7 +2175,21 @@ cl_int clSetKernelExecInfo(void *kernel, cl_uint name, size_t size, const void *
 FWD_CL(clGetPlatformIDs, cb_get_platform_ids)
 FWD_CL(clIcdGetPlatformIDsKHR, cb_get_platform_ids)
 FWD_CL(clGetPlatformInfo, cb_get_platform_info)
-FWD_CL(clGetDeviceIDs, cb_get_device_ids)
+
+cl_int clGetDeviceIDs(void *platform, cl_device_type device_type,
+		      cl_uint num_entries, void **devices, cl_uint *num_devices)
+{
+	if (hide_stub_gpu_for_caller(__builtin_return_address(0))) {
+		if (num_devices)
+			*num_devices = 0;
+		return CL_DEVICE_NOT_FOUND;
+	}
+	typedef cl_int (*fn_t)(void *, cl_device_type, cl_uint, void **, cl_uint *);
+	fn_t fn = (fn_t)cb_sym("cb_get_device_ids");
+	return fn ? CB_CALL(fn, platform, device_type, num_entries, devices, num_devices)
+		  : CL_INVALID_OPERATION;
+}
+
 FWD_CL(clGetDeviceInfo, cb_get_device_info)
 FWD_CL(clCreateSubDevices, cb_create_sub_devices)
 FWD_CL(clRetainDevice, cb_retain_device)

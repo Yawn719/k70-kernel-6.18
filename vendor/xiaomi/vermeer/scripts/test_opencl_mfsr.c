@@ -13,13 +13,18 @@
 #define pthread_mutex_unlock mfsr_fake_mutex_unlock
 #define pthread_create mfsr_fake_pthread_create
 #define pthread_join mfsr_fake_pthread_join
+#define access test_access
 #define dlopen test_dlopen
 #define dlsym test_dlsym
+#define dladdr test_dladdr
 #define RTLD_NOW 2
 #define RTLD_DEFAULT ((void *)0)
 
+struct dl_info;
+static int test_access(const char *path, int mode);
 static void *test_dlopen(const char *name, int flags);
 static void *test_dlsym(void *handle, const char *sym);
+static int test_dladdr(const void *addr, struct dl_info *info);
 
 #include "../hal/camera/opencl_mfsr.c"
 
@@ -29,8 +34,10 @@ static void *test_dlsym(void *handle, const char *sym);
 #undef pthread_mutex_unlock
 #undef pthread_create
 #undef pthread_join
+#undef access
 #undef dlopen
 #undef dlsym
+#undef dladdr
 
 static pthread_mutex_t host_loader = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t host_tracking = PTHREAD_MUTEX_INITIALIZER;
@@ -69,6 +76,11 @@ int mfsr_fake_pthread_join(mfsr_fake_pthread_t t, void **ret)
 static int cb_buf_calls;
 static int cb_ndrange_calls;
 static int cb_release_ctx_calls;
+static int cb_device_ids_calls;
+static int cb_ctx_type_calls;
+static int mock_kgsl_present;
+static const char *mock_caller_fname;
+static int mock_dladdr_ok = 1;
 static cl_uint mock_ctx_refcount = 1;
 static int mock_ctx_a, mock_ctx_b;
 static int mock_prog_other, mock_prog0, mock_prog1;
@@ -268,6 +280,43 @@ static void *mock_create_context(const intptr_t *props, cl_uint n, void *const *
 	return &mock_ctx_a;
 }
 
+static int test_access(const char *path, int mode)
+{
+	assert(path && strcmp(path, "/dev/kgsl-3d0") == 0 && mode == F_OK);
+	return mock_kgsl_present ? 0 : -1;
+}
+
+static int test_dladdr(const void *addr, struct dl_info *info)
+{
+	assert(addr && info);
+	if (!mock_dladdr_ok)
+		return 0;
+	info->dli_fname = mock_caller_fname;
+	return 1;
+}
+
+static cl_int mock_get_device_ids(void *platform, cl_device_type type,
+				  cl_uint num_entries, void **devices, cl_uint *num_devices)
+{
+	(void)platform; (void)type; (void)num_entries; (void)devices;
+	assert(held);
+	cb_device_ids_calls++;
+	if (num_devices)
+		*num_devices = 1;
+	return CL_SUCCESS;
+}
+
+static void *mock_create_context_from_type(const intptr_t *props, cl_device_type type,
+					   context_notify_t notify, void *data, cl_int *err)
+{
+	(void)props; (void)type; (void)notify; (void)data;
+	assert(held);
+	cb_ctx_type_calls++;
+	if (err)
+		*err = CL_SUCCESS;
+	return &mock_ctx_a;
+}
+
 static void *test_dlsym(void *handle, const char *sym)
 {
 	if (handle != &mock_cb_handle || !sym)
@@ -276,6 +325,9 @@ static void *test_dlsym(void *handle, const char *sym)
 	if (strcmp(sym, "cb_common_lock_global_mutex") == 0) return (void *)mock_lock;
 	if (strcmp(sym, "cb_common_unlock_global_mutex") == 0)
 		return omit_unlock ? NULL : (void *)mock_unlock;
+	if (strcmp(sym, "cb_get_device_ids") == 0) return (void *)mock_get_device_ids;
+	if (strcmp(sym, "cb_create_context_from_type") == 0)
+		return (void *)mock_create_context_from_type;
 	if (strcmp(sym, "cb_release_mem_object") == 0) return (void *)mock_release_mem;
 	if (strcmp(sym, "cb_set_kernel_arg") == 0) return (void *)mock_set_arg;
 	if (strcmp(sym, "cb_create_context") == 0) return (void *)mock_create_context;
@@ -344,6 +396,58 @@ int main(void)
 	assert(!pthread_mutex_unlock(&driver_lock));
 
 	test_create_source();
+
+	/* Stub-GPU hiding: only verified mialgo_engine / alAI_Seg_CFR callers
+	 * receive CL_DEVICE_NOT_FOUND when /dev/kgsl-3d0 is absent. */
+	static const char *const hidden_callers[] = {
+		"/odm/lib64/libmi_supernight_raw.so",
+		"/odm/lib64/libmialgo_ellc.so",
+		"/odm/lib64/libmialgo_aisn.so",
+		"/odm/lib64/libmialgo_ie_capture.so",
+		"/odm/lib64/libalAI_Seg_CFR.so",
+		"libmi_supernight_raw.so",
+	};
+	static const char *const passthrough_callers[] = {
+		"/odm/lib64/libarcsoft_mf_superresolution.so",
+		"/odm/lib64/libmiai_deblur.so",
+		"/odm/lib64/camera/components/com.qti.stats.awb.so",
+		"/odm/lib64/librawnrv2_shared.so",
+		"/odm/lib64/foo_libmi_supernight_raw.so",
+		NULL,
+	};
+	cl_uint num_dev = 99;
+	mock_kgsl_present = 1;
+	mock_caller_fname = hidden_callers[0];
+	assert(clGetDeviceIDs(NULL, 4, 0, NULL, &num_dev) == CL_SUCCESS && num_dev == 1);
+	assert(clCreateContextFromType(NULL, 4, NULL, NULL, &err) == &mock_ctx_a && err == CL_SUCCESS);
+	assert(cb_device_ids_calls == 1 && cb_ctx_type_calls == 1);
+
+	mock_kgsl_present = 0;
+	for (size_t i = 0; i < sizeof(hidden_callers) / sizeof(hidden_callers[0]); i++) {
+		mock_caller_fname = hidden_callers[i];
+		num_dev = 99;
+		err = 99;
+		assert(clGetDeviceIDs(NULL, 4, 0, NULL, &num_dev) == CL_DEVICE_NOT_FOUND && num_dev == 0);
+		assert(clGetDeviceIDs(NULL, 0xffffffffu, 0, NULL, NULL) == CL_DEVICE_NOT_FOUND);
+		assert(clCreateContextFromType(NULL, 4, NULL, NULL, &err) == NULL && err == CL_DEVICE_NOT_FOUND);
+		assert(clCreateContextFromType(NULL, 2, NULL, NULL, NULL) == NULL);
+		assert(cb_device_ids_calls == 1 && cb_ctx_type_calls == 1 && !held);
+	}
+	mock_dladdr_ok = 0;
+	mock_caller_fname = hidden_callers[0];
+	num_dev = 99;
+	assert(clGetDeviceIDs(NULL, 4, 0, NULL, &num_dev) == CL_SUCCESS && num_dev == 1);
+	mock_dladdr_ok = 1;
+	for (size_t i = 0; i < sizeof(passthrough_callers) / sizeof(passthrough_callers[0]); i++) {
+		int before_dev = cb_device_ids_calls;
+		int before_ctx = cb_ctx_type_calls;
+		mock_caller_fname = passthrough_callers[i];
+		num_dev = 99;
+		assert(clGetDeviceIDs(NULL, 4, 0, NULL, &num_dev) == CL_SUCCESS && num_dev == 1);
+		assert(clCreateContextFromType(NULL, 4, NULL, NULL, &err) == &mock_ctx_a && err == CL_SUCCESS);
+		assert(cb_device_ids_calls == before_dev + 1 && cb_ctx_type_calls == before_ctx + 1);
+	}
+	mock_caller_fname = NULL;
 
 	/* Reuse addresses after a mode switch with outstanding internal refs. */
 	mark_mfsr_ctx_locked(&mock_ctx_a);

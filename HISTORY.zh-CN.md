@@ -365,6 +365,8 @@ git log -G 'system_ext|boot-hal' -p -- vendor/xiaomi/vermeer/recovery/
 
 ## 尚未提交
 
+- **相机算法屏蔽 stub GPU**。针对 `v1.2`（OS4.0.2.0.XNKCNXM、正常室内光、自动 HDR 未触发）反馈的 1×–1.9× 过量噪点与过曝、超广角卡处理中及返回后暂无法重开相机，离线排查确认 Route-B 无 `/dev/kgsl-3d0` 时原厂 `libgsl.so` 退回 stub GPU 仍报告伪造 GPU 设备并让 OpenCL kernel 静默空跑，此前 `opencl_mfsr.c` 仅拦截两份 `libarcsoft_mf_superresolution.so`。本次在缺少 `/dev/kgsl-3d0` 时，对经反汇编确认会在 `CL_DEVICE_NOT_FOUND` 上干净退出的 5 个库（`libmi_supernight_raw.so`、`libmialgo_ellc.so`、`libmialgo_aisn.so`、`libmialgo_ie_capture.so`、`libalAI_Seg_CFR.so`）在 `clGetDeviceIDs` 与 `clCreateContextFromType` 返回 `CL_DEVICE_NOT_FOUND` / `NULL`，保留 MFSR、AWB、deblur 及 `librawnrv2_shared.so` 等未确认错误处理路径的调用方；同步在 `camera_compat.py` 补充 `access` / `dladdr` 桩并在 `test_opencl_mfsr.c` 增加主机单测。主机 `check-vermeer`（204 项测试）与 `libOpenCL.so` 交叉编译通过，本环境无 ADB 与实机日志，实际成片和超广角卡顿是否消除待实机复测。
+
 - **仅保留前置 HDR 修复**。撤销 `c7301790f5bc` 的 P010 分配器补丁，保留普通 HDR 会话模式修复和前置 HDR10+ 标识修正。此前实机验证包含分配器补丁，回退后需重新验证前置录制。
 
 - **N11 息屏亮度与遮挡**。在 OS4.0.2.0.XNKCNXM、B 槽、6.18.68-android17-6-4k-vermeer-speaker5 上，强光进入 AOD 时普通光感约 4474 lux，Aod Wakeup 仍报 3，系统目标为 5 尼特，面板请求和应用均为低亮。遮挡测试没有得到可用于关闭显示的 NonUi 近距事件。沿用 `376513322351` 的高低亮序列，增加标准传感器客户端和按会话校验的 AOD 零亮度控制。临时订阅测试读到了光线和远距初值，未验证近距切换。测试进程超时退出后系统仍有订阅，已正常重启原内核并确认清除。正式客户端在退出会话和可处理的错误路径主动取消订阅。用户反馈两档调光、遮挡和指纹恢复均可用，待机功耗待实测。

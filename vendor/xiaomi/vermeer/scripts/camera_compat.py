@@ -177,8 +177,9 @@ def build(source, output):
                 'malloc', 'calloc', 'free', 'posix_memalign',
                 'memcpy', 'memmove', 'memset', 'memcmp', 'strcmp', 'strncmp',
                 'pthread_mutex_lock', 'pthread_mutex_unlock', 'pthread_create', 'pthread_join',
+                'access',
             ])
-            build_stub(work, 'libdl.so', 'LIBC', ['dlopen', 'dlsym'])
+            build_stub(work, 'libdl.so', 'LIBC', ['dlopen', 'dlsym', 'dladdr'])
             deps = [work / 'libc.so', work / 'libdl.so']
             flags = []
             exports = list(OPENCL_EXPORTS)
