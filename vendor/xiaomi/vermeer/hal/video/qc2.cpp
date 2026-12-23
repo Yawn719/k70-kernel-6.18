@@ -133,7 +133,7 @@ static int convert(const uint8_t *src, int rgba, uint8_t *y, int stride, uint8_t
 struct P010Stripe {
     const uint8_t *src;
     uint8_t *dst;
-    size_t width, pitch, height, rows, next, end;
+    size_t width, srcPitch, dstPitch, height, rows, next, end;
     bool rgb;
 };
 
@@ -177,8 +177,8 @@ static void narrowRows(const P010Stripe &s, size_t first, size_t end)
 {
     for (size_t i = first; i < end; ++i) {
         const size_t row = i < s.height ? i : i + s.rows - s.height;
-        const auto *from = s.src + 2 * row * s.pitch;
-        auto *to = s.dst + row * s.pitch;
+        const auto *from = s.src + 2 * row * s.srcPitch;
+        auto *to = s.dst + row * s.dstPitch;
         const auto *pattern = tile.values[i >= s.height][i & 63];
         size_t x = 0;
 #ifdef __aarch64__
@@ -235,9 +235,9 @@ static void rgbRows(const P010Stripe &s, size_t first, size_t end)
     // Each worker owns whole 2x2 chroma cells. Read the interleaved UV
     // plane once for both luma rows, skipping padding before that plane.
     for (size_t i = first; i < end; i += 2) {
-        const auto *src = reinterpret_cast<const uint16_t *>(s.src) + i * s.pitch;
-        const auto *uv = reinterpret_cast<const uint16_t *>(s.src) + (s.rows + i / 2) * s.pitch;
-        auto *dst = reinterpret_cast<uint32_t *>(s.dst) + i * s.pitch;
+        const auto *src = reinterpret_cast<const uint16_t *>(s.src) + i * s.srcPitch;
+        const auto *uv = reinterpret_cast<const uint16_t *>(s.src) + (s.rows + i / 2) * s.srcPitch;
+        auto *dst = reinterpret_cast<uint32_t *>(s.dst) + i * s.dstPitch;
         size_t x = 0;
 #ifdef __aarch64__
         // Burst 128 bytes at a time from uncached DMA-BUFs. Copy only
@@ -245,7 +245,7 @@ static void rgbRows(const P010Stripe &s, size_t first, size_t end)
         alignas(64) uint16_t pixels[3][64];
         for (; x + 64 <= s.width; x += 64) {
             for (size_t plane = 0; plane < 3; ++plane) {
-                const auto *p = (plane == 2 ? uv : src + plane * s.pitch) + x;
+                const auto *p = (plane == 2 ? uv : src + plane * s.srcPitch) + x;
                 auto a = vld1q_u16_x4(p);
                 auto b = vld1q_u16_x4(p + 32);
                 vst1q_u16_x4(pixels[plane], a);
@@ -264,18 +264,20 @@ static void rgbRows(const P010Stripe &s, size_t first, size_t end)
                                        vdupq_n_s16(64));
                     auto even = pack10(vuzp1_s16(vget_low_s16(y), vget_high_s16(y)), r, g, b);
                     auto odd = pack10(vuzp2_s16(vget_low_s16(y), vget_high_s16(y)), r, g, b);
-                    vst1q_u32(dst + j * s.pitch + x + k, vzip1q_u32(even, odd));
-                    vst1q_u32(dst + j * s.pitch + x + k + 4, vzip2q_u32(even, odd));
+                    vst1q_u32(dst + j * s.dstPitch + x + k, vzip1q_u32(even, odd));
+                    vst1q_u32(dst + j * s.dstPitch + x + k + 4, vzip2q_u32(even, odd));
                 }
             }
         }
 #endif
         for (; x < s.width; x += 2) {
             int u = (uv[x] >> 6) - 512, v = (uv[x + 1] >> 6) - 512;
-            for (size_t j = x; j <= x + s.pitch; j += s.pitch) {
-                for (size_t k = j; k < j + 2; ++k) {
-                    int y = ((src[k] >> 6) - 64) * yScale + rounding;
-                    dst[k] = 0xc0000000u | clip10(y + v * rv) |
+            for (size_t row = 0; row < 2; ++row) {
+                const auto *in = src + row * s.srcPitch + x;
+                auto *out = dst + row * s.dstPitch + x;
+                for (size_t k = 0; k < 2; ++k) {
+                    int y = ((in[k] >> 6) - 64) * yScale + rounding;
+                    out[k] = 0xc0000000u | clip10(y + v * rv) |
                              (clip10(y + u * gu + v * gv) << 10) | (clip10(y + u * bu) << 20);
                 }
             }
@@ -303,12 +305,15 @@ static void *convertP010Stripe(void *arg)
 }
 
 static void convertP010(const uint8_t *src, uint8_t *dst, size_t width,
-                        size_t height, size_t rows, size_t pitch, bool rgb = false)
+                        size_t height, size_t rows, size_t srcPitch, bool rgb = false,
+                        size_t dstPitch = 0)
 {
+    if (!dstPitch)
+        dstPitch = srcPitch;
     const size_t lines = rgb ? height : height + height / 2;
     const size_t count = width * height >= 3840 * 2160 ? 8 :
                          width * height >= 1920 * 1080 ? 4 : 1;
-    P010Stripe work{src, dst, width, pitch, height, rows, 0, lines, rgb};
+    P010Stripe work{src, dst, width, srcPitch, dstPitch, height, rows, 0, lines, rgb};
     pthread_t threads[7];
     size_t started = 0;
     for (size_t i = 1; i < count; ++i)
@@ -336,23 +341,41 @@ int QC2ImageConverter::process(Graphic *src, Graphic *dst)
         return stock(this, src, dst);
 
     const size_t width = src->width(), height = src->height();
-    const size_t stride = src->stride(), rows = dst->sliceHeight();
-    const size_t y = rgb ? dst->stride() / 4 : dst->stride();
-    if (rgb && dst->stride() % 4)
+    const size_t stride = src->stride(), dstStride = dst->stride();
+    const size_t rows = rgb ? src->sliceHeight() : dst->sliceHeight();
+    const size_t dstRows = dst->sliceHeight();
+    const size_t y = rgb ? dstStride / 4 : dstStride;
+    if (rgb && dstStride % 4)
         return -1;
     const size_t inSize = src->allocSize(), outSize = dst->allocSize();
-    if ((camera || p010) && (src->sliceHeight() != rows ||
-            rows != ((height + 31) & ~size_t(31)) ||
-            y != ((width + 127) & ~size_t(127))))
-        return stock(this, src, dst);
-    if (camera && (stride != y || inSize != outSize))
-        return stock(this, src, dst);
-    if (p010 && (stride != 2 * y || stride * (rows + height / 2) > inSize))
-        return stock(this, src, dst);
-    if (!width || !height || ((width | height) & 1) || rows < height ||
-        stride < width * (camera ? 1 : p010 ? 2 : 4) || y < width || stride > INT32_MAX ||
-        y > INT32_MAX || stride * height > inSize || (rgb ? 4 * y * height : y * (rows + height / 2)) > outSize)
+    if (!width || !height || ((width | height) & 1) || rows < height || dstRows < height ||
+        width > INT32_MAX || height > INT32_MAX || stride > INT32_MAX || dstStride > INT32_MAX)
         return -1;
+    const size_t srcPitch = (width + 127) & ~size_t(127);
+    if (rgb) {
+        // Route-B allocator aligns P010 to 128 px / 32 rows, while linear
+        // RGBA1010102 aligns to 64 px (256 bytes) / 16 rows.
+        const size_t dstPitch64 = (width + 63) & ~size_t(63);
+        if (rows != ((height + 31) & ~size_t(31)) || stride != 2 * srcPitch ||
+            (y != dstPitch64 && y != srcPitch))
+            return stock(this, src, dst);
+        if (rows > SIZE_MAX / stride || height / 2 > SIZE_MAX / stride - rows ||
+            height > SIZE_MAX / dstStride ||
+            stride * (rows + height / 2) > inSize || dstStride * height > outSize)
+            return -1;
+    } else {
+        if ((camera || p010) && (src->sliceHeight() != rows ||
+                rows != ((height + 31) & ~size_t(31)) ||
+                y != srcPitch))
+            return stock(this, src, dst);
+        if (camera && (stride != y || inSize != outSize))
+            return stock(this, src, dst);
+        if (p010 && (stride != 2 * y || stride * (rows + height / 2) > inSize))
+            return stock(this, src, dst);
+        if (stride < width * (camera ? 1 : p010 ? 2 : 4) || y < width ||
+            stride * height > inSize || y * (rows + height / 2) > outSize)
+            return -1;
+    }
 
     const int in = src->fd(), out = dst->fd();
     if ((camera || p010) && in >= 0 && out >= 0) {
@@ -371,7 +394,7 @@ int QC2ImageConverter::process(Graphic *src, Graphic *dst)
         if (sync(in, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ)) {
             if (sync(out, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE)) {
                 if (p010) {
-                    convertP010(input, output, width, height, rows, y, rgb);
+                    convertP010(input, output, width, height, rows, rgb ? srcPitch : y, rgb, y);
                     result = 0;
                 } else if (camera) {
                     // The UV plane starts after the aligned luma scanlines.

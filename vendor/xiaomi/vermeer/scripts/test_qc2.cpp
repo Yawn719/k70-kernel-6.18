@@ -15,10 +15,13 @@ static unsigned char src[1920 * 1088 * 3 / 2], dst[sizeof(src)];
 static unsigned char p010[sizeof(src) * 2];
 static unsigned size = sizeof(src), pitch = 1920, format = 0x23;
 static int syncs, delegated, maps;
-static bool same_inode, other_device, stat_error, wallpaper;
+static bool same_inode, other_device, stat_error, wallpaper, portrait1080;
 static uint16_t wallSrc[1280 * 2656 * 3 / 2];
 static uint32_t wallDst[1280 * 2656];
 static unsigned wallSize = sizeof(wallDst);
+static uint16_t portSrc[1152 * (1920 + 960)];
+static uint32_t portDst[1088 * 1920];
+static unsigned portDstRows = 1920, portDstStride = 1088 * 4;
 extern "C" int test_stat(int fd, struct stat *s)
 {
     if (stat_error) return -1;
@@ -27,13 +30,22 @@ extern "C" int test_stat(int fd, struct stat *s)
     return 0;
 }
 
-unsigned Graphic::format() const { return this == &input ? ::format : wallpaper ? 0x2b : 0x7fa30c04; }
-unsigned Graphic::width() const { return wallpaper ? 1224 : 1920; }
-unsigned Graphic::height() const { return wallpaper ? 2656 : 1080; }
-unsigned Graphic::stride() const { return this == &input ? pitch : wallpaper ? 5120 : 1920; }
-unsigned Graphic::sliceHeight() const { return wallpaper ? 2656 : 1088; }
+unsigned Graphic::format() const { return this == &input ? ::format : (wallpaper || portrait1080) ? 0x2b : 0x7fa30c04; }
+unsigned Graphic::width() const { return portrait1080 ? 1080 : wallpaper ? 1224 : 1920; }
+unsigned Graphic::height() const { return portrait1080 ? 1920 : wallpaper ? 2656 : 1080; }
+unsigned Graphic::stride() const
+{
+    if (portrait1080) return this == &input ? 1152 * 2 : portDstStride;
+    return this == &input ? pitch : wallpaper ? 5120 : 1920;
+}
+unsigned Graphic::sliceHeight() const
+{
+    if (portrait1080) return this == &input ? 1920 : portDstRows;
+    return wallpaper ? 2656 : 1088;
+}
 unsigned Graphic::allocSize() const
 {
+    if (portrait1080) return this == &input ? sizeof(portSrc) : sizeof(portDst);
     if (wallpaper) return this == &input ? sizeof(wallSrc) : wallSize;
     return this == &input && ::format == 0x36 ? 2 * size : size;
 }
@@ -43,6 +55,10 @@ int Graphic::fd() const { return this == &input ? 10 : 11; }
 extern "C" void *test_map(void *, size_t n, int, int, int fd, long)
 {
     ++maps;
+    if (portrait1080) {
+        assert(n == (fd == 10 ? sizeof(portSrc) : sizeof(portDst)));
+        return fd == 10 ? static_cast<void *>(portSrc) : static_cast<void *>(portDst);
+    }
     if (wallpaper) {
         assert(n == (fd == 10 ? sizeof(wallSrc) : sizeof(wallDst)));
         return fd == 10 ? static_cast<void *>(wallSrc) : static_cast<void *>(wallDst);
@@ -108,35 +124,55 @@ static void checkGradient()
 
 static void checkRgb10()
 {
-    constexpr size_t width = 130, height = 34, rows = 64, pitch = 256;
-    uint16_t samples[pitch * (rows + height / 2)] = {};
-    uint32_t frame[pitch * rows] = {};
-    for (size_t i = pitch * rows; i < sizeof(samples) / 2; ++i)
+    constexpr size_t width = 130, height = 34, srcRows = 64, srcPitch = 256, dstPitch = 192;
+    uint16_t samples[srcPitch * (srcRows + height / 2)] = {};
+    uint32_t frame[dstPitch * height] = {};
+    for (size_t i = srcPitch * srcRows; i < sizeof(samples) / 2; ++i)
         samples[i] = 512 << 6;
     // First chroma cell is saturated. Remaining cells form a neutral ramp.
-    samples[pitch * rows] = 0;
-    samples[pitch * rows + 1] = 1023 << 6;
+    samples[srcPitch * srcRows] = 0;
+    samples[srcPitch * srcRows + 1] = 1023 << 6;
     for (size_t y = 0; y < height; ++y) {
         for (size_t x = 0; x < width; ++x)
-            samples[y * pitch + x] = (x == 2 ? 64 : x == 3 ? 940 : 400 + x % 4) << 6;
+            samples[y * srcPitch + x] = (x == 2 ? 64 : x == 3 ? 940 : 400 + x % 4) << 6;
     }
     convertP010(reinterpret_cast<const uint8_t *>(samples), reinterpret_cast<uint8_t *>(frame),
-                width, height, rows, pitch, true);
-    for (size_t i = 0; i < pitch * rows; ++i) {
-        if (i % pitch >= width || i / pitch >= height) {
-            assert(frame[i] == 0);
-        } else if (i % pitch < 2 && i / pitch < 2) {
-            assert((frame[i] & 0xfff003ffu) == 0xc00003ffu);
-        } else {
-            unsigned gray = (((samples[i] >> 6) - 64) * 1023 + 438) / 876;
-            assert(frame[i] == (0xc0000000u | gray | (gray << 10) | (gray << 20)));
+                width, height, srcRows, srcPitch, true, dstPitch);
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < dstPitch; ++x) {
+            uint32_t got = frame[y * dstPitch + x];
+            if (x >= width) {
+                assert(got == 0);
+            } else if (x < 2 && y < 2) {
+                assert((got & 0xfff003ffu) == 0xc00003ffu);
+            } else {
+                unsigned gray = (((samples[y * srcPitch + x] >> 6) - 64) * 1023 + 438) / 876;
+                assert(got == (0xc0000000u | gray | (gray << 10) | (gray << 20)));
+            }
         }
     }
+}
+
+static void checkRgb10SliceMismatch()
+{
+    constexpr size_t width = 1280, height = 720, srcRows = 736, pitch = 1280;
+    static uint16_t samples[pitch * (srcRows + height / 2)];
+    static uint32_t frame[pitch * height];
+    for (size_t i = 0; i < pitch * srcRows; ++i)
+        samples[i] = 940 << 6;
+    for (size_t i = pitch * srcRows; i < pitch * (srcRows + height / 2); ++i)
+        samples[i] = 512 << 6;
+    // Different input/output sliceHeight: input UV still sits after srcRows.
+    convertP010(reinterpret_cast<const uint8_t *>(samples), reinterpret_cast<uint8_t *>(frame),
+                width, height, srcRows, pitch, true, pitch);
+    for (size_t i = 0; i < pitch * height; ++i)
+        assert(frame[i] == 0xffffffffu);
 }
 
 int main()
 {
     checkRgb10();
+    checkRgb10SliceMismatch();
     checkGradient();
     checkFrame(3840, 2176, 2176, 3840);
     checkFrame(642, 360, 384, 768);
@@ -195,4 +231,21 @@ int main()
         assert(wallDst[i] == (i % 1280 < 1224 ? 0xffffffffu : 0));
     --wallSize;
     assert(converter.process(&input, &output) == -1 && syncs == 20);
+
+    // Portrait 1080x1920: P010 aligns to 128 px (1152), RGBA1010102 to 64 px (1088).
+    wallpaper = false;
+    portrait1080 = true;
+    same_inode = false;
+    for (size_t i = 0; i < 1152 * 1920; ++i)
+        portSrc[i] = 940 << 6;
+    for (size_t i = 1152 * 1920; i < sizeof(portSrc) / 2; ++i)
+        portSrc[i] = 512 << 6;
+    assert(!converter.process(&input, &output) && syncs == 24 && delegated == 3);
+    for (size_t i = 0; i < 1088 * 1920; ++i)
+        assert(portDst[i] == (i % 1088 < 1080 ? 0xffffffffu : 0));
+    portDstRows = 1919;
+    assert(converter.process(&input, &output) == -1 && syncs == 24 && delegated == 3);
+    portDstRows = 1920;
+    portDstStride = 1024 * 4;
+    assert(converter.process(&input, &output) == -1 && syncs == 24 && delegated == 4);
 }
