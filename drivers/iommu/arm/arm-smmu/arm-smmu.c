@@ -834,11 +834,19 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 
 	domain->geometry.force_aperture = true;
 
-	/* The EVA firmware shares this address layout with the AP. */
+	/*
+	 * Honor the context bank's DT DMA window. Keep the 0x5fffffff cap for
+	 * context banks without qcom,iommu-vmid except venus_ns_pixel, whose
+	 * 4K P010 buffers (32 MiB aligned) exhaust 1.5 GiB alongside
+	 * concurrent sessions such as the dynamic wallpaper.
+	 */
 	if (of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank") ||
 	    of_device_is_compatible(dev->of_node, "qcom,msm-vidc,context-bank")) {
 		u32 pool[2];
 		u64 end;
+		bool is_vidc_ns_pixel =
+			of_device_is_compatible(dev->of_node, "qcom,msm-vidc,context-bank") &&
+			!of_property_match_string(dev->of_node, "label", "venus_ns_pixel");
 
 		ret = of_property_read_u32_array(dev->of_node,
 				"qcom,iommu-dma-addr-pool", pool, ARRAY_SIZE(pool));
@@ -846,7 +854,8 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 			goto out_clear_smmu;
 
 		end = (u64)pool[0] + pool[1] - 1;
-		if (!of_property_present(dev->of_node, "qcom,iommu-vmid"))
+		if (!is_vidc_ns_pixel &&
+		    !of_property_present(dev->of_node, "qcom,iommu-vmid"))
 			end = min_t(u64, end, 0x5fffffffULL);
 		if (!pool[1] || !IS_ALIGNED(pool[0], SZ_4K) ||
 		    !IS_ALIGNED(pool[1], SZ_4K) ||

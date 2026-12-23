@@ -274,7 +274,8 @@ int msm_vidc_memory_map(struct msm_vidc_core *core, struct msm_vidc_map *map)
 	table = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR_OR_NULL(table)) {
 		rc = PTR_ERR(table) ? PTR_ERR(table) : -ENOMEM;
-		d_vpr_e("Failed to map table\n");
+		d_vpr_e("Failed to map table: rc=%d type=%s region=%d size=%zu cb=%s\n",
+			rc, buf_name(map->type), map->region, map->dmabuf->size, cb->name);
 		goto error_table;
 	}
 	if (!has_contiguous_iova(table, map->dmabuf->size)) {

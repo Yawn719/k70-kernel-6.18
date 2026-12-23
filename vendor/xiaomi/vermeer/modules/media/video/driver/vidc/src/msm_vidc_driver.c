@@ -3292,7 +3292,8 @@ int msm_vidc_map_driver_buf(struct msm_vidc_inst *inst,
 	return 0;
 error:
 	if (!found) {
-		if (is_decode_session(inst) && is_output_buffer(buf->type))
+		if (is_decode_session(inst) && is_output_buffer(buf->type) &&
+		    map->skip_delayed_unmap)
 			msm_vidc_put_delayed_unmap(inst, map);
 		msm_vidc_memory_put_dmabuf(inst, map->dmabuf);
 		list_del_init(&map->list);
