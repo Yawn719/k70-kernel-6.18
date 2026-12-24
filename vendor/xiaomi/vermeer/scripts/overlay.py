@@ -166,6 +166,18 @@ def replace_line(path, old, new, count=-1):
     path.write_text(text.replace(old + "\n", new + "\n" if new else "", count))
 
 
+def disable_compress_capture(build_prop):
+    # Vermeer 6.18 AudioReach HAL exposes PCM MultiMedia1..6 only (no comprC*
+    # nodes). Force clients such as MiuiCamera LiveShot onto PCM AudioRecord +
+    # AAC MediaCodec instead of failing createRecord_l(-38) on direct AAC input.
+    for key in (
+        "vendor.audio.compress_capture.enabled",
+        "vendor.audio.compress_capture.aac",
+        "vendor.audio.feature.compress_in.enable",
+    ):
+        replace_line(build_prop, f"{key}=true", f"{key}=false")
+
+
 def placement_action():
     # Seed only the three Kalama defaults at boot, even if post-boot
     # cannot read WALT sysctls. Later Power HAL changes remain effective.
@@ -638,6 +650,7 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
                  "persist.bluetooth.a2dp_offload.disabled=true")
     replace_line(build_prop, "vendor.audio.feature.a2dp_offload.enable=true",
                  "vendor.audio.feature.a2dp_offload.enable=false")
+    disable_compress_capture(build_prop)
     prop_text = build_prop.read_text()
     for extra_prop in (
         "persist.bluetooth.disable.mihc=true",

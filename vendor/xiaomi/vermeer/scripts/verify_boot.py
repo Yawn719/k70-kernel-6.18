@@ -87,6 +87,14 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
         if hashlib.sha256(snpe).hexdigest() != SNPE_FIXED_SHA256:
             raise ValueError("Unexpected Vermeer SNPE runtime library")
     props = subprocess.check_output(["dump.erofs", "--cat", "--path=/build.prop", overlay])
+    if overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
+        for prop in (
+            b"vendor.audio.compress_capture.enabled=false",
+            b"vendor.audio.compress_capture.aac=false",
+            b"vendor.audio.feature.compress_in.enable=false",
+        ):
+            if props.splitlines().count(prop) != 1:
+                raise ValueError(f"Unexpected compress capture property: {prop.decode()}")
     if OS402.encode() not in props.splitlines():
         return
     if vendor_image and overlay == out / "gki-ddk-assets/vendor-overlay.erofs":

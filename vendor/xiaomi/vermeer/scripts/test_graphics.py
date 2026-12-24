@@ -8,7 +8,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from overlay import ASSETS, graphics_tail, patch_camera_egl_version, renderengine_actions, split_frame_history_lock
+from overlay import (ASSETS, disable_compress_capture, graphics_tail, patch_camera_egl_version,
+                     renderengine_actions, split_frame_history_lock)
 
 
 class GraphicsTest(unittest.TestCase):
@@ -91,6 +92,26 @@ class GraphicsTest(unittest.TestCase):
                 'persist.vendor.camera.LDC.debug=192\n' + keep[1:])
         self.assertEqual(graphics_tail(tail), keep)
         self.assertEqual(graphics_tail(keep), keep)
+
+    def test_disable_compress_capture(self):
+        with TemporaryDirectory() as tmp:
+            prop = Path(tmp) / 'build.prop'
+            prop.write_text(
+                'vendor.audio.compress_capture.enabled=true\n'
+                'vendor.audio.compress_capture.aac=true\n'
+                'vendor.audio.feature.compress_in.enable=true\n'
+                'vendor.audio.feature.compress_meta_data.enable=true\n'
+            )
+            disable_compress_capture(prop)
+            self.assertEqual(
+                prop.read_text(),
+                'vendor.audio.compress_capture.enabled=false\n'
+                'vendor.audio.compress_capture.aac=false\n'
+                'vendor.audio.feature.compress_in.enable=false\n'
+                'vendor.audio.feature.compress_meta_data.enable=true\n',
+            )
+            with self.assertRaises(ValueError):
+                disable_compress_capture(prop)
 
     def test_renderengine_selection(self):
         # Evaluate init's property conditions and expand defaults in command order.
