@@ -15,10 +15,15 @@ cat <<'C'
 #include <string.h>
 typedef uint32_t u32;
 typedef uint8_t u8;
+typedef uint64_t u64;
+typedef int64_t s64;
 #define UTS_RELEASE "6.18.68-android17-6-4k-vermeer-v1"
+#define NSEC_PER_SEC 1000000000ULL
+#define NSEC_PER_MSEC 1000000ULL
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof(*(a)))
 #define strscpy(d, s) snprintf(d, sizeof(d), "%s", s)
 #define scnprintf snprintf
+static u64 ktime_get_boottime_ns(void) { return 5 * NSEC_PER_SEC; }
 static void memset32(u32 *p, u32 color, int n) { while (n--) *p++ = color; }
 static const struct { u8 data[4096]; } font_vga_8x16 = {{
 C
@@ -57,7 +62,13 @@ int main(int argc, char **argv)
         struct boot_screen s = {0};
         u32 *p = storage + 1;
         assert(collect(&s) && s.count == 7 && !collect(&s));
-        assert(!strcmp(s.lines[0].text, "[    0.000] Booting Linux"));
+        assert(!strcmp(s.lines[0].text, "Booting Linux"));
+        assert(s.lines[0].timed && !s.lines[0].stamp_ns && !s.lines[0].delta_ns);
+        assert(!strcmp(s.lines[1].text, "Vermeer: using Vermeer board DTB"));
+        assert(s.lines[1].timed && s.lines[1].stamp_ns == 1234000);
+        assert(s.lines[1].delta_ns == 1234000);
+        assert(s.lines[2].stamp_ns == 567890000 && s.lines[2].delta_ns == 566656000);
+        assert(s.lines[6].state == FAILED);
         assert(!strstr(s.lines[6].text, "private"));
         memset(storage, 0xff, sizeof(storage));
         render(&s, p, pitch);
@@ -82,7 +93,10 @@ int main(int argc, char **argv)
         assert(storage[0] == UINT32_MAX && storage[size + 1] == UINT32_MAX);
         s = (struct boot_screen){.shutdown = true};
         assert(collect(&s) && s.count == 3);
-        assert(!strcmp(s.lines[0].text, "[ 1234.234] Entering shutdown mode"));
+        assert(!strcmp(s.lines[0].text, "Entering shutdown mode"));
+        assert(s.lines[0].timed && s.lines[0].stamp_ns == 1234234567000ULL);
+        assert(!s.lines[0].delta_ns && s.lines[1].delta_ns == 1653433000ULL);
+        assert(s.lines[2].delta_ns == 2000000ULL);
         assert(s.lines[1].state == READY && s.lines[2].state == READY);
         render(&s, p, pitch);
         assert(p[341 * pitch + 72] == 0x59baff);
