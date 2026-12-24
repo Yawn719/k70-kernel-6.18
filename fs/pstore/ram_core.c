@@ -18,7 +18,6 @@
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <linux/mm.h>
-#include <linux/of.h>
 #include <asm/page.h>
 
 #include "ram_internal.h"
@@ -545,13 +544,6 @@ static int persistent_ram_post_init(struct persistent_ram_zone *prz, u32 sig,
 	}
 
 	sig ^= PERSISTENT_RAM_SIG;
-
-	/* Inspect the previous boot before replacing its header or resetting it. */
-	if (of_machine_is_compatible("xiaomi,vermeer"))
-		pr_info("K70STORE %s header=%s size=%zu start=%zu\n", prz->label,
-			prz->buffer->sig == sig ? "match" :
-			prz->buffer->sig ? "mismatch" : "zero",
-			buffer_size(prz), buffer_start(prz));
 
 	if (prz->buffer->sig == sig) {
 		if (buffer_size(prz) == 0 && buffer_start(prz) == 0) {
