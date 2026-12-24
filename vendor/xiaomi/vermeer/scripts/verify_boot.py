@@ -9,9 +9,9 @@ import re
 import struct
 import subprocess
 
-from camera_compat import (P010_SHA256, WIDE_FIXED, EIS_SHA256, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB,
-                           SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup, qnn_input,
-                           STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
+from camera_compat import (P010_SHA256, SUPERNIGHT_DISABLED, WIDE_FIXED, EIS_SHA256, LIBRARIES,
+                           OPENCL_LIB, OS402, QNN_LIB, SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup,
+                           qnn_input, STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
 from overlay import (CAMERA_EGL_FIXED_SHA256, ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
                      hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file, SF_NAME, SF_PQ, SF_STOCK)
@@ -135,6 +135,10 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
     wide = [line for line in camx.splitlines() if line.startswith(b"wideBinningModeSwitchThre=")]
     if wide != [WIDE_FIXED.encode()]:
         raise ValueError("Unexpected OS4 wide sensor thresholds")
+    supernight = [line for line in camx.splitlines()
+                  if line.startswith(b"MIVISuperNightSupportMask=")]
+    if supernight != [SUPERNIGHT_DISABLED.encode()]:
+        raise ValueError("Unexpected OS4 MIVI SuperNight mask")
     if hashlib.sha256(read_vendor_file(overlay, "/allocator-service")).hexdigest() != P010_SHA256:
         raise ValueError("Unexpected OS4 HDR video allocator")
     if (any(line.startswith(b"VideoHdrAvailableConfigurationsForFontCamera=")

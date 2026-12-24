@@ -15,7 +15,8 @@ from tempfile import TemporaryDirectory
 import uuid
 import xml.etree.ElementTree as ET
 
-from camera_compat import (WIDE_FIXED, WIDE_MODES, allow_hdr_video, LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB, disable_snpe_spin,
+from camera_compat import (SUPERNIGHT_DISABLED, SUPERNIGHT_MASK, WIDE_FIXED, WIDE_MODES, allow_hdr_video,
+                           LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB, disable_snpe_spin,
                            fix_hdr_cleanup, preserve_video_stabilization, qnn_input, STREAM_CONFIG,
                            stream_input, use_sat_yuv_hdr)
 
@@ -571,8 +572,12 @@ def configure_camera_preview(path, props):
     wide = [line for line in lines if line.startswith("wideBinningModeSwitchThre=")]
     if wide != [WIDE_MODES]:
         raise ValueError(f"{path}: unexpected wide sensor thresholds {wide}")
+    supernight = [line for line in lines if line.startswith("MIVISuperNightSupportMask=")]
+    if supernight != [SUPERNIGHT_MASK]:
+        raise ValueError(f"{path}: unexpected MIVI SuperNight mask {supernight}")
     replace_line(path, modes[0], "")
     replace_line(path, WIDE_MODES, WIDE_FIXED)
+    replace_line(path, SUPERNIGHT_MASK, SUPERNIGHT_DISABLED)
 
 
 def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,

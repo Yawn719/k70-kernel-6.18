@@ -30,6 +30,13 @@ LIBRARIES = {
 WIDE_MODES = 'wideBinningModeSwitchThre=1:3.5:2.5:360:420|1:420:360:485:525'
 WIDE_FIXED = 'wideBinningModeSwitchThre=0:3.5:2.5:360:420|0:420:360:485:525'
 
+# MIVI SuperNight (libmi_supernight_raw.so) has no CPU fallback on Route-B.
+# Clearing only MIVISuperNightSupportMask keeps Sat.FeatureMask (0x176) and
+# SrPhotographer's 1.5x/1.9x stream format intact while avoiding raw SN
+# passthrough noise/overexposure, 0.6x RAW16 stride faults and miaisll crashes.
+SUPERNIGHT_MASK = 'MIVISuperNightSupportMask=0x3C1F0F1F'
+SUPERNIGHT_DISABLED = 'MIVISuperNightSupportMask=0x0'
+
 ALLOCATOR_SHA256 = '5773564d1d211ff34d1f668f10324fad894a55cdd54846e3ffcba224998d5f1e'
 P010_SHA256 = '3d83980c91e56e14dbfd3e199308c495b027058b111b4a15c080aa8ba0197b55'
 PATCHER = Path(__file__).with_name('native') / 'camera_patch.c'
