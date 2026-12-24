@@ -13,6 +13,21 @@
 #include <linux/workqueue.h>
 #include <trace/events/sched.h>
 
+#define BOOTLOG_DIR "/metadata"
+#define BOOTLOG_LEGACY_NAME "vermeer-boot.log"
+#define BOOTLOG_NAME_PREFIX "vermeer-boot-"
+#define BOOTLOG_NAME_SUFFIX ".log"
+#define BOOTLOG_MAX_FILES 8
+#define BOOTLOG_SCAN_MAX 64
+#define BOOTLOG_PATH_LEN 64
+
+struct bootlog_scan {
+	struct dir_context ctx;
+	unsigned long ids[BOOTLOG_SCAN_MAX];
+	unsigned int count;
+	unsigned long newest;
+};
+
 static struct file *bootlog;
 static struct kmsg_dump_iter cursor;
 static unsigned long deadline;
@@ -57,6 +72,81 @@ static int __init vermeer_bootlog_init(void)
 	return register_trace_sched_process_exec(vermeer_init_exec, NULL);
 }
 late_initcall(vermeer_bootlog_init);
+
+static bool bootlog_parse_name(const char *name, int len, unsigned long *id)
+{
+	const int prefix = sizeof(BOOTLOG_NAME_PREFIX) - 1;
+	const int suffix = sizeof(BOOTLOG_NAME_SUFFIX) - 1;
+	unsigned long value = 0;
+
+	if (len == sizeof(BOOTLOG_LEGACY_NAME) - 1 &&
+	    !memcmp(name, BOOTLOG_LEGACY_NAME, len)) {
+		*id = 0;
+		return true;
+	}
+	if (len <= prefix + suffix || memcmp(name, BOOTLOG_NAME_PREFIX, prefix) ||
+	    memcmp(name + len - suffix, BOOTLOG_NAME_SUFFIX, suffix))
+		return false;
+	for (int i = prefix; i < len - suffix; i++) {
+		if (name[i] < '0' || name[i] > '9' || value > (ULONG_MAX - 9) / 10)
+			return false;
+		value = value * 10 + (name[i] - '0');
+	}
+	*id = value;
+	return true;
+}
+
+static bool bootlog_scan_actor(struct dir_context *ctx, const char *name, int len,
+			       loff_t pos, u64 ino, unsigned int d_type)
+{
+	struct bootlog_scan *scan = container_of(ctx, struct bootlog_scan, ctx);
+	unsigned long id;
+	unsigned int i;
+
+	if (!bootlog_parse_name(name, len, &id))
+		return true;
+	if (id > scan->newest)
+		scan->newest = id;
+	if (scan->count >= BOOTLOG_SCAN_MAX)
+		return true;
+	i = scan->count++;
+	while (i > 0 && scan->ids[i - 1] > id) {
+		scan->ids[i] = scan->ids[i - 1];
+		i--;
+	}
+	scan->ids[i] = id;
+	return true;
+}
+
+static void bootlog_path(char *buf, size_t size, unsigned long id)
+{
+	if (!id)
+		snprintf(buf, size, "%s/%s", BOOTLOG_DIR, BOOTLOG_LEGACY_NAME);
+	else
+		snprintf(buf, size, "%s/%s%lu%s", BOOTLOG_DIR, BOOTLOG_NAME_PREFIX,
+			 id, BOOTLOG_NAME_SUFFIX);
+}
+
+static unsigned long bootlog_cleanup(void)
+{
+	struct bootlog_scan scan = {
+		.ctx = { .actor = bootlog_scan_actor },
+	};
+	struct file *dir = filp_open(BOOTLOG_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
+	char path[BOOTLOG_PATH_LEN];
+
+	if (!IS_ERR(dir)) {
+		iterate_dir(dir, &scan.ctx);
+		fput(dir);
+	}
+	while (scan.count >= BOOTLOG_MAX_FILES) {
+		bootlog_path(path, sizeof(path), scan.ids[0]);
+		vermeer_unlink(path);
+		memmove(&scan.ids[0], &scan.ids[1],
+			--scan.count * sizeof(scan.ids[0]));
+	}
+	return scan.newest;
+}
 
 static bool boot_line(const char *line)
 {
@@ -127,21 +217,25 @@ static struct notifier_block bootlog_notifier = {
 void vermeer_start_bootlog(void)
 {
 	static bool started;
+	unsigned long next;
+	char path[BOOTLOG_PATH_LEN];
 	struct file *file;
 
 	if (started)
 		return;
 	started = true;
-	file = filp_open("/metadata/vermeer-boot-v3.log",
-			 O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	next = bootlog_cleanup() + 1;
+	bootlog_path(path, sizeof(path), next);
+	file = filp_open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
 	if (IS_ERR(file)) {
-		pr_warn("Vermeer: cannot create boot log: %pe\n", file);
+		pr_warn("Vermeer: cannot create boot log %s: %pe\n", path, file);
 		return;
 	}
 	bootlog = file;
+	pos = 0;
 	deadline = jiffies + 60 * HZ;
 	kmsg_dump_rewind(&cursor);
 	register_reboot_notifier(&bootlog_notifier);
-	pr_info("Vermeer: metadata mounted, boot log started\n");
+	pr_info("Vermeer: metadata mounted, boot log started: %s\n", path);
 	schedule_delayed_work(&bootlog_work, 0);
 }

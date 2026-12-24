@@ -4,6 +4,7 @@
 #include <linux/font.h>
 #include <linux/reboot.h>
 #include <linux/kmsg_dump.h>
+#include <linux/ktime.h>
 #include <linux/of.h>
 #include <linux/slab.h>
 #include <generated/utsrelease.h>
@@ -19,12 +20,21 @@
 #define HEIGHT 3200
 #define ROWS 44
 #define COLS 52
+#define TEXT_COLS 43
 #define SCALE 3
+#define TIMING_SCALE 2
+#define TIMING_COLS 17
+#define STATUS_Y 276
+#define ROW_Y 332
+#define ROW_H 60
 
 enum state { INFO, READY, WARNED, FAILED };
 
 struct boot_line {
 	char text[COLS + 1];
+	u64 stamp_ns;
+	u64 delta_ns;
+	bool timed;
 	enum state state;
 };
 
@@ -37,7 +47,11 @@ struct boot_screen {
 	struct kmsg_dump_iter iter;
 	struct boot_line lines[ROWS];
 	unsigned int count;
+	u64 last_stamp_ns;
+	u64 clock_s;
+	bool have_stamp;
 	unsigned long deadline;
+	bool dirty;
 	bool shutdown;
 	bool shutdown_started;
 };
@@ -82,8 +96,14 @@ static const struct milestone milestones[] = {
 	{ "Vermeer: missing vendor_boot overlay", FAILED },
 	{ "Stopped filesystem", FAILED },
 	{ "Buffer I/O error", FAILED },
+	{ "init: starting service 'logd'", INFO },
+	{ "init: starting service 'hwservicemanager'", INFO },
+	{ "init: starting service 'apexd'", INFO },
+	{ "init: starting service 'installd'", INFO },
 	{ "init: starting service 'surfaceflinger'", INFO },
 	{ "init: starting service 'bootanim'", INFO },
+	{ "Vermeer: metadata mounted, boot log started", READY },
+	{ "K70CONN: vermeer_fw_ready=1", READY },
 };
 
 static const struct milestone shutdown_steps[] = {
@@ -107,6 +127,38 @@ static bool shutdown_marker(const char *msg)
 	       strstr(msg, "init: Reboot start, reason:");
 }
 
+static bool parse_stamp(const char *msg, u64 *ns)
+{
+	const char *p = msg + 1;
+	u64 sec = 0, frac = 0;
+	int digits = 0;
+
+	if (msg[0] != '[')
+		return false;
+	while (*p == ' ')
+		p++;
+	if (*p < '0' || *p > '9')
+		return false;
+	while (*p >= '0' && *p <= '9') {
+		sec = sec * 10 + (*p - '0');
+		p++;
+	}
+	if (*p != '.')
+		return false;
+	p++;
+	while (*p >= '0' && *p <= '9' && digits < 9) {
+		frac = frac * 10 + (*p - '0');
+		digits++;
+		p++;
+	}
+	if (!digits || *p != ']')
+		return false;
+	while (digits++ < 9)
+		frac *= 10;
+	*ns = sec * NSEC_PER_SEC + frac;
+	return true;
+}
+
 static bool collect(struct boot_screen *s)
 {
 	const struct milestone *steps = s->shutdown ? shutdown_steps : milestones;
@@ -126,59 +178,93 @@ static bool collect(struct boot_screen *s)
 		for (unsigned int i = 0; i < nr; i++) {
 			struct boot_line *line;
 			const char *text = steps[i].message;
+			u64 stamp = 0, delta = 0;
+			bool timed;
 
 			if (!strstr(msg, text))
 				continue;
 			line = &s->lines[s->count++ % ROWS];
 			line->state = steps[i].state;
-			/* Only the kernel-generated time field precedes the excerpt. */
-			if (msg[0] == '[' && strspn(msg + 1, " 0123456789.") == 12 &&
-			    msg[13] == ']')
-				scnprintf(line->text, sizeof(line->text), "%.10s] %s", msg, text);
-			else
-				strscpy(line->text, text);
+			strscpy(line->text, text);
+			timed = parse_stamp(msg, &stamp);
+			if (timed) {
+				if (s->have_stamp && stamp >= s->last_stamp_ns)
+					delta = stamp - s->last_stamp_ns;
+				s->last_stamp_ns = stamp;
+				s->have_stamp = true;
+			}
+			line->stamp_ns = stamp;
+			line->delta_ns = delta;
+			line->timed = timed;
 			break;
 		}
 	}
 	return before != s->count;
 }
 
-static void draw_text(u32 *dst, unsigned int stride, const char *text, u32 color)
+static void draw_text(u32 *dst, unsigned int stride, const char *text, u32 color,
+		      unsigned int scale, unsigned int cols)
 {
 	const u8 *font = font_vga_8x16.data;
+	unsigned int cell_h = 16 * scale;
 
-	for (int i = 0; i < COLS && text[i]; i++, dst += 8 * SCALE) {
+	for (unsigned int i = 0; i < cols && text[i]; i++, dst += 8 * scale) {
 		const u8 *glyph = font + (u8)text[i] * 16;
 
-		for (int y = 0; y < 16 * SCALE; y++)
-			for (int x = 0; x < 8 * SCALE; x++)
-				if (glyph[y / SCALE] & (0x80 >> (x / SCALE)))
+		for (unsigned int y = 0; y < cell_h; y++)
+			for (unsigned int x = 0; x < 8 * scale; x++)
+				if (glyph[y / scale] & (0x80 >> (x / scale)))
 					dst[y * stride + x] = color;
 	}
+}
+
+static void format_timing(char *buf, size_t size, const struct boot_line *line)
+{
+	if (!line->timed) {
+		scnprintf(buf, size, "%17s", "-");
+		return;
+	}
+	scnprintf(buf, size, "%4lu.%03lu +%3lu.%03lu",
+		  (unsigned long)(line->stamp_ns / NSEC_PER_SEC),
+		  (unsigned long)(line->stamp_ns % NSEC_PER_SEC / NSEC_PER_MSEC),
+		  (unsigned long)(line->delta_ns / NSEC_PER_SEC),
+		  (unsigned long)(line->delta_ns % NSEC_PER_SEC / NSEC_PER_MSEC));
 }
 
 static void render(struct boot_screen *s, u32 *pixels, unsigned int stride)
 {
 	static const u32 colors[] = { 0x59baff, 0x48dfa2, 0xffbb47, 0xff626b };
 	unsigned int first = s->count > ROWS ? s->count - ROWS : 0;
+	unsigned int dropped = s->count > ROWS ? s->count - ROWS : 0;
+	unsigned long now_ms = (unsigned long)(ktime_get_boottime_ns() / NSEC_PER_MSEC);
+	char status[COLS + 1];
 
 	memset(pixels, 0, stride * HEIGHT * sizeof(*pixels));
-	draw_text(pixels + 140 * stride + 72, stride, "Linux " UTS_RELEASE, 0xffffff);
+	draw_text(pixels + 140 * stride + 72, stride, "Linux " UTS_RELEASE, 0xffffff,
+		  SCALE, COLS);
 	draw_text(pixels + 214 * stride + 72, stride,
 		  s->shutdown ? "VERMEER   /   SHUTDOWN LOG" : "VERMEER   /   KERNEL BOOT LOG",
-		  colors[INFO]);
+		  colors[INFO], SCALE, COLS);
+	scnprintf(status, sizeof(status), "UPTIME %4lu.%03lus  LOG %u  DROP %u",
+		  now_ms / 1000, now_ms % 1000, s->count, dropped);
+	draw_text(pixels + STATUS_Y * stride + 72, stride, status, 0x8ea4b8, SCALE, COLS);
 	for (unsigned int i = first; i < s->count; i++) {
 		const struct boot_line *line = &s->lines[i % ROWS];
-		u32 *row = pixels + (332 + (i - first) * 60) * stride;
+		u32 *row = pixels + (ROW_Y + (i - first) * ROW_H) * stride;
+		char timing[TIMING_COLS + 1];
 
 		for (int y = 9; y < 39; y++)
 			memset32(row + y * stride + 72, colors[line->state], 30);
-		draw_text(row + 132, stride, line->text, 0xe3eaf0);
+		format_timing(timing, sizeof(timing), line);
+		draw_text(row + 8 * stride + 108, stride, timing, 0x8ea4b8,
+			  TIMING_SCALE, TIMING_COLS);
+		draw_text(row + 392, stride, line->text, 0xe3eaf0, SCALE, TEXT_COLS);
 	}
 	for (int i = 0; i < ARRAY_SIZE(colors); i++) {
 		static const char * const labels[] = { "INFO", "READY", "WARNING", "ERROR" };
 
-		draw_text(pixels + 3040 * stride + 72 + 336 * i, stride, labels[i], colors[i]);
+		draw_text(pixels + 3040 * stride + 72 + 336 * i, stride, labels[i], colors[i],
+			  SCALE, COLS);
 	}
 }
 
@@ -231,7 +317,18 @@ static void update_screen(struct work_struct *work)
 	struct drm_device *dev = s->client.dev;
 
 	if (time_before(jiffies, s->deadline) && !READ_ONCE(dev->master) &&
-	    system_state <= SYSTEM_RUNNING && (!collect(s) || !present(s))) {
+	    system_state <= SYSTEM_RUNNING) {
+		u64 now = ktime_get_boottime_ns();
+
+		if (now / NSEC_PER_SEC != s->clock_s) {
+			s->clock_s = now / NSEC_PER_SEC;
+			s->dirty = true;
+		}
+		if (collect(s))
+			s->dirty = true;
+		/* Keep polling after a successful flip; retry a failed present. */
+		if (s->dirty && !present(s))
+			s->dirty = false;
 		queue_delayed_work(system_highpri_wq, &s->update, msecs_to_jiffies(40));
 		return;
 	}
@@ -273,6 +370,8 @@ static int restore_screen(struct drm_client_dev *client)
 		cancel_delayed_work_sync(&s->update);
 		s->shutdown = true;
 		s->count = 0;
+		s->have_stamp = false;
+		s->last_stamp_ns = 0;
 		s->iter = tail;
 		s->iter.cur_seq--;
 		s->deadline = jiffies + 15 * HZ;
@@ -298,6 +397,8 @@ static int shutdown_screen(struct notifier_block *nb, unsigned long action, void
 	if (!s->shutdown) {
 		s->shutdown = true;
 		s->count = 0;
+		s->have_stamp = false;
+		s->last_stamp_ns = 0;
 		kmsg_dump_rewind(&s->iter);
 		if (s->iter.next_seq > 2048)
 			s->iter.cur_seq = max(s->iter.cur_seq, s->iter.next_seq - 2048);
