@@ -188,6 +188,12 @@ static void vermeer_bind_hdr(void)
 		0x84, 0x23, 0xcb, 0x6c, 0x59, 0x1f, 0xec, 0x90,
 		0xd6, 0x46, 0x5d, 0x46, 0xc0, 0x16, 0x09, 0xa1,
 	};
+	static const u8 offlinepostproc[SHA256_DIGEST_SIZE] = {
+		0x33, 0x78, 0x12, 0xea, 0x28, 0x82, 0x04, 0x20,
+		0xe2, 0x8b, 0xf3, 0x4d, 0x3e, 0x8a, 0x3a, 0x47,
+		0xf0, 0xe2, 0x39, 0xbf, 0x76, 0xd3, 0x8a, 0xeb,
+		0x47, 0xd9, 0xf0, 0xed, 0xc6, 0xdc, 0x85, 0x75,
+	};
 
 	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/lib64/libarcsoft_qnnhtp.so",
 			      "/odm/lib64/libarcsoft_qnnhtp.so",
@@ -195,6 +201,9 @@ static void vermeer_bind_hdr(void)
 	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/mivivendorstreamconfig.json",
 			      "/odm/etc/camera/xiaomi/mivivendorstreamconfig.json",
 			      "u:object_r:vendor_configs_file:s0", 14366, streams);
+	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/lib64/com.xiaomi.plugin.offlinepostproc.so",
+			      "/odm/lib64/camera/plugins/com.xiaomi.plugin.offlinepostproc.so",
+			      "u:object_r:vendor_file:s0", 95184, offlinepostproc);
 }
 
 /* A different ODM policy may describe different devices or HALs. */

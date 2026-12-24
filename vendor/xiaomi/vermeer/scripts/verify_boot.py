@@ -10,8 +10,10 @@ import struct
 import subprocess
 
 from camera_compat import (P010_SHA256, SUPERNIGHT_DISABLED, WIDE_FIXED, EIS_SHA256, LIBRARIES,
-                           OPENCL_LIB, OS402, QNN_LIB, SNPE_FIXED_SHA256, SNPE_LIB, fix_hdr_cleanup,
-                           qnn_input, STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
+                           OFFLINEPOSTPROC_LIB, OPENCL_LIB, OS402, QNN_LIB, SNPE_FIXED_SHA256,
+                           SNPE_LIB, fix_hdr_cleanup, fix_offlinepostproc_supernight,
+                           offlinepostproc_input, qnn_input, STREAM_CONFIG, stream_input,
+                           use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
 from overlay import (CAMERA_EGL_FIXED_SHA256, ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
                      hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file, SF_NAME, SF_PQ, SF_STOCK)
@@ -160,6 +162,12 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
         binary = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + QNN_LIB, overlay])
         if binary != fix_hdr_cleanup(qnn):
             raise ValueError("Unexpected OS4 RAW HDR library")
+    offline = offlinepostproc_input(vendor_image) if vendor_image else None
+    if offline is not None:
+        binary = subprocess.check_output(
+            ["dump.erofs", "--cat", "--path=/lib64/" + OFFLINEPOSTPROC_LIB, overlay])
+        if binary != fix_offlinepostproc_supernight(offline):
+            raise ValueError("Unexpected OS4 offlinepostproc plugin")
     for name in (*LIBRARIES, OPENCL_LIB, "libvermeer_qc2.so"):
         binary = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + name, overlay])
         if binary != (out / "hal" / name).read_bytes():

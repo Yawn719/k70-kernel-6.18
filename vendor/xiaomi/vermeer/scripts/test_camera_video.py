@@ -9,9 +9,11 @@ import unittest
 from unittest.mock import patch
 
 from overlay import configure_camera_preview
-from camera_compat import (SUPERNIGHT_DISABLED, SUPERNIGHT_MASK, WIDE_FIXED, WIDE_MODES, allow_hdr_video,
-                           OS402, QNN_LIB, SNPE_SPIN_STORES, STREAM_CONFIG, disable_snpe_spin,
-                           fix_hdr_cleanup, preserve_video_stabilization, qnn_input, stream_input,
+from camera_compat import (OFFLINEPOSTPROC_LIB, SUPERNIGHT_DISABLED, SUPERNIGHT_MASK, WIDE_FIXED,
+                           WIDE_MODES, allow_hdr_video, OS402, QNN_LIB, SNPE_SPIN_STORES,
+                           STREAM_CONFIG, disable_snpe_spin, fix_hdr_cleanup,
+                           fix_offlinepostproc_supernight, offlinepostproc_input,
+                           preserve_video_stabilization, qnn_input, stream_input,
                            use_sat_yuv_hdr)
 
 
@@ -161,6 +163,37 @@ class VideoTest(unittest.TestCase):
                 self.assertEqual(qnn_input(vendor), b'from odm')
                 vendor.with_name(QNN_LIB).write_bytes(b'cached OTA')
                 self.assertEqual(qnn_input(vendor), b'cached OTA')
+                read.assert_called_once_with(odm)
+
+    def test_offlinepostproc_supernight(self):
+        prefix = bytes(0xb984) + bytes.fromhex('a8035ef8 480800b4')
+        suffix = bytes.fromhex('480000f0 08d541f9 a9021a2a') + b'tail'
+        original = prefix + bytes.fromhex('15014039') + suffix
+        fixed = prefix + bytes.fromhex('f5031f2a') + suffix
+        with patch('camera_compat.OFFLINEPOSTPROC_SHA256', hashlib.sha256(original).hexdigest()), \
+             patch('camera_compat.OFFLINEPOSTPROC_FIXED_SHA256', hashlib.sha256(fixed).hexdigest()):
+            self.assertEqual(fix_offlinepostproc_supernight(original), fixed)
+            for invalid in (original[:-1], fixed, b''):
+                with self.assertRaises(ValueError):
+                    fix_offlinepostproc_supernight(invalid)
+            with patch('camera_compat.OFFLINEPOSTPROC_FIXED_SHA256', 'unexpected'):
+                with self.assertRaises(ValueError):
+                    fix_offlinepostproc_supernight(original)
+        dup = original + original
+        with patch('camera_compat.OFFLINEPOSTPROC_SHA256', hashlib.sha256(dup).hexdigest()):
+            with self.assertRaises(ValueError):
+                fix_offlinepostproc_supernight(dup)
+
+    def test_offlinepostproc_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vendor = Path(tmp) / 'vendor.img'
+            self.assertIsNone(offlinepostproc_input(vendor))
+            odm = vendor.with_name('odm.img')
+            odm.touch()
+            with patch('camera_compat.read_offlinepostproc', return_value=b'from odm') as read:
+                self.assertEqual(offlinepostproc_input(vendor), b'from odm')
+                vendor.with_name(OFFLINEPOSTPROC_LIB).write_bytes(b'cached OTA')
+                self.assertEqual(offlinepostproc_input(vendor), b'cached OTA')
                 read.assert_called_once_with(odm)
 
     def test_preserve_stabilization(self):

@@ -16,9 +16,10 @@ import uuid
 import xml.etree.ElementTree as ET
 
 from camera_compat import (SUPERNIGHT_DISABLED, SUPERNIGHT_MASK, WIDE_FIXED, WIDE_MODES, allow_hdr_video,
-                           LIBRARIES, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB, disable_snpe_spin,
-                           fix_hdr_cleanup, preserve_video_stabilization, qnn_input, STREAM_CONFIG,
-                           stream_input, use_sat_yuv_hdr)
+                           LIBRARIES, OFFLINEPOSTPROC_LIB, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB,
+                           disable_snpe_spin, fix_hdr_cleanup, fix_offlinepostproc_supernight,
+                           offlinepostproc_input, preserve_video_stabilization, qnn_input,
+                           STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
 
 BOARD = Path(__file__).resolve().parents[1]
 ASSETS = BOARD.parents[2] / "vermeer-assets"
@@ -831,6 +832,15 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
                 target.chmod(0o644)
             else:
                 print('OS4 RAW HDR cleanup fix omitted: no ODM input', file=sys.stderr)
+            offline = offlinepostproc_input(vendor_image)
+            if offline is not None:
+                target = root / 'lib64' / OFFLINEPOSTPROC_LIB
+                subprocess.run(['cp', '-a', root / 'com.qti.node.gpu.so', target], check=True)
+                target.write_bytes(fix_offlinepostproc_supernight(offline))
+                os.chown(target, 0, 0)
+                target.chmod(0o644)
+            else:
+                print('OS4 offlinepostproc supernight fix omitted: no ODM input', file=sys.stderr)
             for name in LIBRARIES:
                 target = root / 'lib64' / name
                 # Inherit the camera node's vendor_file label and mode.

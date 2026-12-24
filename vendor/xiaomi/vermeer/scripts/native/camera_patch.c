@@ -126,6 +126,23 @@ static void patch_sat_hdr(unsigned char *p, size_t n)
     put(p, n, at, fixed, sizeof(fixed) - 1);
 }
 
+static void patch_offlinepostproc(unsigned char *p, size_t n)
+{
+    /* ChiOfflinePlugin::isEnabled() IdealRaw2Yuv case reads
+     * xiaomi.supernight.enabled even when xiaomi.mivi.supernight.mode is 0,
+     * enabling IdealRaw2YuvInstance0 on 1.5x/1.9x/2x YUV420 SR bursts.
+     * Clear the loaded flag (mov w21, wzr) while keeping mivi.supernight.mode,
+     * raw HDR, bokeh SN and AIUR checks intact.
+     */
+    static const unsigned char old[] = {
+        0xa8,0x03,0x5e,0xf8,0x48,0x08,0x00,0xb4,0x15,0x01,0x40,0x39,
+        0x48,0x00,0x00,0xf0,0x08,0xd5,0x41,0xf9,0xa9,0x02,0x1a,0x2a,
+    };
+    static const unsigned char fixed[] = {0xf5,0x03,0x1f,0x2a};
+    size_t at = find_one(p, n, old, sizeof(old), 0);
+    put(p, n, at + 8, fixed, sizeof(fixed));
+}
+
 int main(int argc, char **argv)
 {
     FILE *f;
@@ -143,6 +160,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "snpe")) patch_snpe(p, n);
     else if (!strcmp(argv[1], "camera")) patch_camera(p, n);
     else if (!strcmp(argv[1], "sat-hdr")) patch_sat_hdr(p, n);
+    else if (!strcmp(argv[1], "offlinepostproc")) patch_offlinepostproc(p, n);
     else fail("unknown mode");
     f = fopen(argv[3], "wb");
     if (!f || fwrite(p, 1, n, f) != n || fclose(f)) fail("write output");

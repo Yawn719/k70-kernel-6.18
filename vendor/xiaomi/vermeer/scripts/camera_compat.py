@@ -133,6 +133,41 @@ def fix_hdr_cleanup(library):
     return result
 
 
+OFFLINEPOSTPROC_LIB = 'com.xiaomi.plugin.offlinepostproc.so'
+OFFLINEPOSTPROC_PATH = '/lib64/camera/plugins/' + OFFLINEPOSTPROC_LIB
+OFFLINEPOSTPROC_SHA256 = '337812ea28820420e28bf34d3e8a3a47f0e239bf76d38aeb47d9f0edc6dc8575'
+OFFLINEPOSTPROC_FIXED_SHA256 = '525d5f2da248bc19a6be238835cc3a791ba2bd8eaf9f8b4915ce9493cb22fb8d'
+
+
+def read_offlinepostproc(image):
+    return subprocess.check_output(['dump.erofs', '--cat',
+                                    '--path=' + OFFLINEPOSTPROC_PATH, image])
+
+
+def offlinepostproc_input(vendor_image):
+    cached = vendor_image.with_name(OFFLINEPOSTPROC_LIB)
+    if cached.is_file():
+        return cached.read_bytes()
+    odm = vendor_image.with_name('odm.img')
+    return read_offlinepostproc(odm) if odm.is_file() else None
+
+
+def fix_offlinepostproc_supernight(library):
+    # With MIVISuperNightSupportMask=0x0, xiaomi.mivi.supernight.mode stays 0
+    # and 1.5x/1.9x/2x SR bursts emit YUV420_NV12. Ignore app-set
+    # xiaomi.supernight.enabled in IdealRaw2YuvInstance0's isEnabled() so it
+    # does not fail validateRequest() expecting RAW16/RAW10 input.
+    if hashlib.sha256(library).hexdigest() != OFFLINEPOSTPROC_SHA256:
+        raise ValueError('Unexpected OS4 offlinepostproc plugin')
+    try:
+        result = _binary_patch(library, 'offlinepostproc')
+    except subprocess.CalledProcessError as exc:
+        raise ValueError('Unexpected OS4 offlinepostproc plugin') from exc
+    if hashlib.sha256(result).hexdigest() != OFFLINEPOSTPROC_FIXED_SHA256:
+        raise ValueError('Unexpected OS4 offlinepostproc supernight patch')
+    return result
+
+
 CAMERA_SHA256 = 'fa7c3820ed388c6c93aea9fd75b4d12f00a366509c8efa2222e799879f57ca21'
 EIS_SHA256 = '77123ce66f052ed8c98ad15e6b5c30d57b8b5ae372a250a6ea2a5fbadd6955d0'
 SNPE_LIB = 'libSNPE.so'
