@@ -27,10 +27,10 @@ class PQTargetTest(unittest.TestCase):
             struct.pack_into("<I", data, 0x5dd2dc, 0xd10043a8)
             source.write_bytes(data)
             original = hashlib.sha256(data).hexdigest()
-            code = bytes(range(76))
-            struct.pack_into("<QQ", data, 208, 0x97384c, 0x97384c)
+            code = bytes(range(92))
+            struct.pack_into("<QQ", data, 208, 0x97385c, 0x97385c)
             struct.pack_into("<I", data, 0x5dd2dc, 0x141c4d49)
-            data[0xcf0800:0xcf084c] = code
+            data[0xcf0800:0xcf085c] = code
             with patch.object(overlay, "SF_STOCK", original), patch.object(overlay, "pq_code", return_value=code):
                 with self.assertRaisesRegex(ValueError, "target code"):
                     overlay.pq_surfaceflinger(image)

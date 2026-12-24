@@ -18,9 +18,18 @@ pq_target:
 	ldur	w8, [x29, #-4]		// Normalized HDR dataspace out parameter
 	mov	w9, #0x9c60000		// BT2020_PQ, including limited-range PQ
 	cmp	w8, w9
+	mov	w9, #0xa060000		// BT2020_HLG, including limited-range HLG
+	ccmp	w8, w9, #4, ne		// Z=1 if PQ or HLG
 	mov	w1, #43			// RGBA_1010102
-	mov	w9, #1			// Stock RGBA_8888 after leaving PQ
+	mov	w9, #1			// Stock RGBA_8888 after leaving HDR
 	csel	w1, w1, w9, eq
+	bne	set_fmt
+	// Route-B composer3 scans out the client target with SDR gamma/CTM.
+	// Keep 10-bit RGBA_1010102 for precision, but clear hdrDataspace so
+	// RenderEngine tone-maps PQ/HLG into DISPLAY_P3 instead of scanning
+	// raw PQ code values as SDR (washed-out gray).
+	stur	wzr, [x29, #-4]
+set_fmt:
 	bl	set_format		// RenderSurface::setBufferPixelFormat
 done:
 	mov	w0, w21

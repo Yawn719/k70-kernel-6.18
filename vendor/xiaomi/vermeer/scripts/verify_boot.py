@@ -15,6 +15,9 @@ from camera_compat import (P010_SHA256, SUPERNIGHT_DISABLED, WIDE_FIXED, EIS_SHA
                            offlinepostproc_input, qnn_input, STREAM_CONFIG, stream_input,
                            use_sat_yuv_hdr)
 from config import read, verify_overlay_capacity
+from hdr_recording import (CHI_SELECTOR_LIB, COMPOSER3_HDR_SHA256, MAPPER4_HDR_SHA256, MAPPER4_LIB,
+                           MAPPER5_HDR_SHA256, MAPPER5_LIB, chi_selector_input,
+                           patch_chi_selector_hdr)
 from overlay import (CAMERA_EGL_FIXED_SHA256, ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
                      hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file, SF_NAME, SF_PQ, SF_STOCK)
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
@@ -124,6 +127,12 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
         egl = read_vendor_file(overlay, "/libEGL.so")
         if hashlib.sha256(egl).hexdigest() != CAMERA_EGL_FIXED_SHA256:
             raise ValueError("Unexpected OS4 camera EGL version override")
+        if hashlib.sha256(read_vendor_file(overlay, "/" + MAPPER4_LIB)).hexdigest() != MAPPER4_HDR_SHA256:
+            raise ValueError("Unexpected OS4 HDR10+ mapper4 library")
+        if hashlib.sha256(read_vendor_file(overlay, "/" + MAPPER5_LIB)).hexdigest() != MAPPER5_HDR_SHA256:
+            raise ValueError("Unexpected OS4 HDR10+ mapper5 library")
+        if hashlib.sha256(read_vendor_file(overlay, "/composer3-service")).hexdigest() != COMPOSER3_HDR_SHA256:
+            raise ValueError("Unexpected OS4 HDR10+ composer3 service")
         if any(line.startswith(b"ro.product.camera.livephoto.support=")
                for line in props.splitlines()):
             raise ValueError("OS4 overlay overrides live photo support")
@@ -176,6 +185,12 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
             ["dump.erofs", "--cat", "--path=/lib64/" + OFFLINEPOSTPROC_LIB, overlay])
         if binary != fix_offlinepostproc_supernight(offline):
             raise ValueError("Unexpected OS4 offlinepostproc plugin")
+    selector = chi_selector_input(vendor_image) if vendor_image else None
+    if selector is not None:
+        binary = subprocess.check_output(
+            ["dump.erofs", "--cat", "--path=/lib64/" + CHI_SELECTOR_LIB, overlay])
+        if binary != patch_chi_selector_hdr(selector):
+            raise ValueError("Unexpected OS4 4K HDR10+ chiusecaseselector")
     for name in (*LIBRARIES, OPENCL_LIB, "libvermeer_qc2.so"):
         binary = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + name, overlay])
         if binary != (out / "hal" / name).read_bytes():

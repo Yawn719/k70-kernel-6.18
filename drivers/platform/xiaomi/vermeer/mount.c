@@ -194,6 +194,12 @@ static void vermeer_bind_hdr(void)
 		0xf0, 0xe2, 0x39, 0xbf, 0x76, 0xd3, 0x8a, 0xeb,
 		0x47, 0xd9, 0xf0, 0xed, 0xc6, 0xdc, 0x85, 0x75,
 	};
+	static const u8 chi_selector[SHA256_DIGEST_SIZE] = {
+		0xea, 0x29, 0xda, 0xc0, 0xfc, 0x06, 0xfa, 0x75,
+		0xbe, 0xb1, 0x87, 0x40, 0x62, 0x3f, 0x63, 0x79,
+		0xe0, 0xa1, 0x42, 0x48, 0x20, 0xeb, 0x49, 0xb7,
+		0x4b, 0x1d, 0x6e, 0x81, 0x5b, 0x3a, 0x2e, 0xdb,
+	};
 
 	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/lib64/libarcsoft_qnnhtp.so",
 			      "/odm/lib64/libarcsoft_qnnhtp.so",
@@ -204,6 +210,9 @@ static void vermeer_bind_hdr(void)
 	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/lib64/com.xiaomi.plugin.offlinepostproc.so",
 			      "/odm/lib64/camera/plugins/com.xiaomi.plugin.offlinepostproc.so",
 			      "u:object_r:vendor_file:s0", 95184, offlinepostproc);
+	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/lib64/com.qti.chiusecaseselector.so",
+			      "/odm/lib64/com.qti.chiusecaseselector.so",
+			      "u:object_r:vendor_file:s0", 1654040, chi_selector);
 }
 
 /* A different ODM policy may describe different devices or HALs. */

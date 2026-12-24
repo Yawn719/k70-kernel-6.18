@@ -13,6 +13,7 @@ from camera_compat import (OFFLINEPOSTPROC_LIB, QNN_LIB, STREAM_CONFIG,
                            fix_hdr_cleanup, fix_offlinepostproc_supernight,
                            read_offlinepostproc, read_qnn, read_stream_config,
                            use_sat_yuv_hdr)
+from hdr_recording import CHI_SELECTOR_LIB, patch_chi_selector_hdr, read_chi_selector
 from ota_payload import extract_payload
 from pack_vendor_boot import unpack
 from prepare_init_boot import read_init_boot
@@ -129,13 +130,16 @@ def cache_hdr_input(rom, dest):
     target = dest / QNN_LIB
     streams = dest / STREAM_CONFIG
     offline = dest / OFFLINEPOSTPROC_LIB
+    selector = dest / CHI_SELECTOR_LIB
     if target.is_file():
         fix_hdr_cleanup(target.read_bytes())
     if streams.is_file():
         use_sat_yuv_hdr(streams.read_bytes())
     if offline.is_file():
         fix_offlinepostproc_supernight(offline.read_bytes())
-    if target.is_file() and streams.is_file() and offline.is_file():
+    if selector.is_file():
+        patch_chi_selector_hdr(selector.read_bytes())
+    if target.is_file() and streams.is_file() and offline.is_file() and selector.is_file():
         return
     # Also populate pre-existing OTA caches without changing their manifest.
     with TemporaryDirectory(dir=dest.parent, prefix='.odm-') as tmp:
@@ -148,7 +152,9 @@ def cache_hdr_input(rom, dest):
         use_sat_yuv_hdr(config)
         plugin = read_offlinepostproc(stage / 'odm.img')
         fix_offlinepostproc_supernight(plugin)
-        for path, data in ((target, library), (streams, config), (offline, plugin)):
+        chi = read_chi_selector(stage / 'odm.img')
+        patch_chi_selector_hdr(chi)
+        for path, data in ((target, library), (streams, config), (offline, plugin), (selector, chi)):
             if not path.exists():
                 temp = stage / path.name
                 temp.write_bytes(data)

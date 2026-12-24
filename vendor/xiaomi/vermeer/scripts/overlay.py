@@ -20,6 +20,9 @@ from camera_compat import (SUPERNIGHT_DISABLED, SUPERNIGHT_MASK, WIDE_FIXED, WID
                            disable_snpe_spin, fix_hdr_cleanup, fix_offlinepostproc_supernight,
                            offlinepostproc_input, preserve_video_stabilization, qnn_input,
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
+from hdr_recording import (CHI_SELECTOR_LIB, MAPPER4_LIB, MAPPER5_LIB, chi_selector_input,
+                           patch_chi_selector_hdr, patch_composer3_hdr,
+                           patch_mapper4_hdr, patch_mapper5_hdr)
 
 BOARD = Path(__file__).resolve().parents[1]
 ASSETS = BOARD.parents[2] / "vermeer-assets"
@@ -33,7 +36,7 @@ CAMERA_EGL_FIXED_SHA256 = "4e739cedf2fd0db183e13f4b74cde9049dbf469ecb3d3edcc91f4
 
 SF_NAME = "libsurfaceflinger.so"
 SF_STOCK = "ffb46ce362375a795a7960373ce82ed48ef399a36b048c77cc3c3ca28abdfc29"
-SF_PQ = "c2160331d7ca54f721deced357c0e681a20d9a4a07230b0769beb2e6eca43578"
+SF_PQ = "446824eb238589e3575d0bc55128e89d61c546550f8aaedc7feac7f9e5204392"
 
 
 def pq_code():
@@ -67,7 +70,7 @@ def pq_surfaceflinger(vendor_image):
     if (struct.unpack_from("<IIQ", data, phdr) != (1, 5, 0x37d000)
             or struct.unpack_from("<QQ", data, phdr + 32) != (0x973630, 0x973630)
             or struct.unpack_from("<I", data, site)[0] != 0xd10043a8
-            or any(data[0xcf0630:0xcf1000]) or len(code) != 76):
+            or any(data[0xcf0630:0xcf1000]) or len(code) != 92):
         raise ValueError("Unexpected OS4 Output::pickColorProfile layout")
     size = entry + len(code) - 0x37d000
     struct.pack_into("<QQ", data, phdr + 32, size, size)
@@ -825,6 +828,12 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
             install_aod(root, aod)
             allocator = root / 'allocator-service'
             allocator.write_bytes(allow_hdr_video(allocator.read_bytes()))
+            mapper4 = root / MAPPER4_LIB
+            mapper4.write_bytes(patch_mapper4_hdr(mapper4.read_bytes()))
+            mapper5 = root / MAPPER5_LIB
+            mapper5.write_bytes(patch_mapper5_hdr(mapper5.read_bytes()))
+            c3 = root / 'composer3-service'
+            c3.write_bytes(patch_composer3_hdr(c3.read_bytes()))
             camera = root / 'camera.xiaomi.so'
             camera.write_bytes(preserve_video_stabilization(camera.read_bytes()))
             config = stream_input(vendor_image)
@@ -854,6 +863,15 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
                 target.chmod(0o644)
             else:
                 print('OS4 offlinepostproc supernight fix omitted: no ODM input', file=sys.stderr)
+            selector = chi_selector_input(vendor_image)
+            if selector is not None:
+                target = root / 'lib64' / CHI_SELECTOR_LIB
+                subprocess.run(['cp', '-a', root / 'com.qti.node.gpu.so', target], check=True)
+                target.write_bytes(patch_chi_selector_hdr(selector))
+                os.chown(target, 0, 0)
+                target.chmod(0o644)
+            else:
+                print('OS4 4K HDR10+ chiusecaseselector fix omitted: no ODM input', file=sys.stderr)
             for name in LIBRARIES:
                 target = root / 'lib64' / name
                 # Inherit the camera node's vendor_file label and mode.
