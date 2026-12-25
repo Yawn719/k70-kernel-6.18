@@ -167,7 +167,7 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 - `VERMEER_BOOT_LOG=1` 仅适用于拆分版。PID 1 成功读写挂载 F2FS `/metadata` 后，尝试以 `0600` 独占创建 `/metadata/vermeer-boot-v3.log`，已有文件不覆盖。筛选记录最长约 60 秒、最多 1 MiB。前 60 秒对 PID 1 的 `/dev/kmsg` 默认限流有诊断例外，显式禁用仍生效。
 - 默认调试版同时使用 `VERMEER_KASAN=1`（`GKI_DDK_COMPAT=1` 时把内置命令行从 `kasan=off` 改为 `kasan=on kasan.mode=sync`），并在 [board.config](arch/arm64/configs/vermeer/board.config) 显式开启 `CONFIG_DEBUG_INFO`、`CONFIG_DEBUG_INFO_DWARF5`、`CONFIG_KALLSYMS`、`CONFIG_KALLSYMS_ALL`、`CONFIG_MAGIC_SYSRQ`、`CONFIG_PSTORE`、`CONFIG_PSTORE_RAM`、`CONFIG_PSTORE_CONSOLE`、`CONFIG_PSTORE_PMSG`、`CONFIG_DEBUG_KERNEL`、`CONFIG_FRAME_POINTER` 和 `CONFIG_STACKTRACE`。普通版关闭 `VERMEER_KASAN` 和两项诊断，但保留静态调试信息配置。
 - `CONFIG_CMDLINE` 在 arm64 上先于 ABL 传入的 chosen `bootargs` 拼接，而原厂 ABL 参数尾部带 `kasan=off`，会自动覆盖内置的 `kasan=on kasan.mode=sync`。[boot.c](drivers/platform/xiaomi/vermeer/boot.c) 的 `vermeer_filter_bootargs()` 在合并 ABL 参数时过滤全部 `kasan=` / `kasan.*` 令牌，使 KASAN 开关只由内置命令行决定（默认 debug 为 `kasan=on kasan.mode=sync`，普通版为 `kasan=off`）。
-- `CONFIG_XIAOMI_VERMEER_ALT_PSTORE=y`（默认开启）在 pstore/ramoops 不可用时把 panic 日志写入文件：PID 1 成功读写挂载 F2FS `/data`（以及 `/metadata`）后，以挂载进程凭据在 `/data` 和 `/metadata` 下各选择一个槽位并预打开（文件名 `kmsg_panic_1.txt` 到 `kmsg_panic_10.txt`，`0644`，不截断已有文件）。每次挂载按“已有 0 字节空占位文件 → 编号最小的缺失槽位 → 修改时间最早的槽位”选择，块目标文件系统最多保留 10 份 panic 日志，第 11 次覆盖最旧一份；选中槽位保持旧内容直到下次 panic 写入并刷新 mtime。进入 `panic()` 且尚未调用 `panic_other_cpus_shutdown()` 停其他 CPU 前，仅当处于普通任务上下文时，把 `kmsg_dump_get_buffer` 取出的最新日志复制到 256 KiB 静态缓冲区，临时恢复抢占与本地中断并切换为 PID 1 凭据，从偏移 0 覆盖写入、按新长度截断并 `vfs_fsync`；`/data` 失败时回退 `/metadata` 同名槽位，文件被删除时按 PID 1 根目录现场重建同一槽位路径。每份槽位日志保留到被轮转覆盖为止。Panic 来自硬中断/NMI 或持锁原子上下文、发生在 VFS/存储路径或早期挂载前时不会转储。使用 Magic SysRq 的 crash 功能（`CONFIG_MAGIC_SYSRQ=y`）触发 panic，内核命令行 `panic=35` 会在 35 秒后自动重启。
+- `CONFIG_XIAOMI_VERMEER_ALT_PSTORE=y`（默认开启）在 pstore/ramoops 不可用时把 panic 日志写入文件：成功读写挂载 F2FS `/data`（本平台由 `vold` 挂载）或 `/metadata`（由 PID 1 挂载）后，以挂载进程凭据在 `/data/unencrypted` 和 `/metadata` 下各选择一个槽位并预打开（文件名 `kmsg_panic_1.txt` 到 `kmsg_panic_10.txt`，`0644`，不截断已有文件）；`/data` 槽位放在 `/data/unencrypted` 是因为设备 SELinux 策略不允许在 `/data` 根目录（`system_data_root_file`）创建普通文件。每次挂载按“已有 0 字节空占位文件 → 编号最小的缺失槽位 → 修改时间最早的槽位”选择，块目标文件系统最多保留 10 份 panic 日志，第 11 次覆盖最旧一份；选中槽位保持旧内容直到下次 panic 写入并刷新 mtime。进入 `panic()` 且尚未调用 `panic_other_cpus_shutdown()` 停其他 CPU 前，仅当处于普通任务上下文时，把 `kmsg_dump_get_buffer` 取出的最新日志复制到 256 KiB 静态缓冲区，临时恢复抢占与本地中断并切换为挂载时保存的凭据（没有保存时用 PID 1 凭据），从偏移 0 覆盖写入、按新长度截断并 `vfs_fsync`；`/data` 失败时回退 `/metadata` 同名槽位，文件被删除时按 PID 1 根目录现场重建同一槽位路径。每份槽位日志保留到被轮转覆盖为止。Panic 来自硬中断/NMI 或持锁原子上下文、发生在 VFS/存储路径或早期挂载前时不会转储。使用 Magic SysRq 的 crash 功能（`CONFIG_MAGIC_SYSRQ=y`）触发 panic，内核命令行 `panic=35` 会在 35 秒后自动重启。
 - 实时日志串口默认开启：内核命令行改为 `console=ttyMSM0,115200n8 earlycon`（不再追加 `console=ttynull`），[board.config](arch/arm64/configs/vermeer/board.config) 显式开启 `CONFIG_SERIAL_QCOM_GENI`、`CONFIG_SERIAL_QCOM_GENI_CONSOLE` 和 `CONFIG_SERIAL_EARLYCON`。调试 UART 对应设备树 `serial0`（`/soc/geniqup@ac0000/serial@a9c000`，`qcom,geni-debug-uart`），115200 8N1，早期日志由 earlycon 输出，随后由 `ttyMSM0` 控制台持续实时输出；panic 日志也会同步输出到该串口。
 - 停在 Redmi 标志时，滚动日志尚未显示，无法仅凭画面确定内核是否已启动。对比同一 ROM、源码和调试选项下的 `LTO=thin` 与 `LTO=none`，优先保留可读取的 `/sys/fs/pstore/console-ramoops-*` 和 `dmesg-ramoops-*`。
 - 首屏重启时先核对三份镜像来源、启动间隔和可见的 pstore 记录，再检查日志中的 init、fstab、AVB、F2FS 和固件错误。只有在具备读取权限时才收集受限日志，分享前脱敏。失败早于 `/metadata` 挂载或突然掉电时，文件可能缺失或不完整。
@@ -212,7 +212,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | [suspend.c](drivers/platform/xiaomi/vermeer/suspend.c) 和 [clock.c](drivers/platform/xiaomi/vermeer/clock.c) | `power:suspend_resume` 标记每次 s2idle 的 MC0 窗口，平台回调采样 XO 和 DSP。时钟锁内只复制快照，`incomplete` 表示采样不完整 |
 | [compat.c](drivers/platform/xiaomi/vermeer/compat.c) | 兼容旧 `netmgrd` 的内核版本识别，防止其跳过 rmnet 初始化。其他进程仍读取正常版本 |
 | [bootlog.c](drivers/platform/xiaomi/vermeer/bootlog.c) 和 [reboot.c](drivers/platform/xiaomi/vermeer/reboot.c) | 调试版通过 `sched_process_exec` 观察 init，平台重启通知器保留正常重启超时保护 |
-| [alt_pstore.c](drivers/platform/xiaomi/vermeer/alt_pstore.c) | pstore/ramoops 不可用时的 panic 日志转储：panic 停其他 CPU 前把 kmsg 环缓冲写入 `/data/kmsg_panic_1.txt` 到 `kmsg_panic_10.txt` 轮转槽位（最多 10 份），失败回退 `/metadata` 同名槽位，仅普通任务上下文执行 |
+| [alt_pstore.c](drivers/platform/xiaomi/vermeer/alt_pstore.c) | pstore/ramoops 不可用时的 panic 日志转储：panic 停其他 CPU 前把 kmsg 环缓冲写入 `/data/unencrypted/kmsg_panic_1.txt` 到 `kmsg_panic_10.txt` 轮转槽位（最多 10 份），失败回退 `/metadata` 同名槽位，仅普通任务上下文执行 |
 
 ## 6. 实机回归清单
 
@@ -222,7 +222,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | --- | --- |
 | 冷启动与数据 | `uname -r`、`ro.boot.slot_suffix`、`sys.boot_completed`、Boot Control 成功标记，解锁后确认 `/metadata` 和 `/data` 可读写，原有加密数据可访问 |
 | 无线与蜂窝 | WLAN 冷启动枚举、双 STA、热点、WPA3 长待机重连、蓝牙通话与 A2DP，移动数据和 rmnet 接口 |
-| 崩溃日志 | 调试版用 Magic SysRq 的 crash 功能触发 panic，等待 `panic=35` 自动重启后检查 `/data/kmsg_panic_1.txt` 到 `kmsg_panic_10.txt`（或 `/metadata` 同名文件）包含 panic 原因和当前 CPU 栈，并确认多次 panic 依次写入新槽位、超过 10 份时覆盖 mtime 最早的旧日志 |
+| 崩溃日志 | 调试版用 Magic SysRq 的 crash 功能触发 panic，等待 `panic=35` 自动重启后检查 `/data/unencrypted/kmsg_panic_1.txt` 到 `kmsg_panic_10.txt`（或 `/metadata` 同名文件）包含 panic 原因和当前 CPU 栈，并确认多次 panic 依次写入新槽位、超过 10 份时覆盖 mtime 最早的旧日志 |
 | 显示与输入 | 60、90、120 Hz 来回切换、熄屏恢复、触控、指纹、亮度及 WQHD+ 重启后的尺寸 |
 | 媒体与供电 | 首次及再次打开相机、视频录制与播放、扬声器、充电状态、温度和 NFC |
 | USB 与存储 | OTG 挂载和安全移除、重插 ADB、`/proc/swaps` 与 `/sys/block/zram0/comp_algorithm`。不要重置正在使用的交换盘 |

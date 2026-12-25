@@ -52,7 +52,9 @@ has($src, 'd_unlinked(file->f_path.dentry)', 'unlinked file fallback');
 has($src, 'get_fs_root(init1->fs, &root)', 'PID 1 root fallback');
 has($src, 'override_creds(cred)', 'saved credential override');
 has($src, '"kmsg_panic_%d.txt"', 'panic log slot format');
-has($src, '.path = "/data/kmsg_panic_1.txt"', 'data default path');
+has($src, '.dir = "/data/unencrypted"', 'data slot directory');
+has($src, '.path = "/data/unencrypted/kmsg_panic_1.txt"', 'data default path');
+has($src, 'if (!READ_ONCE(t->cred))', 'save mount credentials before arm');
 has($src, '.path = "/metadata/kmsg_panic_1.txt"', 'metadata default path');
 has($src, 'slot <= VERMEER_ALT_PSTORE_MAX_LOGS', 'slot scan bound');
 has($src, 'kern_path(slot_path, 0, &path)', 'slot stat lookup');
@@ -106,6 +108,9 @@ has($mount, 'vermeer_alt_pstore_mount(target);', 'mount hook call');
 has($mount, '!strcmp(kernel_type, "f2fs")', 'f2fs filter');
 has($mount, '(!strcmp(target, "/data") || !strcmp(target, "/metadata"))',
     'mount targets');
+my $pid1_gate = index($mount, 'if (task_pid_nr(current) == 1)');
+before(index($mount, 'vermeer_alt_pstore_mount(target);'), $pid1_gate,
+       'alt_pstore mount outside PID 1 gate');
 
 has(slurp('drivers/platform/xiaomi/vermeer/Kconfig'),
     "config XIAOMI_VERMEER_ALT_PSTORE\n\tbool", 'Kconfig symbol');

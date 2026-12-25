@@ -50,9 +50,11 @@ config XIAOMI_VERMEER_ALT_PSTORE
 	  Alternative to pstore/ramoops when no working backend is
 	  reserved. Before panic stops the secondary CPUs, copy the kernel
 	  log ring buffer into a static 256 KiB buffer and write it to one
-	  of 10 rotating slots, /data/kmsg_panic_1.txt through
-	  the same names under /metadata when
-	  /data is unavailable. The oldest slot is recycled after 10 logs.
+	  of 10 rotating slots, /data/unencrypted/kmsg_panic_1.txt through
+	  /data/unencrypted/kmsg_panic_10.txt (or the same names under
+	  /metadata when /data is unavailable). /data/unencrypted is used
+	  because SELinux forbids creating files in the /data root. The
+	  oldest slot is recycled after 10 logs.
 
 config XIAOMI_VERMEER_BATTERY
 	bool "Vermeer PMIC GLINK battery and charger"

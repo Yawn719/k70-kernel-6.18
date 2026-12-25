@@ -5,11 +5,14 @@
  *
  * Inspired by Ynkcc/kpm_alt_pstore: before panic() stops the secondary CPUs,
  * copy the kernel log ring buffer into a static buffer and persist it to one
- * of up to 10 rotating slots, /data/kmsg_panic_1.txt through
- * /data/kmsg_panic_10.txt (or the same names under /metadata when /data is
- * not available). At mount time PID 1 picks the next slot: an existing empty
- * placeholder first, then the lowest missing slot, then the slot with the
- * oldest modification time, so at most 10 panic logs are kept across reboots.
+ * of up to 10 rotating slots, /data/unencrypted/kmsg_panic_1.txt through
+ * /data/unencrypted/kmsg_panic_10.txt (or the same names under /metadata
+ * when /data is not available). The /data slots live under /data/unencrypted
+ * because the device SELinux policy does not allow creating regular files in
+ * the /data root (system_data_root_file). At mount time the mounting task
+ * picks the next slot: an existing empty placeholder first, then the lowest
+ * missing slot, then the slot with the oldest modification time, so at most
+ * 10 panic logs are kept across reboots.
  * Blocking filesystem I/O needs working interrupts, so the dump only runs
  * when vpanic() was entered from plain task context and temporarily restores
  * the IRQs and preemption that panic disabled.
@@ -44,14 +47,17 @@
 
 struct vermeer_alt_pstore_target {
 	const char *mount;
+	const char *dir;
 	char path[VERMEER_ALT_PSTORE_PATH_LEN];
 	struct file *file;
 	const struct cred *cred;
 };
 
 static struct vermeer_alt_pstore_target alt_pstore_targets[] = {
-	{ .mount = "/data", .path = "/data/kmsg_panic_1.txt" },
-	{ .mount = "/metadata", .path = "/metadata/kmsg_panic_1.txt" },
+	{ .mount = "/data", .dir = "/data/unencrypted",
+	  .path = "/data/unencrypted/kmsg_panic_1.txt" },
+	{ .mount = "/metadata", .dir = "/metadata",
+	  .path = "/metadata/kmsg_panic_1.txt" },
 };
 
 /* Keep the panic path free of large allocations. */
@@ -61,7 +67,7 @@ static atomic_t alt_pstore_dumping = ATOMIC_INIT(0);
 static void alt_pstore_slot_path(const struct vermeer_alt_pstore_target *t,
 				 int slot, char *buf, size_t size)
 {
-	snprintf(buf, size, "%s/" VERMEER_ALT_PSTORE_FILE_FMT, t->mount,
+	snprintf(buf, size, "%s/" VERMEER_ALT_PSTORE_FILE_FMT, t->dir,
 		 slot);
 }
 
@@ -120,14 +126,19 @@ static int alt_pstore_pick_slot(const struct vermeer_alt_pstore_target *t)
 }
 
 /*
- * Called in PID 1 after a writable F2FS /data or /metadata mount. Opening the
- * slot file here, with the credentials that mounted the filesystem, keeps the
- * panic path independent of path lookup and of whichever task panics.
+ * Called after a writable F2FS /data or /metadata mount, regardless of which
+ * task performed it (/metadata is mounted by PID 1, while /data is mounted by
+ * vold on this platform). Opening the slot file here, with the credentials
+ * that mounted the filesystem, keeps the panic path independent of path
+ * lookup and of whichever task panics. Save the credentials even when the
+ * open fails, so the panic path can retry through PID 1's root after the
+ * target directory exists.
  */
 void vermeer_alt_pstore_mount(const char *mount)
 {
 	struct vermeer_alt_pstore_target *t;
 	struct file *file;
+	const struct cred *cred;
 	int slot, i;
 
 	for (i = 0; i < ARRAY_SIZE(alt_pstore_targets); i++) {
@@ -136,6 +147,11 @@ void vermeer_alt_pstore_mount(const char *mount)
 			continue;
 		if (smp_load_acquire(&t->file))
 			return;
+
+		if (!READ_ONCE(t->cred)) {
+			cred = get_current_cred();
+			WRITE_ONCE(t->cred, cred);
+		}
 
 		slot = alt_pstore_pick_slot(t);
 		alt_pstore_slot_path(t, slot, t->path, sizeof(t->path));
@@ -146,7 +162,6 @@ void vermeer_alt_pstore_mount(const char *mount)
 				t->path, file);
 			return;
 		}
-		WRITE_ONCE(t->cred, get_current_cred());
 		/* Publish the credentials before the file handle. */
 		smp_store_release(&t->file, file);
 		pr_info("Vermeer alt_pstore: armed %s\n", t->path);
@@ -171,7 +186,11 @@ static int alt_pstore_write_target(struct vermeer_alt_pstore_target *t,
 		file = NULL;
 
 	if (!file) {
-		/* Fallback: resolve through PID 1's root and credentials. */
+		/*
+		 * Fallback: resolve through PID 1's root using the saved mount
+		 * credentials (vold for /data, init for /metadata), or PID 1's
+		 * credentials for an early mount that had none saved.
+		 */
 		rcu_read_lock();
 		init1 = pid_task(find_vpid(1), PIDTYPE_PID);
 		if (init1)
@@ -180,7 +199,10 @@ static int alt_pstore_write_target(struct vermeer_alt_pstore_target *t,
 		if (!init1)
 			return -ENOENT;
 
-		cred = get_task_cred(init1);
+		if (cred)
+			cred = get_cred(cred);
+		else
+			cred = get_task_cred(init1);
 		task_lock(init1);
 		if (init1->fs)
 			get_fs_root(init1->fs, &root);

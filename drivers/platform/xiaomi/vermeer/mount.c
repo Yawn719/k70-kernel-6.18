@@ -637,17 +637,18 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 		pr_emerg("VERMEER FSTAB: /data src=%s ro=%d rc=%d\n",
 			 kernel_dev ?: "-", !!(flags & MS_RDONLY), ret);
 	}
+#ifdef CONFIG_XIAOMI_VERMEER_ALT_PSTORE
+	/* /data is mounted by vold, /metadata by PID 1; arm either mount. */
+	if (!ret && kernel_type && !strcmp(kernel_type, "f2fs") &&
+	    !(flags & (MS_BIND | MS_REMOUNT | MS_MOVE | MS_RDONLY)) &&
+	    (!strcmp(target, "/data") || !strcmp(target, "/metadata")))
+		vermeer_alt_pstore_mount(target);
+#endif
 	if (task_pid_nr(current) == 1) {
 #ifdef CONFIG_XIAOMI_VERMEER_BOOT_LOG
 		if (!ret && !strcmp(target, "/metadata") && kernel_type &&
 		    !strcmp(kernel_type, "f2fs") && !(flags & (MS_BIND | MS_RDONLY | MS_REMOUNT)))
 			vermeer_start_bootlog();
-#endif
-#ifdef CONFIG_XIAOMI_VERMEER_ALT_PSTORE
-		if (!ret && kernel_type && !strcmp(kernel_type, "f2fs") &&
-		    !(flags & (MS_BIND | MS_REMOUNT | MS_MOVE | MS_RDONLY)) &&
-		    (!strcmp(target, "/data") || !strcmp(target, "/metadata")))
-			vermeer_alt_pstore_mount(target);
 #endif
 		{
 			static bool vendor_mounted, gpu_probed;
