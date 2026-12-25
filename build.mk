@@ -10,18 +10,6 @@ JOBS ?= $(shell nproc)
 GKI_DDK_COMPAT ?= 1
 BUILD_MODULES ?= 0
 LOG_BUF_SHIFT ?= 21
-VERMEER_BOOT_LOG ?= 0
-VERMEER_DEBUG ?= 0
-ifneq ($(VERMEER_BOOT_LOG),0)
-ifneq ($(VERMEER_BOOT_LOG),1)
-$(error VERMEER_BOOT_LOG must be 0 or 1)
-endif
-endif
-ifneq ($(VERMEER_DEBUG),0)
-ifneq ($(VERMEER_DEBUG),1)
-$(error VERMEER_DEBUG must be 0 or 1)
-endif
-endif
 BOOT_IMAGE_SIZE ?= 100663296
 ifneq ($(strip $(ROM_ZIP)),)
 $(foreach var,ROM_DIR VENDOR_BOOT_BASE INIT_BOOT_BASE VENDOR_IMAGE,$(if $(filter-out undefined,$(origin $(var))),$(error ROM_ZIP conflicts with $(var))))
@@ -51,6 +39,27 @@ split := $(if $(strip $(VENDOR_BOOT_BASE)),1,0)
 # The paired boot images supply the first-stage layout. system-init.rc
 # only supplies the optional second-stage init actions.
 rom_layout := $(and $(strip $(INIT_BOOT_BASE)),$(strip $(VENDOR_BOOT_BASE)))
+# Debug diagnostics, boot logging and runtime KASAN are enabled by default.
+VERMEER_DEBUG ?= 1
+VERMEER_KASAN ?= 1
+ifeq ($(origin VERMEER_BOOT_LOG),undefined)
+VERMEER_BOOT_LOG := $(if $(filter 1,$(split)),1,0)
+endif
+ifneq ($(VERMEER_BOOT_LOG),0)
+ifneq ($(VERMEER_BOOT_LOG),1)
+$(error VERMEER_BOOT_LOG must be 0 or 1)
+endif
+endif
+ifneq ($(VERMEER_DEBUG),0)
+ifneq ($(VERMEER_DEBUG),1)
+$(error VERMEER_DEBUG must be 0 or 1)
+endif
+endif
+ifneq ($(VERMEER_KASAN),0)
+ifneq ($(VERMEER_KASAN),1)
+$(error VERMEER_KASAN must be 0 or 1)
+endif
+endif
 
 include $(root)/build.config.constants
 export KBUILD_BUILD_VERSION ?= v2
@@ -99,7 +108,8 @@ debug-report:
 help:
 	@echo './build.sh [--release|--debug] [--sukisu|--no-ksu] (--ksu aliases --sukisu)  (split builds default to both plain and SukiSU AnyKernel3 ZIPs)'
 	@echo 'Device only: debug-status | su | adb-root | adb-unroot [ADB=adb.exe] (native Android debug builds)'
-	@echo 'Boot diagnostics: VERMEER_DEBUG=1 for builds, debug-report [ADB=adb.exe] for readout'
+	@echo 'Boot diagnostics default on: VERMEER_DEBUG=1, VERMEER_KASAN=1, VERMEER_BOOT_LOG=<split layout>; override with =0'
+	@echo 'Device only: debug-report [ADB=adb.exe] for readout'
 	@echo 'ROM_ZIP=/path/to/vermeer.zip OUT_DIR=out/os4 [extract-rom for inputs only]'
 	@echo "Default ROM inputs: $(ROM_DIR); select another with ROM_DIR=/path/to/images"
 	@echo "Standalone boot: ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone"

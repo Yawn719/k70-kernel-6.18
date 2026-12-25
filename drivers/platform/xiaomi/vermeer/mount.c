@@ -12,6 +12,7 @@
 #include <linux/soc/qcom/vermeer.h>
 #include <linux/soc/qcom/vermeer_block.h>
 #include <linux/soc/qcom/vermeer_mount.h>
+#include <linux/vermeer_alt_pstore.h>
 #include <linux/vermeer_diag.h>
 #include <linux/vermeer_wifi.h>
 #include <linux/xattr.h>
@@ -641,6 +642,12 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 		if (!ret && !strcmp(target, "/metadata") && kernel_type &&
 		    !strcmp(kernel_type, "f2fs") && !(flags & (MS_BIND | MS_RDONLY | MS_REMOUNT)))
 			vermeer_start_bootlog();
+#endif
+#ifdef CONFIG_XIAOMI_VERMEER_ALT_PSTORE
+		if (!ret && kernel_type && !strcmp(kernel_type, "f2fs") &&
+		    !(flags & (MS_BIND | MS_REMOUNT | MS_MOVE | MS_RDONLY)) &&
+		    (!strcmp(target, "/data") || !strcmp(target, "/metadata")))
+			vermeer_alt_pstore_mount(target);
 #endif
 		{
 			static bool vendor_mounted, gpu_probed;

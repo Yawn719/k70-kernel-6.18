@@ -43,6 +43,17 @@ config XIAOMI_VERMEER_BOOT_LOG
 	  root-only file for up to 60 seconds, stopping at 1 MiB. An existing
 	  file is never overwritten. Logs may contain device information.
 
+config XIAOMI_VERMEER_ALT_PSTORE
+	bool "Dump panic kernel logs to 10 rotating kmsg_panic slots"
+	depends on PRINTK
+	help
+	  Alternative to pstore/ramoops when no working backend is
+	  reserved. Before panic stops the secondary CPUs, copy the kernel
+	  log ring buffer into a static 256 KiB buffer and write it to one
+	  of 10 rotating slots, /data/kmsg_panic_1.txt through
+	  the same names under /metadata when
+	  /data is unavailable. The oldest slot is recycled after 10 logs.
+
 config XIAOMI_VERMEER_BATTERY
 	bool "Vermeer PMIC GLINK battery and charger"
 	depends on POWER_SUPPLY && QCOM_PMIC_GLINK=y

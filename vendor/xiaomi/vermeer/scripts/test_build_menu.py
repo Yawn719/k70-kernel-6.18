@@ -31,32 +31,37 @@ class BuildMenuTest(unittest.TestCase):
             return result.stdout.splitlines()
 
     def test_menu(self):
-        release = self.invoke(keys=b'\n')
-        self.assertEqual(release, self.invoke('--release'))
-        self.assertIn(f'OUT_DIR={ROOT}/out/release', release)
-        self.assertIn('VERMEER_DEBUG=0', release)
-        self.assertIn('VERMEER_BOOT_LOG=0', release)
-        debug = self.invoke('ROM_ZIP=test.zip', keys=b'x\n2\n')
+        debug = self.invoke(keys=b'\n')
+        self.assertEqual(debug, self.invoke('--debug'))
         self.assertIn(f'OUT_DIR={ROOT}/out/debug', debug)
         self.assertIn('VERMEER_DEBUG=1', debug)
         self.assertIn('VERMEER_BOOT_LOG=1', debug)
-        self.assertIn('ROM_ZIP=test.zip', debug)
+        self.assertIn('VERMEER_KASAN=1', debug)
+        release = self.invoke('ROM_ZIP=test.zip', keys=b'x\n2\n')
+        self.assertEqual(release, self.invoke('--release', 'ROM_ZIP=test.zip'))
+        self.assertIn(f'OUT_DIR={ROOT}/out/release', release)
+        self.assertIn('VERMEER_DEBUG=0', release)
+        self.assertIn('VERMEER_BOOT_LOG=0', release)
+        self.assertIn('VERMEER_KASAN=0', release)
+        self.assertIn('ROM_ZIP=test.zip', release)
         self.assertEqual(self.invoke(keys=b'q\n'), [])
 
     def test_passthrough(self):
         self.assertEqual(self.invoke(), ['-f', str(ROOT / 'build.mk'), '-j2'])
-        for arg in ('help', 'verify-boot', 'VERMEER_DEBUG=1'):
+        for arg in ('help', 'verify-boot', 'VERMEER_DEBUG=1', 'VERMEER_KASAN=0'):
             self.assertEqual(self.invoke(arg, keys=b'q\n'), self.invoke() + [arg])
         args = self.invoke('--debug', 'ROM_DIR=', 'OUT_DIR=custom')
         self.assertIn('VERMEER_BOOT_LOG=0', args)
+        self.assertIn('VERMEER_KASAN=1', args)
         self.assertEqual(args[-1], 'OUT_DIR=custom')
 
     def test_ksu(self):
-        for key, mode in ((b'3\n', 'release'), (b'4\n', 'debug')):
+        for key, mode in ((b'3\n', 'debug'), (b'4\n', 'release')):
             args = self.invoke(keys=key)
             self.assertEqual(args, self.invoke('--' + mode, '--ksu'))
             self.assertIn(f'OUT_DIR={ROOT}/out/{mode}-sukisu', args)
             self.assertIn('VERMEER_DEBUG_SU=1', args)
+            self.assertIn('VERMEER_KASAN=' + ('1' if mode == 'debug' else '0'), args)
             self.assertEqual(args, self.invoke('--' + mode, '--sukisu'))
             plain = self.invoke('--' + mode, '--no-ksu')
             self.assertIn('VERMEER_DEBUG_SU=0', plain)
@@ -72,7 +77,7 @@ class BuildMenuTest(unittest.TestCase):
             lines = subprocess.check_output(cmd, cwd=ROOT, text=True).splitlines()
             packages = [line.split('/')[-1].strip('\"') for line in lines
                         if line.startswith('sha256sum ') and 'AnyKernel3-' in line]
-            self.assertEqual(packages, ['AnyKernel3-vermeer-release' + ('-sukisu' if su else '')
+            self.assertEqual(packages, ['AnyKernel3-vermeer-debug' + ('-sukisu' if su else '')
                                         + '.zip' for su in expected])
             for script in ('anykernel.py', 'verify_boot.py'):
                 self.assertEqual(['--ksu' in line for line in lines if script in line], expected)

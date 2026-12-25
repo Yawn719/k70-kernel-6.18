@@ -50,6 +50,7 @@ check-vermeer:
 	@python3 -m unittest discover -b -s "$(board)/scripts"
 	@bash "$(board)/scripts/test_walt_margin.sh"
 	@bash "$(board)/scripts/test_wifi_wow.sh"
+	@bash "$(board)/scripts/test_alt_pstore.sh"
 	@bash "$(board)/scripts/test_perf.sh"
 	@bash "$(board)/scripts/test_recovery_misc.sh"
 	@bash "$(board)/scripts/test_bootscreen.sh"

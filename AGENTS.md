@@ -31,7 +31,7 @@
 
 ## 按改动范围验证
 
-除非用户另有指定，交付内核时默认构建并提供集成 SukiSU 的 AnyKernel3 包。使用 `./build.sh --release --sukisu` 或在 `make -f build.mk` 中指定 `VERMEER_DEBUG_SU=1`，校验时沿用相同参数。调试版也保留 SukiSU。
+除非用户另有指定，交付内核时默认构建 debug 版（`VERMEER_DEBUG=1`、`VERMEER_BOOT_LOG=1`、`VERMEER_KASAN=1`）并提供集成 SukiSU 的 AnyKernel3 包。使用 `./build.sh --debug --sukisu` 或在 `make -f build.mk` 中指定 `VERMEER_DEBUG_SU=1`，校验时沿用相同参数。普通版用 `--release` 或把三项调试开关设为 0。
 
 | 修改范围 | 最低验证内容 |
 | --- | --- |

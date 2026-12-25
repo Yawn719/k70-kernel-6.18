@@ -6,6 +6,7 @@ obj-y += bootscreen.o
 endif
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += debug.o
 obj-$(CONFIG_XIAOMI_VERMEER_BOOT_LOG) += bootlog.o
+obj-$(CONFIG_XIAOMI_VERMEER_ALT_PSTORE) += alt_pstore.o
 ifneq ($(CONFIG_XIAOMI_VERMEER_VENDOR_BOOT),y)
 $(obj)/mount.o: $(objtree)/vermeer-assets/vendor-overlay.erofs
 $(obj)/boot.o: $(objtree)/vermeer-assets/vermeer.dtb

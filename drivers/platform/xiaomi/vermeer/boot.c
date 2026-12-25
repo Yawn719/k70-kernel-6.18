@@ -52,7 +52,9 @@ static bool __init vermeer_abl_performance_governor(const char *arg, size_t len)
  */
 static void __init vermeer_filter_bootargs(char *args)
 {
-	unsigned int filtered = 0;
+	static const char geni_console[] __initconst =
+		"qcom_geni_serial.con_enabled=";
+	unsigned int filtered = 0, kasan_filtered = 0, geni_filtered = 0;
 	bool governor_filtered = false;
 
 	while (*args) {
@@ -83,6 +85,22 @@ static void __init vermeer_filter_bootargs(char *args)
 			/* Use the configured governor in place of ABL's stock default. */
 			memset(start, ' ', len);
 			governor_filtered = true;
+		} else if (len >= sizeof("kasan=") - 1 &&
+			   (!memcmp(start, "kasan=", sizeof("kasan=") - 1) ||
+			    !memcmp(start, "kasan.", sizeof("kasan.") - 1))) {
+			/*
+			 * ABL appends kasan=off after CONFIG_CMDLINE, which would
+			 * override VERMEER_KASAN=1. The built-in command line is the
+			 * single source of truth for KASAN state and mode.
+			 */
+			memset(start, ' ', len);
+			kasan_filtered++;
+		} else if (len >= sizeof(geni_console) - 1 &&
+			   parameqn(start, geni_console,
+				    sizeof(geni_console) - 1)) {
+			/* Keep the debug UART console unmuted for logs and panics. */
+			memset(start, ' ', len);
+			geni_filtered++;
 		}
 	}
 
@@ -91,6 +109,12 @@ static void __init vermeer_filter_bootargs(char *args)
 			filtered);
 	if (governor_filtered)
 		pr_info("Vermeer: ignored ABL performance governor override\n");
+	if (kasan_filtered)
+		pr_info("Vermeer: ignored %u ABL KASAN boot arguments\n",
+			kasan_filtered);
+	if (geni_filtered)
+		pr_info("Vermeer: ignored %u ABL GENI console mute arguments\n",
+			geni_filtered);
 }
 
 /* ABL assigns queue capabilities and IRQs at boot. Never transplant handles

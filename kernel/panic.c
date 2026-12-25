@@ -37,6 +37,7 @@
 #include <linux/context_tracking.h>
 #include <linux/seq_buf.h>
 #include <linux/sys_info.h>
+#include <linux/vermeer_alt_pstore.h>
 #include <trace/events/error_report.h>
 #include <asm/sections.h>
 
@@ -504,6 +505,12 @@ void vpanic(const char *fmt, va_list args)
 	 * running on them.
 	 */
 	kgdb_panic(buf);
+
+	/*
+	 * Vermeer only: persist the kernel log to a file while the other
+	 * CPUs, filesystems and storage are still usable. No-op elsewhere.
+	 */
+	vermeer_alt_pstore_panic();
 
 	/*
 	 * If we have crashed and we have a crash kernel loaded let it handle
