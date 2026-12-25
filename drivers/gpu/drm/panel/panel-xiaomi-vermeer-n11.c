@@ -719,7 +719,10 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode, bool 
 		if (ret)
 			goto out;
 		if (ctx->lp.applied && !hlpm) {
-			ret = n11_exit_doze(ctx, ctx->lp.applied, true);
+			if (ctx->lp.applied == N11_DOZE_COVERED)
+				ret = n11_cover_on(ctx);
+			if (!ret)
+				ret = n11_exit_doze(ctx, ctx->lp.applied, true);
 			if (ret)
 				goto out;
 		}
@@ -727,13 +730,8 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode, bool 
 			ret = vermeer_n11_send_em_cycle_no51_locked(ctx,
 						cur_bl <= VERMEER_N11_3840PWM_DBV_THRESH);
 		if (!ret && hlpm) {
-			if (ctx->lp.applied == N11_DOZE_COVERED) {
-				static const struct n11_packet disp_on[] = {
-					{ 0x05, 1, { 0x29 } },
-				};
-
-				ret = n11_tx(ctx, disp_on, ARRAY_SIZE(disp_on), false);
-			}
+			if (ctx->lp.applied == N11_DOZE_COVERED)
+				ret = n11_cover_on(ctx);
 			if (!ret)
 				ret = n11_hlpm_prefix(ctx, ctx->lp.applied);
 		}
@@ -1121,30 +1119,19 @@ static int n11_apply_doze_locked(struct vermeer_n11 *ctx)
 
 	ret = vermeer_n11_flush_gamma_update_locked(ctx);
 	if (!ret) {
-		static const struct n11_packet disp_off[] = {
-			{ 0x05, 1, { 0x28 } },
-		};
-		static const struct n11_packet disp_on[] = {
-			{ 0x05, 1, { 0x29 } },
-		};
-
-		/* Restore emission before changing AOD/normal registers when uncovering. */
-		if (lp->applied == N11_DOZE_COVERED &&
-		    target != N11_DOZE_COVERED)
-			ret = n11_tx(ctx, disp_on, ARRAY_SIZE(disp_on), false);
-		/* Match the N11 DTBO sequence, including 0x39 and 0x65 after DBV. */
-		if (!ret) {
-			if (target)
-				ret = n11_enter_doze(ctx, dbv, false);
-			else
-				ret = n11_exit_doze(ctx, lp->applied, lp->fod_normal);
-		}
-		/* Zero AOD DBV alone only dims N11; send HS 0x28 + 20ms while covered. */
-		if (!ret && target == N11_DOZE_COVERED &&
-		    lp->applied != N11_DOZE_COVERED) {
-			ret = n11_tx(ctx, disp_off, ARRAY_SIZE(disp_off), false);
-			if (!ret)
-				msleep(20);
+		if (target == N11_DOZE_COVERED) {
+			ret = n11_cover_off(ctx);
+		} else {
+			/* Restore emission before changing AOD/normal registers when uncovering. */
+			if (lp->applied == N11_DOZE_COVERED)
+				ret = n11_cover_on(ctx);
+			/* Match the N11 DTBO sequence, including 0x39 and 0x65 after DBV. */
+			if (!ret) {
+				if (target)
+					ret = n11_enter_doze(ctx, dbv, false);
+				else
+					ret = n11_exit_doze(ctx, lp->applied, lp->fod_normal);
+			}
 		}
 		if (target == N11_DOZE_COVERED || lp->applied == N11_DOZE_COVERED)
 			pr_info("K70DISP: cover %u->%u dbv=%u rc=%d\n",

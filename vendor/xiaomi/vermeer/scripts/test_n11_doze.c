@@ -148,17 +148,25 @@ int main(void)
 	length = 0;
 	assert(!n11_ambient_locked(&ctx, 1, 3));
 	assert(ctx.lp.applied == N11_DOZE_COVERED);
-	/* Display Off follows the three brightness packets when covered. */
-	assert(last >= 20 && length == last + 5);
-	assert(stream[last - 20] == 7 && stream[last - 19] == 0x51);
-	assert(stream[last - 14] == 0 && stream[last - 13] == 0);
-	assert(!stream[last] && stream[last + 1] == 0x05 && stream[last + 2] == 20 &&
-	       stream[last + 3] == 1 && stream[last + 4] == 0x28);
+	/* Exiting AOD with normal DBV=0 precedes LP Display Off (0x39 0x28 0x00). */
+	assert(length == 91 && last == 85);
+	assert(stream[0] == 1 && stream[1] == 0x39 && stream[3] == 6 && stream[4] == 0xf0);
+	assert(stream[16] == 1 && stream[17] == 0x39 && stream[19] == 3 &&
+	       stream[20] == 0x51 && stream[21] == 0 && stream[22] == 0);
+	assert(stream[23] == 1 && stream[24] == 0x15 && stream[26] == 2 &&
+	       stream[27] == 0x65 && stream[28] == 0);
+	assert(stream[29] == 1 && stream[30] == 0x15 && stream[32] == 2 &&
+	       stream[33] == 0x38 && stream[34] == 0);
+	assert(stream[79] == 1 && stream[80] == 0x39 && stream[81] == 20 &&
+	       stream[82] == 2 && stream[83] == 0xbe && stream[84] == 0x45);
+	assert(stream[last] == 1 && stream[last + 1] == 0x39 &&
+	       stream[last + 2] == 20 && stream[last + 3] == 2 &&
+	       stream[last + 4] == 0x28 && stream[last + 5] == 0);
 	length = 0;
 	assert(!n11_ambient_locked(&ctx, 1, 2));
-	/* Uncover restores emission in HS before any new AOD packets. */
-	assert(length > 5 && !stream[0] && stream[1] == 0x05 &&
-	       stream[3] == 1 && stream[4] == 0x29);
+	/* Uncover restores emission in LP + 20ms before any new AOD packets. */
+	assert(length > 5 && stream[0] == 1 && stream[1] == 0x05 &&
+	       stream[2] == 20 && stream[3] == 1 && stream[4] == 0x29);
 	assert(ctx.lp.applied == N11_DOZE_LBM);
 	length = 0;
 	n11_power_request(&ctx.lp, N11_LP2);
@@ -227,6 +235,19 @@ int main(void)
 	assert(ctx.lp.applied == N11_NORMAL);
 	assert(!n11_request(&ctx, N11_FOD_NORMAL, 0, false));
 	assert(ctx.lp.applied == N11_DOZE_COVERED && !ctx.lp.applied_dbv);
+	/* Both HLPM and non-HLPM FOD entries restore Display On from covered. */
+	length = 0;
+	assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_ON_WHITE_110NIT, false));
+	assert(stream[0] == 1 && stream[1] == 0x05 && stream[2] == 20 &&
+	       stream[3] == 1 && stream[4] == 0x29);
+	assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_OFF_FINGER_UP, true));
+	assert(!n11_ambient_locked(&ctx, ctx.aod_session, 3));
+	length = 0;
+	assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_ON_GREEN_500NIT, false));
+	assert(stream[0] == 1 && stream[1] == 0x05 && stream[2] == 20 &&
+	       stream[3] == 1 && stream[4] == 0x29);
+	assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_OFF_FINGER_UP, true));
+	assert(!n11_ambient_locked(&ctx, ctx.aod_session, 3));
 	assert(!n11_ambient_locked(&ctx, ctx.aod_session, 1092));
 	assert(ctx.lp.applied_dbv == 1092);
 	assert(!n11_fod_locked(&ctx, MI_LHBM_ON_WHITE_110NIT));

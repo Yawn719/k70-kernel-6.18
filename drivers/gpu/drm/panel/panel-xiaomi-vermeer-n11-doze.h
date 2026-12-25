@@ -18,7 +18,7 @@ enum n11_doze {
 	N11_NORMAL,
 	N11_DOZE_HBM,
 	N11_DOZE_LBM,
-	N11_DOZE_COVERED, /* Internal only, keep DDIC in LP with zero AOD DBV. */
+	N11_DOZE_COVERED, /* Internal only: exit AOD/Idle and send Display Off. */
 };
 
 /* OS4 DFMessageThread values, distinct from Android PowerMode. */
@@ -145,6 +145,49 @@ static inline int n11_exit_doze(struct vermeer_n11 *ctx, enum n11_doze level,
 	if (ret)
 		return ret;
 	return n11_tx(ctx, normal, ARRAY_SIZE(normal), true);
+}
+
+/*
+ * Exit AOD/Idle with normal DBV=0 before blanking, then send stock DTBO 53/54
+ * Display Off (LP 0x39 0x28 0x00 + 20 ms). Leaving 0x39/0x65 active and sending
+ * 0x05 0x28 immediately after n11_enter_doze(0) only dims N11.
+ */
+static inline int n11_cover_off(struct vermeer_n11 *ctx)
+{
+	static const struct n11_packet exit_aod[] = {
+		N11_PAGE(2), N11_PKT(0x15, 0xcc, 0x00),
+		N11_PKT(0x39, 0x51, 0x00, 0x00),
+		N11_PKT(0x15, 0x65, 0x00), N11_PKT(0x15, 0x38, 0x00),
+		N11_PAGE(0), N11_PKT(0x15, 0x6f, 0x11),
+		N11_PKT(0x39, 0xb2, 0x1f, 0x3f, 0x5f, 0x17, 0x03, 0x00, 0x00),
+		N11_PAGE(0), N11_PKT(0x39, 0x6f, 0x01), N11_PKT(0x39, 0xbe, 0x45),
+	};
+	static const struct n11_packet disp_off[] = {
+		N11_PKT(0x39, 0x28, 0x00),
+	};
+	int ret;
+
+	ret = n11_tx(ctx, exit_aod, ARRAY_SIZE(exit_aod), true);
+	if (ret)
+		return ret;
+	msleep(20);
+	ret = n11_tx(ctx, disp_off, ARRAY_SIZE(disp_off), true);
+	if (!ret)
+		msleep(20);
+	return ret;
+}
+
+static inline int n11_cover_on(struct vermeer_n11 *ctx)
+{
+	static const struct n11_packet disp_on[] = {
+		N11_PKT(0x05, 0x29),
+	};
+	int ret;
+
+	ret = n11_tx(ctx, disp_on, ARRAY_SIZE(disp_on), true);
+	if (!ret)
+		msleep(20);
+	return ret;
 }
 
 /* HLPM white 110/1000 nit share the normal LHBM tail starting at page 7. */
