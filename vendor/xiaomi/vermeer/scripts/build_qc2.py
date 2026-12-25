@@ -17,7 +17,12 @@ LIBS = {
     'libqcodec2_utils.so': [PROCESS, *UTILS],
     'libyuv.so': ['ABGRToNV12'],
     'libdl.so': ['dlopen', 'dlsym', 'dlclose'],
-    'libc.so': ['__errno', 'fstat', 'memcpy', 'mmap', 'munmap', 'ioctl', 'pthread_create', 'pthread_join'],
+    'libc.so': [
+        '__errno', 'fstat', 'memcpy', 'mmap', 'munmap', 'ioctl',
+        'pthread_create', 'pthread_join',
+        'pthread_mutex_lock', 'pthread_mutex_unlock',
+        'pthread_cond_wait', 'pthread_cond_signal', 'pthread_cond_broadcast',
+    ],
 }
 
 

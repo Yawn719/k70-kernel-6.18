@@ -365,6 +365,39 @@ static int system_heap_mmap(struct dma_buf *dmabuf, struct vm_area_struct *vma)
 	if (buffer->uncached)
 		vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
 
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER)) {
+		unsigned long offset = vma->vm_pgoff << PAGE_SHIFT;
+		struct scatterlist *sg;
+		unsigned int i;
+
+		/*
+		 * Remap each physically contiguous scatterlist chunk in one call
+		 * instead of walking page tables once per 4 KiB page.
+		 */
+		for_each_sgtable_sg(table, sg, i) {
+			unsigned long sg_len = sg->length;
+			unsigned long pfn, map_len;
+
+			if (offset >= sg_len) {
+				offset -= sg_len;
+				continue;
+			}
+			pfn = page_to_pfn(sg_page(sg)) +
+			      ((sg->offset + offset) >> PAGE_SHIFT);
+			map_len = min(sg_len - offset, vma->vm_end - addr);
+			offset = 0;
+
+			ret = remap_pfn_range(vma, addr, pfn, map_len,
+					      vma->vm_page_prot);
+			if (ret)
+				return ret;
+			addr += map_len;
+			if (addr >= vma->vm_end)
+				return 0;
+		}
+		return 0;
+	}
+
 	for_each_sgtable_page(table, &piter, vma->vm_pgoff) {
 		struct page *page = sg_page_iter_page(&piter);
 

@@ -19,8 +19,15 @@ int ioctl(int, int, ...);
 int *__errno();
 void *memcpy(void *, const void *, size_t);
 using pthread_t = long;
+struct alignas(8) qc2_mutex_t { int32_t words[10]; };
+struct alignas(8) qc2_cond_t { int32_t words[12]; };
 int pthread_create(pthread_t *, const void *, void *(*)(void *), void *);
 int pthread_join(pthread_t, void **);
+int pthread_mutex_lock(qc2_mutex_t *);
+int pthread_mutex_unlock(qc2_mutex_t *);
+int pthread_cond_wait(qc2_cond_t *, qc2_mutex_t *);
+int pthread_cond_signal(qc2_cond_t *);
+int pthread_cond_broadcast(qc2_cond_t *);
 void *dlopen(const char *, int);
 void *dlsym(void *, const char *);
 int dlclose(void *);
@@ -173,31 +180,54 @@ static inline uint8x16_t dither(uint8x16_t a, uint8x16_t b, const uint16_t *thre
 }
 #endif
 
+static inline void storeBytes(uint8_t *dst, const uint8_t *src, size_t count)
+{
+#ifdef __aarch64__
+    size_t k = 0;
+    for (; k + 64 <= count; k += 64)
+        vst1q_u8_x4(dst + k, vld1q_u8_x4(src + k));
+    for (; k + 16 <= count; k += 16)
+        vst1q_u8(dst + k, vld1q_u8(src + k));
+    for (; k < count; ++k)
+        dst[k] = src[k];
+#else
+    memcpy(dst, src, count);
+#endif
+}
+
 static void narrowRows(const P010Stripe &s, size_t first, size_t end)
 {
+    constexpr size_t tilePx = 1024;
+    alignas(64) uint8_t inBuf[2 * tilePx];
+    alignas(64) uint8_t outBuf[tilePx];
+
     for (size_t i = first; i < end; ++i) {
         const size_t row = i < s.height ? i : i + s.rows - s.height;
         const auto *from = s.src + 2 * row * s.srcPitch;
         auto *to = s.dst + row * s.dstPitch;
         const auto *pattern = tile.values[i >= s.height][i & 63];
-        size_t x = 0;
+        for (size_t x = 0; x < s.width; x += tilePx) {
+            const size_t n = s.width - x < tilePx ? s.width - x : tilePx;
+            // Burst-read uncached DMA-BUF pixels into L1, then stream sequential writes.
+            memcpy(inBuf, from + 2 * x, 2 * n);
+            size_t k = 0;
 #ifdef __aarch64__
-        // Add the threshold before extracting the high byte.
-        for (; x + 64 <= s.width; x += 64) {
-            if (x + 256 < s.width)
-                __builtin_prefetch(from + 2 * x + 512, 0, 0);
-            auto a = vld1q_u8_x4(from + 2 * x);
-            auto b = vld1q_u8_x4(from + 2 * x + 64);
-            vst1q_u8(to + x, dither(a.val[0], a.val[1], pattern + 0));
-            vst1q_u8(to + x + 16, dither(a.val[2], a.val[3], pattern + 16));
-            vst1q_u8(to + x + 32, dither(b.val[0], b.val[1], pattern + 32));
-            vst1q_u8(to + x + 48, dither(b.val[2], b.val[3], pattern + 48));
-        }
+            // Add the threshold before extracting the high byte.
+            for (; k + 64 <= n; k += 64) {
+                auto a = vld1q_u8_x4(inBuf + 2 * k);
+                auto b = vld1q_u8_x4(inBuf + 2 * k + 64);
+                vst1q_u8(outBuf + k, dither(a.val[0], a.val[1], pattern + 0));
+                vst1q_u8(outBuf + k + 16, dither(a.val[2], a.val[3], pattern + 16));
+                vst1q_u8(outBuf + k + 32, dither(b.val[0], b.val[1], pattern + 32));
+                vst1q_u8(outBuf + k + 48, dither(b.val[2], b.val[3], pattern + 48));
+            }
 #endif
-        for (; x < s.width; ++x) {
-            const unsigned sample = from[2 * x] | (from[2 * x + 1] << 8);
-            const unsigned value = (sample + pattern[x & 63]) >> 8;
-            to[x] = value > 255 ? 255 : value;
+            for (; k < n; ++k) {
+                const unsigned sample = inBuf[2 * k] | (inBuf[2 * k + 1] << 8);
+                const unsigned value = (sample + pattern[k & 63]) >> 8;
+                outBuf[k] = value > 255 ? 255 : value;
+            }
+            storeBytes(to + x, outBuf, n);
         }
     }
 }
@@ -206,6 +236,9 @@ static void narrowRows(const P010Stripe &s, size_t first, size_t end)
 // Q13 keeps the PQ/HLG code values in their original transfer function.
 static constexpr int yScale = 9567, rv = 13792, gu = -1539, gv = -5344, bu = 17597;
 static constexpr int rounding = 1 << 12;
+static constexpr int rBias = rounding - 64 * yScale - 512 * rv;
+static constexpr int gBias = rounding - 64 * yScale - 512 * (gu + gv);
+static constexpr int bBias = rounding - 64 * yScale - 512 * bu;
 
 static unsigned clip10(int value)
 {
@@ -221,7 +254,7 @@ static inline uint32x4_t clip10(int32x4_t value)
 
 static inline uint32x4_t pack10(int16x4_t luma, int32x4_t red, int32x4_t green, int32x4_t blue)
 {
-    auto y = vmlal_n_s16(vdupq_n_s32(rounding), luma, yScale);
+    auto y = vmull_n_s16(luma, yScale);
     auto r = clip10(vaddq_s32(y, red));
     auto g = clip10(vaddq_s32(y, green));
     auto b = clip10(vaddq_s32(y, blue));
@@ -230,66 +263,96 @@ static inline uint32x4_t pack10(int16x4_t luma, int32x4_t red, int32x4_t green, 
 }
 #endif
 
+static inline void storeRow(uint32_t *dst, const uint32_t *src, size_t count)
+{
+#ifdef __aarch64__
+    size_t k = 0;
+    for (; k + 16 <= count; k += 16)
+        vst1q_u32_x4(dst + k, vld1q_u32_x4(src + k));
+    for (; k + 4 <= count; k += 4)
+        vst1q_u32(dst + k, vld1q_u32(src + k));
+    for (; k < count; ++k)
+        dst[k] = src[k];
+#else
+    memcpy(dst, src, count * sizeof(uint32_t));
+#endif
+}
+
 static void rgbRows(const P010Stripe &s, size_t first, size_t end)
 {
-    // Each worker owns whole 2x2 chroma cells. Read the interleaved UV
-    // plane once for both luma rows, skipping padding before that plane.
+    // Burst-read uncached DMA-BUF rows into L1, convert both rows of each 2x2
+    // chroma cell purely in cache, then flush each output row contiguously so
+    // write-combining buffers coalesce full 64-byte bursts instead of splitting
+    // interleaved 32-byte writes across two scanlines.
+    constexpr size_t tilePx = 1024;
+    alignas(64) uint16_t yBuf[2][tilePx];
+    alignas(64) uint16_t uvBuf[tilePx];
+    alignas(64) uint32_t outBuf[2][tilePx];
+
     for (size_t i = first; i < end; i += 2) {
-        const auto *src = reinterpret_cast<const uint16_t *>(s.src) + i * s.srcPitch;
+        const auto *src0 = reinterpret_cast<const uint16_t *>(s.src) + i * s.srcPitch;
+        const auto *src1 = src0 + s.srcPitch;
         const auto *uv = reinterpret_cast<const uint16_t *>(s.src) + (s.rows + i / 2) * s.srcPitch;
-        auto *dst = reinterpret_cast<uint32_t *>(s.dst) + i * s.dstPitch;
-        size_t x = 0;
+        auto *dst0 = reinterpret_cast<uint32_t *>(s.dst) + i * s.dstPitch;
+        auto *dst1 = dst0 + s.dstPitch;
+        for (size_t x = 0; x < s.width; x += tilePx) {
+            const size_t n = s.width - x < tilePx ? s.width - x : tilePx;
+            const size_t copyBytes = n * sizeof(uint16_t);
+            memcpy(yBuf[0], src0 + x, copyBytes);
+            memcpy(yBuf[1], src1 + x, copyBytes);
+            memcpy(uvBuf, uv + x, copyBytes);
+            size_t k = 0;
 #ifdef __aarch64__
-        // Burst 128 bytes at a time from uncached DMA-BUFs. Copy only
-        // the input, keeping stores sequential for each output scanline.
-        alignas(64) uint16_t pixels[3][64];
-        for (; x + 64 <= s.width; x += 64) {
-            for (size_t plane = 0; plane < 3; ++plane) {
-                const auto *p = (plane == 2 ? uv : src + plane * s.srcPitch) + x;
-                auto a = vld1q_u16_x4(p);
-                auto b = vld1q_u16_x4(p + 32);
-                vst1q_u16_x4(pixels[plane], a);
-                vst1q_u16_x4(pixels[plane] + 32, b);
-            }
-            for (size_t k = 0; k < 64; k += 8) {
-                auto c = vsubq_s16(vreinterpretq_s16_u16(vshrq_n_u16(vld1q_u16(pixels[2] + k), 6)),
-                                    vdupq_n_s16(512));
-                auto u = vuzp1_s16(vget_low_s16(c), vget_high_s16(c));
-                auto v = vuzp2_s16(vget_low_s16(c), vget_high_s16(c));
-                auto r = vmull_n_s16(v, rv);
-                auto g = vmlal_n_s16(vmull_n_s16(u, gu), v, gv);
-                auto b = vmull_n_s16(u, bu);
+            const auto rBase = vdupq_n_s32(rBias);
+            const auto gBase = vdupq_n_s32(gBias);
+            const auto bBase = vdupq_n_s32(bBias);
+            for (; k + 16 <= n; k += 16) {
+                auto c = vld2q_u16(uvBuf + k);
+                auto u10 = vreinterpretq_s16_u16(vshrq_n_u16(c.val[0], 6));
+                auto v10 = vreinterpretq_s16_u16(vshrq_n_u16(c.val[1], 6));
+                auto rLo = vmlal_n_s16(rBase, vget_low_s16(v10), rv);
+                auto rHi = vmlal_n_s16(rBase, vget_high_s16(v10), rv);
+                auto gLo = vmlal_n_s16(vmlal_n_s16(gBase, vget_low_s16(u10), gu),
+                                       vget_low_s16(v10), gv);
+                auto gHi = vmlal_n_s16(vmlal_n_s16(gBase, vget_high_s16(u10), gu),
+                                       vget_high_s16(v10), gv);
+                auto bLo = vmlal_n_s16(bBase, vget_low_s16(u10), bu);
+                auto bHi = vmlal_n_s16(bBase, vget_high_s16(u10), bu);
                 for (size_t j = 0; j < 2; ++j) {
-                    auto y = vsubq_s16(vreinterpretq_s16_u16(vshrq_n_u16(vld1q_u16(pixels[j] + k), 6)),
-                                       vdupq_n_s16(64));
-                    auto even = pack10(vuzp1_s16(vget_low_s16(y), vget_high_s16(y)), r, g, b);
-                    auto odd = pack10(vuzp2_s16(vget_low_s16(y), vget_high_s16(y)), r, g, b);
-                    vst1q_u32(dst + j * s.dstPitch + x + k, vzip1q_u32(even, odd));
-                    vst1q_u32(dst + j * s.dstPitch + x + k + 4, vzip2q_u32(even, odd));
+                    auto y = vld2q_u16(yBuf[j] + k);
+                    auto ye = vreinterpretq_s16_u16(vshrq_n_u16(y.val[0], 6));
+                    auto yo = vreinterpretq_s16_u16(vshrq_n_u16(y.val[1], 6));
+                    uint32x4x2_t pxLo{{pack10(vget_low_s16(ye), rLo, gLo, bLo),
+                                       pack10(vget_low_s16(yo), rLo, gLo, bLo)}};
+                    uint32x4x2_t pxHi{{pack10(vget_high_s16(ye), rHi, gHi, bHi),
+                                       pack10(vget_high_s16(yo), rHi, gHi, bHi)}};
+                    vst2q_u32(outBuf[j] + k, pxLo);
+                    vst2q_u32(outBuf[j] + k + 8, pxHi);
                 }
             }
-        }
 #endif
-        for (; x < s.width; x += 2) {
-            int u = (uv[x] >> 6) - 512, v = (uv[x + 1] >> 6) - 512;
-            for (size_t row = 0; row < 2; ++row) {
-                const auto *in = src + row * s.srcPitch + x;
-                auto *out = dst + row * s.dstPitch + x;
-                for (size_t k = 0; k < 2; ++k) {
-                    int y = ((in[k] >> 6) - 64) * yScale + rounding;
-                    out[k] = 0xc0000000u | clip10(y + v * rv) |
-                             (clip10(y + u * gu + v * gv) << 10) | (clip10(y + u * bu) << 20);
+            for (; k < n; k += 2) {
+                int u = (uvBuf[k] >> 6) - 512, v = (uvBuf[k + 1] >> 6) - 512;
+                int r = v * rv, g = u * gu + v * gv, b = u * bu;
+                for (size_t j = 0; j < 2; ++j) {
+                    for (size_t p = 0; p < 2; ++p) {
+                        int y = ((yBuf[j][k + p] >> 6) - 64) * yScale + rounding;
+                        outBuf[j][k + p] = 0xc0000000u | clip10(y + r) |
+                                           (clip10(y + g) << 10) | (clip10(y + b) << 20);
+                    }
                 }
             }
+            storeRow(dst0 + x, outBuf[0], n);
+            storeRow(dst1 + x, outBuf[1], n);
         }
     }
 }
 
-static void *convertP010Stripe(void *arg)
+static void runP010Job(const P010Stripe &sConst)
 {
     // Big and little cores finish at different rates. Claim short runs of
     // complete rows so that no single core holds up the rest of the frame.
-    auto &s = *static_cast<P010Stripe *>(arg);
+    auto &s = const_cast<P010Stripe &>(sConst);
     constexpr size_t chunk = 16;
     for (;;) {
         size_t first = __atomic_fetch_add(&s.next, chunk, __ATOMIC_RELAXED);
@@ -301,7 +364,60 @@ static void *convertP010Stripe(void *arg)
         else
             narrowRows(s, first, end);
     }
+}
+
+struct P010Pool {
+    qc2_mutex_t runLock{};
+    qc2_mutex_t lock{};
+    qc2_cond_t startCond{};
+    qc2_cond_t doneCond{};
+    pthread_t threads[7]{};
+    const P010Stripe *job = nullptr;
+    size_t started = 0;
+    size_t remaining = 0;
+    uint64_t generation = 0;
+    bool initAttempted = false;
+    bool stop = false;
+};
+
+static P010Pool p010Pool;
+
+static void *p010Worker(void *)
+{
+    uint64_t seen = 0;
+    pthread_mutex_lock(&p010Pool.lock);
+    for (;;) {
+        while (!p010Pool.stop && p010Pool.generation == seen)
+            pthread_cond_wait(&p010Pool.startCond, &p010Pool.lock);
+        if (p010Pool.stop)
+            break;
+        seen = p010Pool.generation;
+        const auto *job = p010Pool.job;
+        pthread_mutex_unlock(&p010Pool.lock);
+        if (job)
+            runP010Job(*job);
+        pthread_mutex_lock(&p010Pool.lock);
+        if (--p010Pool.remaining == 0)
+            pthread_cond_signal(&p010Pool.doneCond);
+    }
+    pthread_mutex_unlock(&p010Pool.lock);
     return nullptr;
+}
+
+__attribute__((destructor)) static void stopP010Pool()
+{
+    pthread_mutex_lock(&p010Pool.runLock);
+    pthread_mutex_lock(&p010Pool.lock);
+    p010Pool.stop = true;
+    p010Pool.initAttempted = true;
+    size_t n = p010Pool.started;
+    p010Pool.started = 0;
+    if (n)
+        pthread_cond_broadcast(&p010Pool.startCond);
+    pthread_mutex_unlock(&p010Pool.lock);
+    for (size_t i = 0; i < n; ++i)
+        pthread_join(p010Pool.threads[i], nullptr);
+    pthread_mutex_unlock(&p010Pool.runLock);
 }
 
 static void convertP010(const uint8_t *src, uint8_t *dst, size_t width,
@@ -311,17 +427,43 @@ static void convertP010(const uint8_t *src, uint8_t *dst, size_t width,
     if (!dstPitch)
         dstPitch = srcPitch;
     const size_t lines = rgb ? height : height + height / 2;
-    const size_t count = width * height >= 3840 * 2160 ? 8 :
-                         width * height >= 1920 * 1080 ? 4 : 1;
     P010Stripe work{src, dst, width, srcPitch, dstPitch, height, rows, 0, lines, rgb};
-    pthread_t threads[7];
-    size_t started = 0;
-    for (size_t i = 1; i < count; ++i)
-        if (!pthread_create(&threads[started], nullptr, convertP010Stripe, &work))
-            ++started;
-    convertP010Stripe(&work);
-    for (size_t i = 0; i < started; ++i)
-        pthread_join(threads[i], nullptr);
+    if (width * height < 1920 * 1080) {
+        runP010Job(work);
+        return;
+    }
+
+    // Reuse persistent workers across frames (caller participates as the 8th thread)
+    // to eliminate per-frame pthread_create/join overhead on 60 fps live wallpapers.
+    pthread_mutex_lock(&p010Pool.runLock);
+    pthread_mutex_lock(&p010Pool.lock);
+    if (!p010Pool.initAttempted) {
+        p010Pool.initAttempted = true;
+        while (!p010Pool.stop && p010Pool.started < 7) {
+            if (pthread_create(&p010Pool.threads[p010Pool.started], nullptr, p010Worker, nullptr))
+                break;
+            ++p010Pool.started;
+        }
+    }
+    const size_t workers = p010Pool.started;
+    if (workers) {
+        p010Pool.job = &work;
+        p010Pool.remaining = workers;
+        ++p010Pool.generation;
+        pthread_cond_broadcast(&p010Pool.startCond);
+    }
+    pthread_mutex_unlock(&p010Pool.lock);
+
+    runP010Job(work);
+
+    if (workers) {
+        pthread_mutex_lock(&p010Pool.lock);
+        while (p010Pool.remaining)
+            pthread_cond_wait(&p010Pool.doneCond, &p010Pool.lock);
+        p010Pool.job = nullptr;
+        pthread_mutex_unlock(&p010Pool.lock);
+    }
+    pthread_mutex_unlock(&p010Pool.runLock);
 }
 
 int QC2ImageConverter::process(Graphic *src, Graphic *dst)

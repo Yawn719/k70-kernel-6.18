@@ -248,4 +248,34 @@ int main()
     portDstRows = 1920;
     portDstStride = 1024 * 4;
     assert(converter.process(&input, &output) == -1 && syncs == 24 && delegated == 4);
+
+    // Repeated portrait 1224x2656 calls exercise persistent worker reuse and
+    // verify multi-tile conversion (1024 + 200 px) matches the scalar formula.
+    portrait1080 = false;
+    wallpaper = true;
+    wallSize = sizeof(wallDst);
+    same_inode = false;
+    pitch = 2560;
+    for (size_t i = 0; i < sizeof(wallSrc) / 2; ++i)
+        wallSrc[i] = ((i * 73 + 19) & 1023) << 6;
+    for (int iter = 0; iter < 3; ++iter) {
+        for (size_t i = 0; i < sizeof(wallDst) / 4; ++i)
+            wallDst[i] = 0;
+        assert(!converter.process(&input, &output) && delegated == 4);
+        for (size_t y = 0; y < 2656; ++y) {
+            for (size_t x = 0; x < 1280; ++x) {
+                uint32_t expected = 0;
+                if (x < 1224) {
+                    size_t cx = x & ~size_t(1);
+                    int u = (wallSrc[(2656 + y / 2) * 1280 + cx] >> 6) - 512;
+                    int v = (wallSrc[(2656 + y / 2) * 1280 + cx + 1] >> 6) - 512;
+                    int luma = ((wallSrc[y * 1280 + x] >> 6) - 64) * yScale + rounding;
+                    expected = 0xc0000000u | clip10(luma + v * rv) |
+                               (clip10(luma + u * gu + v * gv) << 10) |
+                               (clip10(luma + u * bu) << 20);
+                }
+                assert(wallDst[y * 1280 + x] == expected);
+            }
+        }
+    }
 }
