@@ -45,6 +45,12 @@ class N11DozeTest(unittest.TestCase):
             self.assertIn("property:ro.build.version.incremental=OS4.0.2.0.XNKCNXM", rc)
             self.assertIn("    user system", rc)
 
+    def test_unknown_sensor_hal(self):
+        import overlay
+
+        with self.assertRaisesRegex(ValueError, "Unexpected OS4 sensors"):
+            overlay.fix_aod_sensor(bytes(1059104))
+
     def test_ambient_policy(self):
         code = r"""
 #define HOST_TEST
@@ -73,14 +79,43 @@ int main(void)
     assert(flush_light(&a, 2650) == MAX_DBV);
     a.sent = MAX_DBV;
     assert(!update(&a, LIGHT, 60, 2800));
-    assert(update(&a, PROXIMITY, 0, 2810) == COVERED);
-    a.sent = COVERED;
-    assert(!update(&a, LIGHT, 20, 2820));
-    assert(update(&a, PROXIMITY, 5, 2830) == 1800);
-    a.sent = 1800;
-    assert(!flush_light(&a, 3100));
-    assert(!update(&a, LIGHT, 0, 3200));
-    assert(flush_light(&a, 3450) == MIN_DBV);
+    assert(!update(&a, PROXIMITY, 0, 2810));
+    assert(next_timeout(&a, 2810) == 240);
+    assert(expire(&a, 3050) == light_dbv(60));
+    a.sent = a.dbv;
+    assert(next_timeout(&a, 3050) == 260);
+    /* A brief near/far pair must never send Display Off. */
+    assert(!update(&a, PROXIMITY, 5, 3130));
+    assert(next_timeout(&a, 3130) == -1 && !expire(&a, 3310));
+    assert(!update(&a, PROXIMITY, 0, 3400));
+    assert(!update(&a, PROXIMITY, 0, 3600));
+    assert(!expire(&a, 3899));
+    assert(expire(&a, 3900) == COVERED);
+    write_result(&a, COVERED, true, 3900);
+    assert(!update(&a, LIGHT, 20, 3920));
+    assert(update(&a, PROXIMITY, 5, 3930) == 1800);
+    write_result(&a, 1800, false, 3930);
+    assert(next_timeout(&a, 3930) == 250);
+    assert(!expire(&a, 4179));
+    assert(expire(&a, 4180) == 1800);
+    write_result(&a, 1800, true, 4180);
+    assert(next_timeout(&a, 4180) == -1);
+    assert(!update(&a, LIGHT, 0, 4200));
+    assert(expire(&a, 4450) == MIN_DBV);
+    write_result(&a, MIN_DBV, false, 4450);
+    for (int i = 1; i <= 3; ++i) {
+        int now = 4450 + i * 250;
+        assert(expire(&a, now) == MIN_DBV);
+        write_result(&a, MIN_DBV, false, now);
+    }
+    assert(next_timeout(&a, 5200) == -1);
+    assert(!expire(&a, 6000));
+    /* New session discards a pending cover and a failed restore. */
+    write_result(&a, MIN_DBV, true, 6010);
+    assert(!update(&a, PROXIMITY, 0, 6020));
+    write_result(&a, MIN_DBV, false, 6030);
+    a = (struct ambient){ .session = 3 };
+    assert(next_timeout(&a, 6030) == -1 && !expire(&a, 7000));
     return 0;
 }
 """

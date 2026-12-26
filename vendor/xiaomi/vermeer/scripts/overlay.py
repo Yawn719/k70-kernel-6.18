@@ -776,6 +776,34 @@ def install_modules(root, sources, module_dir):
         shutil.copyfile(stripped, target)
 
 
+AOD_SENSOR = "/lib64/sensors.ssc.so"
+AOD_STOCK = "0953df2300d68d5700e17797dfc77954debccd0b2fd1caf63076256ece34e4c1"
+AOD_FIXED = "e2711d4c0844c4ac25be0ac6967d63074fb70961487c131e232824cb8c687305"
+
+
+def fix_aod_sensor(stock):
+    """OS4 aod::handle_sns_client_event, first float of xiaomi.sensor.aod only."""
+    if hashlib.sha256(stock).hexdigest() != AOD_STOCK:
+        raise ValueError("Unexpected OS4 sensors.ssc.so")
+    # MIUIAod schedules screen-off after 300 s at 3 even in daylight.
+    # Use its low, non-timed level 5. Leave proximity and NonUi untouched.
+    # Replace the first event store with a direct branch into .text padding.
+    # s1 and NZCV are dead before the following call. Preserve the original
+    # store and return to the call, including all stock CFI checks.
+    data = bytearray(stock)
+    struct.pack_into("<I", data, 0xabf10, 0x17fe613c)  # b 0x44400
+    struct.pack_into("<6I", data, 0x44400,
+                     0x1e211001,  # fmov s1, #3.0
+                     0x1e212000,  # fcmp s0, s1
+                     0x1e229001,  # fmov s1, #5.0
+                     0x1e200c20,  # fcsel s0, s1, s0, eq
+                     0xbc1b03a0,  # stur s0, [x29, #-0x50]
+                     0x14019ec0)  # b 0xabf14
+    if hashlib.sha256(data).hexdigest() != AOD_FIXED:
+        raise ValueError("Unexpected AOD sensor output")
+    return data
+
+
 def install_aod(root, client):
     # Use the same executable label and sensor/display permissions as the HAL.
     target = root / "vermeer-aod"
@@ -826,6 +854,11 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
                 (root / SF_NAME).write_bytes(pq)
                 os.chown(root / SF_NAME, 0, 0)
             install_aod(root, aod)
+            sensor = root / AOD_SENSOR.lstrip("/")
+            subprocess.run(["cp", "-a", root / "com.qti.node.gpu.so", sensor], check=True)
+            sensor.write_bytes(fix_aod_sensor(read_vendor_file(vendor_image, AOD_SENSOR)))
+            os.chown(sensor, 0, 0)
+            sensor.chmod(0o644)
             allocator = root / 'allocator-service'
             allocator.write_bytes(allow_hdr_video(allocator.read_bytes()))
             mapper4 = root / MAPPER4_LIB

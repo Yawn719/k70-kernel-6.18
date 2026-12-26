@@ -18,7 +18,7 @@ from config import read, verify_overlay_capacity
 from hdr_recording import (CHI_SELECTOR_LIB, COMPOSER3_HDR_SHA256, MAPPER4_HDR_SHA256, MAPPER4_LIB,
                            MAPPER5_HDR_SHA256, MAPPER5_LIB, chi_selector_input,
                            patch_chi_selector_hdr)
-from overlay import (CAMERA_EGL_FIXED_SHA256, ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
+from overlay import (AOD_FIXED, AOD_SENSOR, CAMERA_EGL_FIXED_SHA256, ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
                      hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file, SF_NAME, SF_PQ, SF_STOCK)
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
@@ -101,6 +101,10 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
     if OS402.encode() not in props.splitlines():
         return
     if vendor_image and overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
+        if hashlib.sha256(read_vendor_file(overlay, AOD_SENSOR)).hexdigest() != AOD_FIXED:
+            raise ValueError("Unexpected OS4 AOD sensor library")
+        if read_vendor_file(overlay, "/vermeer-aod") != (out / "hal/vermeer-aod").read_bytes():
+            raise ValueError("Unexpected OS4 AOD client")
         if props.splitlines().count(b"ro.surface_flinger.has_HDR_display=true") != 1:
             raise ValueError("Missing OS4 HDR display declaration")
         for name, (_, digest, _) in PLAYBACK_LIBS.items():

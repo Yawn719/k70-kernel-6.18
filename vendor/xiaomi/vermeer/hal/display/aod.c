@@ -10,12 +10,15 @@ enum { LIGHT = 5, PROXIMITY = 8 };
  */
 enum { COVERED = 3, MIN_DBV = 0x155, MAX_DBV = 0xfff, WINDOW_MS = 250 };
 
+enum { COVER_MS = 500, RETRY_MS = 250, MAX_RETRIES = 3 };
+
 struct ambient {
 	unsigned int session, sent, dbv;
 	bool near;
 	float sum;
 	unsigned int count;
-	int64_t deadline;
+	int64_t deadline, cover_at, retry_at;
+	unsigned int retries;
 };
 
 /* Board tuning, not a stock lux table. Keep the two DTBO endpoints. */
@@ -65,7 +68,14 @@ static unsigned int update(struct ambient *a, int type, float value, int64_t now
 	if (!(value >= 0))
 		return 0;
 	if (type == PROXIMITY) {
-		a->near = value < 1;
+		/* Proximity is on-change. A repeated near must not restart the timer. */
+		if (value < 1) {
+			if (!a->near && !a->cover_at)
+				a->cover_at = now + COVER_MS;
+			return 0;
+		}
+		a->cover_at = 0;
+		a->near = false;
 		return target(a);
 	}
 	if (type != LIGHT)
@@ -81,6 +91,48 @@ static unsigned int update(struct ambient *a, int type, float value, int64_t now
 	a->sum += value > 300 ? 300 : value;
 	a->count++;
 	return flush_light(a, now);
+}
+
+/* A failed Display On can otherwise leave the clock hidden indefinitely
+ * when both sensors are stable. Retry the current target, never a saved DBV.
+ */
+static void write_result(struct ambient *a, unsigned int level, bool ok, int64_t now)
+{
+	a->sent = ok ? level : 0;
+	a->retry_at = 0;
+	if (ok || level == COVERED)
+		a->retries = 0;
+	else if (a->retries < MAX_RETRIES) {
+		a->retries++;
+		a->retry_at = now + RETRY_MS;
+	}
+}
+
+static unsigned int expire(struct ambient *a, int64_t now)
+{
+	unsigned int level = flush_light(a, now);
+
+	if (a->cover_at && now >= a->cover_at) {
+		a->cover_at = 0;
+		a->near = true;
+		level = target(a);
+	}
+	if (a->retry_at && now >= a->retry_at) {
+		a->retry_at = 0;
+		level = target(a);
+	}
+	return level;
+}
+
+static int next_timeout(const struct ambient *a, int64_t now)
+{
+	int64_t next = a->count ? a->deadline : 0;
+
+	if (a->cover_at && (!next || a->cover_at < next))
+		next = a->cover_at;
+	if (a->retry_at && (!next || a->retry_at < next))
+		next = a->retry_at;
+	return !next ? -1 : next > now ? next - now : 0;
 }
 
 #ifndef HOST_TEST
@@ -175,7 +227,7 @@ static void apply_level(unsigned int level)
 	}
 	long written = write(out, buf, len);
 	close(out);
-	state.sent = written == len ? level : 0;
+	write_result(&state, level, written == len, now_ms());
 }
 
 static int samples(int fd, int events, void *data)
@@ -223,14 +275,9 @@ static void *control(void *unused)
 					break;
 			}
 		}
-		int timeout = -1;
-		if (state.count) {
-			int64_t now = now_ms();
+		apply_level(expire(&state, now_ms()));
+		int timeout = next_timeout(&state, now_ms());
 
-			apply_level(flush_light(&state, now));
-			if (state.count)
-				timeout = state.deadline - now;
-		}
 		if (stopping || ALooper_pollOnce(timeout, NULL, NULL, NULL) == -4)
 			break;
 	}

@@ -283,7 +283,8 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 ```
 
 - `active` 表示面板可发送 DSI 命令。`requested` 是请求档位，`applied` 是驱动用于指纹和退出息屏的模式。0 为普通模式，1、2 分别对应高亮和低亮配置，3 为遮挡。查看连续亮度请读 `aod_dbv`，它记录最近成功下发的 AOD 亮度码。指纹动画临时退出 AOD 时，`fod_normal` 或 `lhbm` 可为 1。回到普通亮屏后检查亮度、色彩、刷新率和指纹光斑是否恢复。
-- OS4.0.2.0.XNKCNXM 使用匹配的官方 ROM 和 DDK 覆盖层时，检查 `adb shell getprop init.svc.vendor.vermeer-aod` 是否为 `running`。`session` 为奇数时接收环境光请求，`ambient=0` 表示沿用系统请求。缓慢改变光照，检查 `aod_dbv` 在 341 到 4095 之间变化，约 500 lux 时应接近 2218。贴近遮住顶部时应看到 `ambient=3` 和 `aod_dbv=0`，移开后应恢复到当前光照对应的值。遮挡时检查时钟是否完全不可见，移开后测试指纹。零亮度仍保留面板低功耗模式，需单独测量待机耗电。
+- OS4.0.2.0.XNKCNXM 使用匹配的官方 ROM 和 DDK 覆盖层时，检查 `adb shell getprop init.svc.vendor.vermeer-aod` 是否为 `running`。`session` 为奇数时接收环境光请求，`ambient=0` 表示沿用系统请求。缓慢改变光照，检查 `aod_dbv` 在 341 到 4095 之间变化，300 lux 及以上达到上限。快速掠过顶部不应关屏。持续贴近顶部至少 500 毫秒后应看到 `ambient=3`、`applied=3` 和 `aod_dbv=0`，时钟完全不可见。移开后应恢复到当前光照对应的值，再测试指纹。
+- 全天显示测试时，保持无遮挡超过 5 分钟，再分别测试暗处、口袋和短时显示。国行 OS4.0.2.0 的匹配覆盖层将专用 AOD 传感器的 3 档转为低亮 5 档，暗处也不再由此档触发自动暂停，需实测待机耗电。黑屏时先看 `adb shell dumpsys activity service MiuiDozeService`，若显示 `OFF` 且 `active=0`，检查系统定时、省电和口袋状态。若 `active=1 applied=3`，检查距离事件。用 `adb shell dumpsys sensorservice` 区分 `Aod  Wakeup`、`NonUi  Wakeup` 和标准距离传感器。
 - 比较一次熄屏和唤醒前后的 `power`（OS4 电源通知次数）、`changes`（低功耗切换计数）和 `errors`（发送失败次数）。若 `power` 不增长，先核对 ROM 的 SurfaceFlinger 扩展和显示通知接口。若 `errors` 增长，检查内核日志中的 `N11 doze` 和 DSI 错误。发送成功不能证明面板画面或功耗正常。
 - 覆盖 60/90/120 Hz、短时 AOD、直接亮屏、指纹按下后移开、认证成功和失败。遇到闪屏、残影或唤醒黑屏时记录触发顺序及状态。
 - 普通亮屏转 OFF 后，面板可从进入睡眠起保留供电 350 ms。比较 `rail_state` 的累计计数，`deferred` 表示延后下电，`reused` 表示成功复用供电，`fallbacks` 表示复用失败后断电重试。`held` 仅表示读取时仍在保留供电。快速亮屏也可能复用，需结合 `doze_state` 和时间线判断是否进入 AOD。超时后按正常流程下电，需另测待机功耗。评估跳帧时对齐 `setDisplayPowerMode`、`Choreographer` 和 `FrameTracker` 的时间。

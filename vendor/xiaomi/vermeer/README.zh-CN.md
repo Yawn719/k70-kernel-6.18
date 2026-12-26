@@ -82,9 +82,11 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 [N11 驱动](../../../drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c) 对照 [小米 Vermeer 显示驱动](https://github.com/MiCode/vendor_opensource_display-drivers/tree/c696b28150245a9ddd1f2701f071e4b580b44ce2/msm/mi_disp) 和 OS4.0.2.0.XNKCNXM DTBO 53、54 的三档时序实现低功耗命令。亮度使用 `disp_feature` 的 SET/GET_DOZE_BRIGHTNESS 和 `doze_brightness`。OS4 的 `libmisurfaceflinger.so` 通过 DFMessageThread 的 48 字节 `0xc030440d` 请求发送电源状态，0/1/2/3 分别对应 OFF、ON、DOZE、DOZE_SUSPEND。该编号与另一版厂商信息查询重叠，驱动仅处理主屏且无附加缓冲区的标量电源通知。仅收到进入低功耗通知时默认低亮，显式亮度请求可覆盖。更换 ROM 需核实接口和实机通知计数。Composer3 和 SELinux 策略保持不变。
 
-使用 OS4.0.2.0.XNKCNXM 的 vendor 镜像构建 DDK 覆盖层时，[vermeer-aod](hal/display/aod.c) 在系统启动完成后由 init 启动，沿用 DisplayFeature 的可执行文件标签和 system 身份。它通过 `doze_state` 的 sysfs 通知跟踪会话，仅在 DOZE 和 DOZE_SUSPEND 期间通过厂商传感器桥订阅标准光线与距离事件。0 至 300 lux 按分段曲线映射到 AOD 亮度码 341 至 4095（`0→341, 5→900, 20→1800, 70→3000, 150→3700, 300→4095`），超过 300 lux 保持上限。相对上次成功写入的变化不足 48 个码值时抑制抖动，端点和遮挡切换除外。距离小于 1 cm 时优先隐藏，移开后恢复到最新光照对应的亮度。映射范围为板级初值，面板实际发光亮度与码值的关系尚未标定。
+使用 OS4.0.2.0.XNKCNXM 的 vendor 镜像构建 DDK 覆盖层时，[vermeer-aod](hal/display/aod.c) 在系统启动完成后由 init 启动，沿用 DisplayFeature 的可执行文件标签和 system 身份。它通过 `doze_state` 的 sysfs 通知跟踪会话，仅在 DOZE 和 DOZE_SUSPEND 期间通过厂商传感器桥订阅标准光线与距离事件。0 至 300 lux 按分段曲线映射到 AOD 亮度码 341 至 4095（`0→341, 5→900, 20→1800, 70→3000, 150→3700, 300→4095`），超过 300 lux 保持上限。相对上次成功写入的变化不足 48 个码值时抑制抖动，端点和遮挡切换除外。距离小于 1 cm 且 500 毫秒内没有远距事件时隐藏。移开后立即请求恢复到最新光照对应的亮度。可见亮度写入失败后每隔 250 毫秒按当前目标补试，最多 3 次。会话变化取消待处理事件。映射范围为板级初值，面板实际发光亮度与码值的关系尚未标定。
 
-客户端向 `doze_brightness` 写入 `ambient <session> <level>`，只接受当前奇数会话。341 至 4095 直接写入七字节 0x51 的 AOD 字段，3 将该字段置零并保留低功耗模式。兼容旧客户端的 1、2 高低亮命令。可见亮度间调节只选第 0 页并更新亮度，遮挡、恢复和失败重试使用完整序列。`aod_dbv` 记录发送成功的码值，指纹和退出低功耗仍选用最接近的原有高低亮配置。指纹临时切换和普通亮屏不受遮挡写入控制。排查时同时核对 `dumpsys sensorservice` 中该客户端的订阅是否随退出 AOD 释放，注意系统其他服务也可能使用光感。直接使用基础覆盖层的构建没有此客户端。
+构建脚本仅对 OS4.0.2.0.XNKCNXM 的已知 `/vendor/lib64/sensors.ssc.so` 生成兼容副本。构建检查输入和输出 SHA-256，启动时核对目标大小、原文件哈希和 SELinux 标签后绑定。专用 `xiaomi.sensor.aod` 事件的首个值为 3 时按低亮档 5 上报，避免全天显示被暗光计时暂停。所有订阅该传感器的客户端都能看到这个变化。标准光感、距离、NonUi 和其他档位保持原样。真实暗处的息屏显示可能增加耗电。更新息屏应用后需重新验证档位语义。
+
+客户端向 `doze_brightness` 写入 `ambient <session> <level>`，只接受当前奇数会话。341 至 4095 直接写入七字节 0x51 的 AOD 字段，3 是独立的遮挡命令，退出 AOD 后将普通亮度清零并发送 Display Off。兼容旧客户端的 1、2 高低亮命令。移开后先发送 Display On，再恢复 AOD。`aod_dbv` 记录发送成功的码值，指纹和退出低功耗仍选用最接近的原有高低亮配置。指纹临时切换和普通亮屏不受遮挡写入控制。排查时同时核对 `dumpsys sensorservice` 中该客户端的订阅是否随退出 AOD 释放，注意系统其他服务也可能使用光感。直接使用基础覆盖层的构建没有此客户端。
 
 普通亮屏转 OFF 时，收到过电源通知且关屏命令成功后，N11 驱动从 Sleep In 起延后 350 ms 下电。Sleep In 满 100 ms 后，延迟工作拉低复位脚并按原截止时间安排下电。窗口内重新准备面板时复用供电，补足 100 ms 睡眠和 12 ms 复位保持时间，再执行 11/1/11 ms 复位及完整初始化。计时从实际拉低 GPIO 开始。命令后等待使用高精度定时器，保留初始化表中的 20 ms、Sleep Out 后 120 ms、Display On 后 20 ms 和 PPS 后 28 ms。复用时若发送命令失败，断电后按冷启动流程重试一次。超时工作只处理复位与电源，不访问 DSI。AOD、指纹高亮及系统休眠等路径不启用延后下电。系统休眠和关机前处理待执行的下电工作。
 

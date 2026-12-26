@@ -141,7 +141,7 @@ static int vermeer_bind_verified(const char *src_path, const char *dst_path)
 }
 
 /* Keep stock files when another slot supplies different ROM inputs. */
-static void vermeer_bind_hdr_file(const char *src, const char *dst,
+static void vermeer_bind_stock_file(const char *src, const char *dst,
 				  const char *label, size_t size, const u8 *expected)
 {
 	struct file *file __free(fput) = NULL;
@@ -162,6 +162,20 @@ static void vermeer_bind_hdr_file(const char *src, const char *dst,
 		vermeer_bind_verified(src, dst);
 }
 
+static void vermeer_bind_aod_sensor(void)
+{
+	static const u8 stock[SHA256_DIGEST_SIZE] = {
+		0x09, 0x53, 0xdf, 0x23, 0x00, 0xd6, 0x8d, 0x57,
+		0x00, 0xe1, 0x77, 0x97, 0xdf, 0xc7, 0x79, 0x54,
+		0xde, 0xbc, 0xcd, 0x0b, 0x2f, 0xd1, 0xca, 0xf6,
+		0x30, 0x76, 0x25, 0x6e, 0xce, 0x34, 0xe4, 0xc1,
+	};
+
+	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/lib64/sensors.ssc.so",
+				"/vendor/lib64/sensors.ssc.so",
+				"u:object_r:vendor_file:s0", 1059104, stock);
+}
+
 static void vermeer_bind_pq_target(const char *target)
 {
 	static const u8 stock[SHA256_DIGEST_SIZE] = {
@@ -171,7 +185,7 @@ static void vermeer_bind_pq_target(const char *target)
 		0xcc, 0x3c, 0x3c, 0xa2, 0x8a, 0xbd, 0xfc, 0x29,
 	};
 
-	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/libsurfaceflinger.so", target,
+	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/libsurfaceflinger.so", target,
 			      "u:object_r:system_lib_file:s0", 14394552, stock);
 }
 
@@ -202,16 +216,16 @@ static void vermeer_bind_hdr(void)
 		0x4b, 0x1d, 0x6e, 0x81, 0x5b, 0x3a, 0x2e, 0xdb,
 	};
 
-	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/lib64/libarcsoft_qnnhtp.so",
+	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/lib64/libarcsoft_qnnhtp.so",
 			      "/odm/lib64/libarcsoft_qnnhtp.so",
 			      "u:object_r:vendor_file:s0", 42688, qnn);
-	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/mivivendorstreamconfig.json",
+	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/mivivendorstreamconfig.json",
 			      "/odm/etc/camera/xiaomi/mivivendorstreamconfig.json",
 			      "u:object_r:vendor_configs_file:s0", 14366, streams);
-	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/lib64/com.xiaomi.plugin.offlinepostproc.so",
+	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/lib64/com.xiaomi.plugin.offlinepostproc.so",
 			      "/odm/lib64/camera/plugins/com.xiaomi.plugin.offlinepostproc.so",
 			      "u:object_r:vendor_file:s0", 95184, offlinepostproc);
-	vermeer_bind_hdr_file(VERMEER_FSTAB_MOUNT "/lib64/com.qti.chiusecaseselector.so",
+	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/lib64/com.qti.chiusecaseselector.so",
 			      "/odm/lib64/com.qti.chiusecaseselector.so",
 			      "u:object_r:vendor_file:s0", 1654040, chi_selector);
 }
@@ -659,6 +673,8 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 				int bind_rc = vermeer_bind_vendor_fstab();
 
 				vendor_mounted = true;
+				if (!bind_rc)
+					vermeer_bind_aod_sensor();
 				pr_emerg("VERMEER FSTAB: override rc=%d\n", bind_rc);
 				if (!bind_rc)
 					vermeer_enable_writable_userdata();

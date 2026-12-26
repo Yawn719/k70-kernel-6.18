@@ -4,6 +4,12 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## N11 全天显示五分钟后暂停（6.18.68 验证版本 `cdedf5c3861b`）
+
+- 国行 OS4.0.2.0.XNKCNXM、内核 `6.18.68-android17-6-4k-vermeer-v2`，全天显示开启且未遮挡。只读检查时 MiuiDozeService 请求 OFF，面板已下电，低功耗命令错误为零。最近一次标准距离订阅正好持续 300 秒，距离报远，NonUi 为 0，最近十次 Aod Wakeup 均为 3。系统闹钟统计中存在 BrightnessOffAlarmTimeout。
+- 实机与本地同版 MIUIAod.apk 哈希一致。MiuiDozeScreenBrightnessController 收到 3 会安排 300000 毫秒后检查并暂停显示，5 选择低亮并取消该定时。覆盖层只转换专用传感器的 3 档。此次没有修改系统设置或应用。
+- `cf370b0c5386` 的客户端收到近距立即写入遮挡，`9e8b919f0eb7` 的面板序列会实际关闭显示。增加近距去抖和可见亮度写失败后的限次重试。用户确认 `aodfix1` 在无遮挡时超过五分钟仍显示。遮挡与移开后恢复另行排查。
+
 ## 修复 alt_pstore /data 槽位在 vold 挂载与 SELinux 下未生效（bugreport-vermeer-2026-12-26-07-40-47）
 
 - **问题**：07:40 bugreport 显示内核命令行已为 `kasan=on kasan.mode=sync`，`Vermeer: ignored 1 ABL KASAN boot arguments` 与 `... GENI console mute arguments` 均生效，WLAN 正常；但启动日志只有 `Vermeer alt_pstore: armed /metadata/kmsg_panic_1.txt`，`/data/kmsg_panic_1.txt` 不存在。根因是 `/data` 由 `vold`（pid 429）挂载，而 `mount.c` 把 `vermeer_alt_pstore_mount()` 放在 `task_pid_nr(current) == 1` 分支内，`/data` 挂载回调从未调用；同时设备 SELinux 策略中没有任何域被允许在 `/data` 根目录 `system_data_root_file` 执行 `file:create`（`vold` 仅有目录级 `create/add_name/write` 等权限），因此不能在 `/data/kmsg_panic_N.txt` 直接创建普通文件。
