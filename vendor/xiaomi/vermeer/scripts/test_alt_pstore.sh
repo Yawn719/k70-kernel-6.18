@@ -98,9 +98,15 @@ before($update_time, $fsync, 'mtime refresh before fsync');
 my $boot = slurp('drivers/platform/xiaomi/vermeer/boot.c');
 has($boot, '"kasan="', 'ABL KASAN filter');
 has($boot, '"kasan."', 'ABL KASAN mode filter');
-has($boot, 'qcom_geni_serial.con_enabled=', 'ABL GENI console filter');
 has($boot, 'kasan_filtered', 'KASAN filter counter');
-has($boot, 'geni_filtered', 'GENI filter counter');
+die "boot.c must not filter qcom_geni_serial.con_enabled=\n"
+    if index($boot, 'qcom_geni_serial.con_enabled=') >= 0;
+
+my $geni = slurp('drivers/tty/serial/qcom_geni_serial.c');
+has($geni, 'module_param_named(con_enabled, console_enabled, bool, 0444);',
+    'GENI console mute parameter');
+has($geni, 'if (!console_enabled && !oops_in_progress && !panic_in_progress())',
+    'GENI console mute guard preserves oops/panic');
 
 my $mount = slurp('drivers/platform/xiaomi/vermeer/mount.c');
 has($mount, '#include <linux/vermeer_alt_pstore.h>', 'mount include');

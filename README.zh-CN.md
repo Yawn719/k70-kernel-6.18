@@ -168,7 +168,7 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 - 默认调试版同时使用 `VERMEER_KASAN=1`（`GKI_DDK_COMPAT=1` 时把内置命令行从 `kasan=off` 改为 `kasan=on kasan.mode=sync`），并在 [board.config](arch/arm64/configs/vermeer/board.config) 显式开启 `CONFIG_DEBUG_INFO`、`CONFIG_DEBUG_INFO_DWARF5`、`CONFIG_KALLSYMS`、`CONFIG_KALLSYMS_ALL`、`CONFIG_MAGIC_SYSRQ`、`CONFIG_PSTORE`、`CONFIG_PSTORE_RAM`、`CONFIG_PSTORE_CONSOLE`、`CONFIG_PSTORE_PMSG`、`CONFIG_DEBUG_KERNEL`、`CONFIG_FRAME_POINTER` 和 `CONFIG_STACKTRACE`。普通版关闭 `VERMEER_KASAN` 和两项诊断，但保留静态调试信息配置。
 - `CONFIG_CMDLINE` 在 arm64 上先于 ABL 传入的 chosen `bootargs` 拼接，而原厂 ABL 参数尾部带 `kasan=off`，会自动覆盖内置的 `kasan=on kasan.mode=sync`。[boot.c](drivers/platform/xiaomi/vermeer/boot.c) 的 `vermeer_filter_bootargs()` 在合并 ABL 参数时过滤全部 `kasan=` / `kasan.*` 令牌，使 KASAN 开关只由内置命令行决定（默认 debug 为 `kasan=on kasan.mode=sync`，普通版为 `kasan=off`）。
 - `CONFIG_XIAOMI_VERMEER_ALT_PSTORE=y`（默认开启）在 pstore/ramoops 不可用时把 panic 日志写入文件：成功读写挂载 F2FS `/data`（本平台由 `vold` 挂载）或 `/metadata`（由 PID 1 挂载）后，以挂载进程凭据在 `/data/unencrypted` 和 `/metadata` 下各选择一个槽位并预打开（文件名 `kmsg_panic_1.txt` 到 `kmsg_panic_10.txt`，`0644`，不截断已有文件）；`/data` 槽位放在 `/data/unencrypted` 是因为设备 SELinux 策略不允许在 `/data` 根目录（`system_data_root_file`）创建普通文件。每次挂载按“已有 0 字节空占位文件 → 编号最小的缺失槽位 → 修改时间最早的槽位”选择，块目标文件系统最多保留 10 份 panic 日志，第 11 次覆盖最旧一份；选中槽位保持旧内容直到下次 panic 写入并刷新 mtime。进入 `panic()` 且尚未调用 `panic_other_cpus_shutdown()` 停其他 CPU 前，仅当处于普通任务上下文时，把 `kmsg_dump_get_buffer` 取出的最新日志复制到 256 KiB 静态缓冲区，临时恢复抢占与本地中断并切换为挂载时保存的凭据（没有保存时用 PID 1 凭据），从偏移 0 覆盖写入、按新长度截断并 `vfs_fsync`；`/data` 失败时回退 `/metadata` 同名槽位，文件被删除时按 PID 1 根目录现场重建同一槽位路径。每份槽位日志保留到被轮转覆盖为止。Panic 来自硬中断/NMI 或持锁原子上下文、发生在 VFS/存储路径或早期挂载前时不会转储。使用 Magic SysRq 的 crash 功能（`CONFIG_MAGIC_SYSRQ=y`）触发 panic，内核命令行 `panic=35` 会在 35 秒后自动重启。
-- 实时日志串口默认开启：内核命令行改为 `console=ttyMSM0,115200n8 earlycon`（不再追加 `console=ttynull`），[board.config](arch/arm64/configs/vermeer/board.config) 显式开启 `CONFIG_SERIAL_QCOM_GENI`、`CONFIG_SERIAL_QCOM_GENI_CONSOLE` 和 `CONFIG_SERIAL_EARLYCON`。调试 UART 对应设备树 `serial0`（`/soc/geniqup@ac0000/serial@a9c000`，`qcom,geni-debug-uart`），115200 8N1，早期日志由 earlycon 输出，随后由 `ttyMSM0` 控制台持续实时输出；panic 日志也会同步输出到该串口。
+- 调试 UART 保持注册以便 `sync_state()` 完成并输出 Oops/panic 日志：内核命令行使用 `console=ttyMSM0,115200n8 earlycon`（不再追加 `console=ttynull`），[board.config](arch/arm64/configs/vermeer/board.config) 显式开启 `CONFIG_SERIAL_QCOM_GENI`、`CONFIG_SERIAL_QCOM_GENI_CONSOLE` 和 `CONFIG_SERIAL_EARLYCON`。调试 UART 对应设备树 `serial0`（`/soc/geniqup@ac0000/serial@a9c000`，`qcom,geni-debug-uart`），115200 8N1；早期日志由 earlycon 输出，`ttyMSM0` 接管后保留 ABL 传入的 `qcom_geni_serial.con_enabled=0`，跳过常规运行期同步串口输出以免在禁中断下拖慢系统和触发 RCU/输入超时，Oops 与 panic 仍会同步输出到该串口。
 - 停在 Redmi 标志时，滚动日志尚未显示，无法仅凭画面确定内核是否已启动。对比同一 ROM、源码和调试选项下的 `LTO=thin` 与 `LTO=none`，优先保留可读取的 `/sys/fs/pstore/console-ramoops-*` 和 `dmesg-ramoops-*`。
 - 首屏重启时先核对三份镜像来源、启动间隔和可见的 pstore 记录，再检查日志中的 init、fstab、AVB、F2FS 和固件错误。只有在具备读取权限时才收集受限日志，分享前脱敏。失败早于 `/metadata` 挂载或突然掉电时，文件可能缺失或不完整。
 
@@ -206,7 +206,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 
 | 关键路径 | 接口与维护约束 |
 | --- | --- |
-| [boot.c](drivers/platform/xiaomi/vermeer/boot.c) | 在扫描 FDT 前通过 `arm64_override_fdt()` 弱符号合并 ABL 参数，保留低地址 DMA 和启动所需内存信息，并过滤冲突的 ABL DMA、KASAN、GENI 串口静音和性能 governor 参数 |
+| [boot.c](drivers/platform/xiaomi/vermeer/boot.c) | 在扫描 FDT 前通过 `arm64_override_fdt()` 弱符号合并 ABL 参数，保留低地址 DMA 和启动所需内存信息，并过滤冲突的 ABL DMA、KASAN 和性能 governor 参数（保留 `qcom_geni_serial.con_enabled=0`） |
 | [VFS 接口](fs/vermeer_mount.c) 和 [mount.c](drivers/platform/xiaomi/vermeer/mount.c) | `do_mount()` 返回后同步执行板级回调。回调可能再次挂载，需要在挂载锁外运行。覆盖层在切根前打开，随后复制到 `ram15` |
 | [pwrctrl.c](drivers/platform/xiaomi/vermeer/pwrctrl.c) 和 [wifi.c](drivers/platform/xiaomi/vermeer/wifi.c) | 控制器 `post_init` 配合延迟探测，协调 WLAN 上电。WCN7850 支持双 STA、派生接口地址和断连、密钥更新唤醒 |
 | [suspend.c](drivers/platform/xiaomi/vermeer/suspend.c) 和 [clock.c](drivers/platform/xiaomi/vermeer/clock.c) | `power:suspend_resume` 标记每次 s2idle 的 MC0 窗口，平台回调采样 XO 和 DSP。时钟锁内只复制快照，`incomplete` 表示采样不完整 |
@@ -294,7 +294,7 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 
 默认 `mem_sleep_default=s2idle`。PSCI `deep` 有卡死重启风险，长时待机功耗需单独测量。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。
 
-记录 `/sys/power/suspend_stats/` 和 `vermeer-usb-session` 事件计数，熄屏后停止轮询，稍后发起一次有超时的查询。对比启动 ID、唤醒来源和 USB 枚举状态，再测拔线待机。保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y` 以完成 UART 探测及关联驱动的 `sync_state()`；板级 `CONFIG_CMDLINE` 使用 `console=ttyMSM0,115200n8 earlycon`，且 `boot.c` 的 `vermeer_filter_bootargs()` 会过滤 ABL 末尾追加的 `qcom_geni_serial.con_enabled=0`，使 `ttyMSM0` 调试串口按默认 `console_enabled=true` 持续输出常规内核日志（包含 panic 日志）。
+记录 `/sys/power/suspend_stats/` 和 `vermeer-usb-session` 事件计数，熄屏后停止轮询，稍后发起一次有超时的查询。对比启动 ID、唤醒来源和 USB 枚举状态，再测拔线待机。保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y` 以完成 UART 探测及关联驱动的 `sync_state()`；板级 `CONFIG_CMDLINE` 使用 `console=ttyMSM0,115200n8 earlycon`，[boot.c](drivers/platform/xiaomi/vermeer/boot.c) 保留 ABL 末尾追加的 `qcom_geni_serial.con_enabled=0`，避免 `ttyMSM0` 在运行期持锁禁中断同步发送常规 printk 导致系统卡顿；earlycon 负责早期启动日志，Oops 与 panic 仍会同步输出到 `ttyMSM0`。
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 

@@ -52,9 +52,7 @@ static bool __init vermeer_abl_performance_governor(const char *arg, size_t len)
  */
 static void __init vermeer_filter_bootargs(char *args)
 {
-	static const char geni_console[] __initconst =
-		"qcom_geni_serial.con_enabled=";
-	unsigned int filtered = 0, kasan_filtered = 0, geni_filtered = 0;
+	unsigned int filtered = 0, kasan_filtered = 0;
 	bool governor_filtered = false;
 
 	while (*args) {
@@ -95,12 +93,6 @@ static void __init vermeer_filter_bootargs(char *args)
 			 */
 			memset(start, ' ', len);
 			kasan_filtered++;
-		} else if (len >= sizeof(geni_console) - 1 &&
-			   parameqn(start, geni_console,
-				    sizeof(geni_console) - 1)) {
-			/* Keep the debug UART console unmuted for logs and panics. */
-			memset(start, ' ', len);
-			geni_filtered++;
 		}
 	}
 
@@ -112,9 +104,6 @@ static void __init vermeer_filter_bootargs(char *args)
 	if (kasan_filtered)
 		pr_info("Vermeer: ignored %u ABL KASAN boot arguments\n",
 			kasan_filtered);
-	if (geni_filtered)
-		pr_info("Vermeer: ignored %u ABL GENI console mute arguments\n",
-			geni_filtered);
 }
 
 /* ABL assigns queue capabilities and IRQs at boot. Never transplant handles
