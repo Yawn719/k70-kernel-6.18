@@ -12,7 +12,7 @@
 ## 先确认问题与基线
 
 1. 检查 `git status -sb`、`git diff` 和 `git diff --cached`。区分已有工作与本次变更，按路径暂存。保留用户修改、原始日志和可恢复的版本。未经明确授权，不覆盖已有提交、不推送或强推。
-2. 使用 [ACK 6.18.68](https://android.googlesource.com/kernel/common/+/32ad3c73f56946fe24e5d5c8a52c197b171d0692) 对照实际修改。发布分支使用压缩根提交 `89a55ea1297392059a1e93c2c92aa19cb8edb4c2`，两者的 Git 树均为 `903b2e4f332633f9a0c0aad400c9e34317bc3012`。按中文指南第 5 节验证基线后，用 `git diff <基线> -- <路径>` 包含未提交差异。升级时在独立分支重放并比较文件树和生效配置，同步更新文档和 `check_tree.py` 中的上游提交、压缩提交和树哈希。
+2. 使用 [ACK 6.18.70](https://android.googlesource.com/kernel/common/+/8591b9b10dc02509971fa67932853ada7342e29a) 对照实际修改。发布分支使用压缩快照提交 `5286e61c8c8e87c6ba1116c7b70bfe55185b71e4`（ACK 完整历史压缩为 `squash ACK history up to android17-6.18-70`，旧根提交 `89a55ea1297392059a1e93c2c92aa19cb8edb4c2` 对应 6.18.68），两者的 Git 树均为 `5b5ecc4ae439bc2a49cdcebcc586d317bd661ec8`。按中文指南第 5 节验证基线后，用 `git diff <基线> -- <路径>` 包含未提交差异。升级时在独立分支重放并比较文件树和生效配置，同步更新文档和 `check_tree.py` 中的上游提交、压缩提交和树哈希。
 3. 根据复现条件、首个错误和对应代码定位问题。核对 ROM 版本、构建模式、`OUT_DIR/.config`、内核版本和模块来源。历史实机记录只对应当时的镜像。缺少证据时标明假设，先做能独立完成的检查。
 
 ## 让板级逻辑留在板级目录

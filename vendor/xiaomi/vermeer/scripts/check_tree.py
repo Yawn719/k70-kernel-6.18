@@ -7,10 +7,10 @@ import sys
 from config import read
 
 ROOT = Path(__file__).resolve().parents[4]
-BASE = '32ad3c73f56946fe24e5d5c8a52c197b171d0692'
-# The published branch squashes ACK history into a single root commit.
-SQUASH = '89a55ea1297392059a1e93c2c92aa19cb8edb4c2'
-ACK_TREE = '903b2e4f332633f9a0c0aad400c9e34317bc3012'
+BASE = '8591b9b10dc02509971fa67932853ada7342e29a'
+# ACK history is compressed into a snapshot commit on the published branch.
+SQUASH = '5286e61c8c8e87c6ba1116c7b70bfe55185b71e4'
+ACK_TREE = '5b5ecc4ae439bc2a49cdcebcc586d317bd661ec8'
 SHARED = ('Makefile', 'BUILD.bazel', 'arch/arm64/configs/gki_defconfig', 'init/main.c',
           'init/Kconfig.gki', 'gki/aarch64/symbols', 'drivers/pci/probe.c', 'fs/namei.c',
           'fs/open.c', 'fs/exec.c', 'fs/read_write.c', 'kernel/exit.c', 'kernel/reboot.c',

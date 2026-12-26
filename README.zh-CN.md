@@ -2,7 +2,7 @@
 
 [English](README.md) · [维护规则](AGENTS.md) · [变更历史](HISTORY.zh-CN.md) · [外部模块与 HAL](vendor/xiaomi/vermeer/README.zh-CN.md) · [板级配置](arch/arm64/configs/vermeer/) · [平台驱动](drivers/platform/xiaomi/vermeer/)
 
-本项目将 Redmi K70 的 SM8550（Kalama）平台适配移植到 [Android Common Kernel 6.18.68](https://android.googlesource.com/kernel/common/+/32ad3c73f56946fe24e5d5c8a52c197b171d0692)。主要验证输入为国行官方全量 OTA `OS4.0.2.0.XNKCNXM`。内核采用 4 KiB 页面，Android 17 KMI 代数为 6。
+本项目将 Redmi K70 的 SM8550（Kalama）平台适配移植到 [Android Common Kernel 6.18.70](https://android.googlesource.com/kernel/common/+/8591b9b10dc02509971fa67932853ada7342e29a)。主要验证输入为国行官方全量 OTA `OS4.0.2.0.XNKCNXM`。内核采用 4 KiB 页面，Android 17 KMI 代数为 6。
 
 **使用前请核对 ROM、目标槽和三份启动镜像的来源。** 编译及镜像校验无法确认实机启动、解密或 OTA 合并结果。请按第 6 节逐项验证。
 
@@ -180,11 +180,11 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 
 此支持只覆盖内核能力和 ABI 兼容性。完整镜像仍需按本指南使用同一 ROM 构建并运行 `verify-boot`、`verify-modules`。刷入后在 Droidspaces 的「设置 → 要求 → 检查要求」确认运行时探测结果。未进行实机刷写或容器启动回归，不能据此证明网络隔离、挂载和发行版用户空间均已工作。
 
-[基线检查](vendor/xiaomi/vermeer/scripts/check_tree.py) 接受 ACK 6.18.68 原始提交或本仓库的压缩根提交。两者必须匹配同一个固定源码树，所选提交必须是当前分支的祖先。浅克隆缺少基线时先补全当前分支历史。发布分支可直接使用以下命令查看差异，包含本地修改。
+[基线检查](vendor/xiaomi/vermeer/scripts/check_tree.py) 接受 ACK 6.18.70 原始提交或本仓库的压缩快照提交。两者必须匹配同一个固定源码树，所选提交必须是当前分支的祖先。浅克隆缺少基线时先补全当前分支历史。发布分支可直接使用以下命令查看差异，包含本地修改。
 
 ```bash
 make -f build.mk check-vermeer
-ACK=89a55ea1297392059a1e93c2c92aa19cb8edb4c2
+ACK=5286e61c8c8e87c6ba1116c7b70bfe55185b71e4
 git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiaomi/vermeer
 ```
 
@@ -202,7 +202,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | `audio.config` | LPASS、SoundWire、WCD938x、AW88261 和声卡 |
 | `media.config` | DRM、N11 面板、GPU、DMA-BUF、CAMSS 和相机传感器 |
 
-设备专用选项集中在 [平台 Kconfig](drivers/platform/xiaomi/vermeer/Kconfig)。电池和 NFC 各有独立开关。C 版 ashmem 与 WALT 受板级配置约束。默认 `GKI_DDK_COMPAT=1` 使用 `6.18.68-android17-6-4k-vermeer-<构建号>`，编译开启硬件标签 KASAN 和 KCFI 整数归一化；运行时 KASAN 由构建模式决定，默认调试版内置命令行附加 `kasan=on kasan.mode=sync`，普通版附加 `kasan=off`，ABL 传入的 `kasan=*` 参数会被 `boot.c` 过滤。默认 `LOG_BUF_SHIFT=21`，增大日志环可能超出 boot 大小限制。`GKI_DDK_COMPAT=0` 沿用旧覆盖层和历史版本后缀，跳过发布模块重建，不能用于验证本轮 15 个模块的兼容性。
+设备专用选项集中在 [平台 Kconfig](drivers/platform/xiaomi/vermeer/Kconfig)。电池和 NFC 各有独立开关。C 版 ashmem 与 WALT 受板级配置约束。默认 `GKI_DDK_COMPAT=1` 使用 `6.18.70-android17-6-4k-vermeer-<构建号>`，编译开启硬件标签 KASAN 和 KCFI 整数归一化；运行时 KASAN 由构建模式决定，默认调试版内置命令行附加 `kasan=on kasan.mode=sync`，普通版附加 `kasan=off`，ABL 传入的 `kasan=*` 参数会被 `boot.c` 过滤。默认 `LOG_BUF_SHIFT=21`，增大日志环可能超出 boot 大小限制。`GKI_DDK_COMPAT=0` 沿用旧覆盖层和历史版本后缀，跳过发布模块重建，不能用于验证本轮 15 个模块的兼容性。
 
 | 关键路径 | 接口与维护约束 |
 | --- | --- |

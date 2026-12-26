@@ -2,7 +2,7 @@
 
 [中文指南](README.zh-CN.md) · [Board modules and HALs](vendor/xiaomi/vermeer/README.zh-CN.md) · [Maintenance rules](AGENTS.md)
 
-This is an Android 17 kernel port for the Snapdragon 8 Gen 2 (SM8550, Kalama) in the Redmi K70. The device commits build on [Android Common Kernel 6.18.68](https://android.googlesource.com/kernel/common/+/32ad3c73f56946fe24e5d5c8a52c197b171d0692). The primary ROM input is the official Vermeer **OS4.0.2.0.XNKCNXM** full OTA.
+This is an Android 17 kernel port for the Snapdragon 8 Gen 2 (SM8550, Kalama) in the Redmi K70. The device commits build on [Android Common Kernel 6.18.70](https://android.googlesource.com/kernel/common/+/8591b9b10dc02509971fa67932853ada7342e29a). The primary ROM input is the official Vermeer **OS4.0.2.0.XNKCNXM** full OTA.
 
 **An earlier port booted on slot B.** The rebased images require a fresh device test. Slot A, recovery, OTA updates and data decryption on the new build remain unverified. The output is unsigned. Keep a verified backup of the matching boot images before testing.
 
@@ -43,4 +43,4 @@ Run `make -f build.mk debug-status` on an authorized device to check its Android
 
 Read [AGENTS.md](AGENTS.md) before each repair. The [upstream GKI configuration](arch/arm64/configs/gki_defconfig) is the base for nine [board fragments](arch/arm64/configs/vermeer/). The [platform directory](drivers/platform/xiaomi/vermeer/) owns boot policy and hardware coordination. [Board build files](vendor/xiaomi/vermeer/build/) own device configuration, external modules and packaging. The root `Makefile` remains the Linux Kbuild entry point.
 
-For upstream contributions follow the [ACK patch requirements at this revision](https://android.googlesource.com/kernel/common/+/32ad3c73f56946fe24e5d5c8a52c197b171d0692/README.md) and [Linux submission guide](Documentation/process/submitting-patches.rst). See [COPYING](COPYING) and the individual source licenses.
+For upstream contributions follow the [ACK patch requirements at this revision](https://android.googlesource.com/kernel/common/+/8591b9b10dc02509971fa67932853ada7342e29a/README.md) and [Linux submission guide](Documentation/process/submitting-patches.rst). See [COPYING](COPYING) and the individual source licenses.
