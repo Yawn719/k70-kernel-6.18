@@ -25,6 +25,8 @@ For GPU submission diagnostics, use the existing `drm_msm_gpu:msm_gpu_submit` tr
 
 Use the [Vermeer Kconfig menu](drivers/platform/xiaomi/vermeer/Kconfig) for board peripherals. For the in-tree CAMSS driver, check both the machine compatible and the `qcom,sm8550-camss` node before diagnosing C-PHY setup or the `hf_0_mnoc` vote. The external camera modules have a separate configuration.
 
+For sensor wake failures, check `smp2p-adsp/power/wakeup` under `/sys/bus/platform/devices`. The [board notifier](drivers/platform/xiaomi/vermeer/probe.c) enables wakeup after SMP2P binds when the node has `wakeup-source`. A successful bind can still leave wakeup disabled. Check for `failed to enable SMP2P wakeup` and follow the [suspend checks](vendor/xiaomi/vermeer/README.zh-CN.md#唤醒与休眠统计).
+
 ## Build and verify
 
 Use a Linux or WSL Linux filesystem with working ownership, extended attributes and SELinux labels. Install the [kernel build dependencies](Documentation/process/changes.rst), GNU Make, a host C compiler, Python 3.11+, pahole, dtc, libfdt, lz4, kmod and [EROFS tools](tools/erofs/README.md). The build looks for Android Clang r596125 in `$HOME/toolchains` and may download a compiler if missing.

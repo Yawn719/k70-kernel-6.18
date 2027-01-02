@@ -19,6 +19,13 @@
 
 Kiwi 共存与恢复测试要使用同轮内核、CNSS2 和 qcacld 模块。Wi-Fi 已绑定并允许运行时电源管理时，检查 WCN7850 初始化前后是否出现配对的 `KiwiCoex BT setup runtime get=0` 和 `runtime put`。Wi-Fi 关闭时单独开启蓝牙不应启动 WLAN。若出现 RDDM，保留 `Kiwi RDDM before reset`、`WLAN reset returned` 的 stage、重初始化结果及下一次 phy0 挂起记录。确认 Wi-Fi 重连、蓝牙音频、联网待机、闹钟及唤醒。
 
+## 唤醒与休眠统计
+
+- `qcom_smp2p` 绑定后，[平台通知回调](../../../drivers/platform/xiaomi/vermeer/probe.c)只处理带 `wakeup-source` 的 `qcom,smp2p` 节点。当前 DT 只标记 ADSP。解绑时撤销板级启用的唤醒源。复测时检查 ADSP 重绑、CDSP 与 modem 默认状态以及传感器唤醒。
+- 内建 `QCOM_STATS` 时，[PM 回调](../../../drivers/platform/xiaomi/vermeer/stats-pm.c)负责 LPASS 投票和挂起前后统计。`lpass_auto` 参数仍属于 qcom_stats。调试版在 late/early 阶段采集需要 QMP 中断的记录。挂起中止也会走恢复路径，单凭 post_suspend 不能断言已进入低功耗状态。
+- [域统计](../../../drivers/platform/xiaomi/vermeer/stats-domain.c)要求内建 `QCOM_RPMHPD`。ARC 输入代表请求，父子链路状态是分次采样。[PDC 路由](../../../drivers/platform/xiaomi/vermeer/pdc.h)只读检查映射与触发类型，不清除 pending 位。
+- [SE9 红外驱动](../../../drivers/platform/xiaomi/vermeer/vermeer-ir.c)通过 SPI 回调接收 HAL 编码的波形。排障时检查节点匹配、驱动绑定和字符设备。
+
 ## 树内驱动匹配与诊断
 
 - CAMSS 的 C-PHY 表、时钟上限处理和 `hf_0_mnoc` 带宽覆盖要求根节点匹配 `xiaomi,vermeer`，控制器匹配 `qcom,sm8550-camss`。核对实际加载的 DT 和相机驱动，再检查流启停、运行时恢复和 IRQ 屏蔽。DDK 相机使用独立路径。

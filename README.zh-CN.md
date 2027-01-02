@@ -334,6 +334,8 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 - 开启全天显示，保持光照不变，观察至少三次防烧屏自动换位。确认时钟仍会移动，换位瞬间没有白线。再在连续调亮、调暗和自然休眠后复测。遮挡期间触发指纹高亮后取消，检查时钟是否仍熄灭，移开遮挡后再检查亮度。
 - 分别在 60、90、120 Hz 下检查亮屏切换刷新率、息屏动画、时钟和通知图标更新、遮挡恢复与唤醒。用外部相机记录白条出现的时间、方向、位置和持续帧数，尽量同时保留系统录屏或截图，比较同一画面是否有条纹。
 - 白条复现时比较前后的 `power`、`changes`、`errors`、`aod_resumes` 和 `aod_tx_waits`。最后一项累计统计可见 AOD 提交从等待控制器启动改为等待整帧传输完成的次数。已经传完或原本就等待整帧的提交不计入。计数增加不代表传输成功，需同时检查内核日志中的 `frame done timeout`、`pp kickoff timeout` 和 `dpu_underrun`。
+- [板级绑定回调](drivers/platform/xiaomi/vermeer/probe.c)在 SMP2P 注册唤醒 IRQ 后启用带 `wakeup-source` 的通道。出现 `failed to enable SMP2P wakeup` 时，即使设备已绑定，也需核对 ADSP 的唤醒状态、DT 属性和 IRQ。挂起中止与正常恢复的统计见[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md#唤醒与休眠统计)。
+
 - 休眠后亮度不变或移开后亮度不恢复时，检查 `/sys/bus/platform/devices/smp2p-adsp/power/wakeup` 和 `smp2p-sleepstate` 的同名属性，两者应为 `enabled`。检查 `dumpsys sensorservice` 的距离和 `TCS3720ALSPRX Ambient Light Sensor Wakeup` 订阅。若多条采样时间戳间隔数秒，送达时间却挤在几毫秒内，检查传感器唤醒链路。另测待机耗电和唤醒次数。
 - 对比自然休眠前后的 `/sys/power/suspend_stats/success`、`doze_state` 和 `rail_state`，避免持续 ADB 轮询干扰休眠。稳定 AOD 在 s2idle 往返时应保持同一奇数 `session` 和原有显示或遮挡状态。`aod_resumes` 统计沿用面板状态的恢复次数，此时 `prepare_us=0`。若系统仍在 DOZE_SUSPEND 而会话转为偶数，核对 `power`、`errors` 和面板复位情况。
 - 全天显示测试时，保持无遮挡超过 5 分钟，再分别测试暗处、口袋和短时显示。国行 OS4.0.2.0 的匹配覆盖层将专用 AOD 传感器的 3 档转为低亮 5 档，暗处也不再由此档触发自动暂停，需实测待机耗电。黑屏时先看 `adb shell dumpsys activity service MiuiDozeService`，若显示 `OFF` 且 `active=0`，检查系统定时、省电和口袋状态。若 `active=1 applied=3`，检查距离事件。用 `adb shell dumpsys sensorservice` 区分 `Aod  Wakeup`、`NonUi  Wakeup` 和标准距离传感器。
