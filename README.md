@@ -21,6 +21,8 @@ Use `git diff --numstat --diff-filter=M "$ACK" -- drivers` for existing drivers 
 
 The Vermeer build uses built-in ARM SMMU, Qualcomm SCM, MSM KMS and Qualcomm DWC3. Keep those settings when testing secure playback, camera preview or USB suspend. The optional in-tree modem path needs both `CONFIG_QCOM_IPA=y` and `CONFIG_RMNET=y`. The default DDK image leaves them disabled. Test that path in a separate output directory using the [host checks](vendor/xiaomi/vermeer/scripts/README.zh-CN.md#可选-ipa-编译检查).
 
+For GPU submission diagnostics, use the existing `drm_msm_gpu:msm_gpu_submit` tracepoint when available. Correlate the ring and submission ID with `msm_gpu_submit_retired` and the ioctl result. A submission event alone does not confirm completion. See the [board checks](vendor/xiaomi/vermeer/README.zh-CN.md#驱动回调与回归检查) for RPMh slot timeouts, FastRPC listeners, USB wake IRQs and protected scanout.
+
 ## Build and verify
 
 Use a Linux or WSL Linux filesystem with working ownership, extended attributes and SELinux labels. Install the [kernel build dependencies](Documentation/process/changes.rst), GNU Make, a host C compiler, Python 3.11+, pahole, dtc, libfdt, lz4, kmod and [EROFS tools](tools/erofs/README.md). The build looks for Android Clang r596125 in `$HOME/toolchains` and may download a compiler if missing.

@@ -133,6 +133,19 @@ records_mask 每位对应从 0x48 起的一个 32 位字，rows_mask 每位对�
 
 `test_fast_pm.py` 检查时钟 ID 与 RCG2 类型、GT9916 坐标和 FastRPC 解除映射失败。`test_services.py` 覆盖 DWC3 时钟交接和触控模式恢复。`test_gt9916_wake.py` 检查手势锁存。拆分代码时同步更新主机测试提取的实现，并对比完整构建后的 CRC。
 
+## 事务与回调故障测试
+
+在仓库根运行以下主机测试，使用生产函数和模拟的寄存器、IRQ、DMA 缓冲区及 DSP 回包。
+
+```bash
+(
+    cd vendor/xiaomi/vermeer/scripts
+    python3 -m unittest test_fast_pm.FastPM.{test_rpmh_control_readback_budget,test_rpmh_reservation_and_late_irq,test_fastrpc_freezer_policy,test_cdsp_transport_reference,test_usb_session_suspend_abort,test_sde_secure_planes}
+)
+```
+
+这组测试检查槽位等待与迟到中断、冻结标志、发送失败与回包竞争、唤醒 IRQ 错误处理、混合安全域和地址溢出。真实时序、唤醒源和硬件访问需在对应设备上另行验证。
+
 ## 可选 IPA 编译检查
 
 在仓库根从完成 config 的调试目录复制配置到独立目录。以下命令只编译内核树内的备用网络路径。保留默认 DDK 配置和镜像。

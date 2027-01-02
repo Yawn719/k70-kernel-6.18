@@ -210,6 +210,8 @@ git ls-files --others --exclude-standard
 
 安全显示和 USB 会话策略依赖内建的 ARM SMMU、QCOM SMMU、SCM、MSM KMS 和 DWC3 QCOM。切换为模块前需补齐板级连接并验证安全页表、显示解绑和 USB 唤醒。默认 DDK 配置关闭内核树内的 IPA 与 RMNET，单独验证见[可选 IPA 编译检查](vendor/xiaomi/vermeer/scripts/README.zh-CN.md#可选-ipa-编译检查)。安全显示、USB 与网络的复测条件见下方板级指南。
 
+排查 GPU 提交时，先在 tracefs 的 `available_events` 中确认 `drm_msm_gpu:msm_gpu_submit` 和 `drm_msm_gpu:msm_gpu_submit_retired`。按 ring 与提交 ID 关联，并检查 ioctl 返回值。提交事件本身不能证明执行完成。安全相机预览失败时，先检查各平面是否同属相机安全域、地址区间是否完整落在 32 位范围内以及安全 VM 是否就绪。
+
 触控、相机与视频时钟、RPMh 和 FastRPC 的入口与复测步骤见[驱动回调与回归检查](vendor/xiaomi/vermeer/README.zh-CN.md#驱动回调与回归检查)。对比不同版本时分开查看 `--diff-filter=M` 与 `--diff-filter=A` 的行数。头文件拆分和板级迁移会同时改变两组统计。用同一模式的最终 `Module.symvers` 核对导出符号及 CRC。
 
 排查 DSP 时保留原生 watchdog、fatal、固件认证与启动超时记录。调试版 `Vermeer recovery callback` 给出回调时的崩溃计数和状态，离线路径也可能触发。GPU 早期启动可对照 `msm_bind`、`gpu_hw` 与 PIL 事件，PIL 结果无法单独说明 MDT 文件解析或 GPU 初始化成功。
