@@ -507,6 +507,15 @@ CAMERA_PROVIDER_RC_SIZE = 1013
 CAMERA_PROVIDER_ANCHOR = b"    user cameraserver\n"
 CAMERA_PROVIDER_HEAP_LINE = b"    setenv ADSP_LISTENER_HEAP_ID 25\n"
 
+CITSENSOR_IMPL_LIB = "vendor.xiaomi.sensor.citsensorservice@2.0-impl.so"
+CITSENSOR_IMPL_ODM_PATH = "/lib64/hw/" + CITSENSOR_IMPL_LIB
+CITSENSOR_IMPL_SIZE = 1055608
+CITSENSOR_IMPL_SHA256 = "e24098dba80844d001b8e338db9d822ad984302baff2a1999dfe65ef35597292"
+CITSENSOR_IMPL_FIXED_SHA256 = "7c0a89135abb629d90c04a22b82fbd4022a68dc03024aff3f1393b02bbaaf90d"
+CITSENSOR_IMPL_SITE = 0xf2f80
+CITSENSOR_IMPL_OLD_INSN = 0x34000768  # cbz w8, 0xf306c
+CITSENSOR_IMPL_NEW_INSN = 0x1400003b  # b   0xf306c
+
 
 def strip_anno_writeback(text):
     """Drop Xiaomi 5.15 memcg anno_writeback writes absent from ACK 6.18."""
@@ -569,6 +578,31 @@ def fix_camera_provider_rc(data):
         CAMERA_PROVIDER_ANCHOR + CAMERA_PROVIDER_HEAP_LINE,
         1,
     )
+
+
+def citsensor_impl_input(vendor_image):
+    cached = vendor_image.with_name(CITSENSOR_IMPL_LIB)
+    if cached.is_file():
+        return cached.read_bytes()
+    odm = vendor_image.with_name("odm.img")
+    if odm.is_file():
+        return subprocess.check_output(
+            ["dump.erofs", "--cat", "--path=" + CITSENSOR_IMPL_ODM_PATH, odm])
+    return None
+
+
+def fix_citsensor_impl(data):
+    """Skip CWB framebuffer init when Route-B lacks display.qservice."""
+    if (len(data) != CITSENSOR_IMPL_SIZE or
+            hashlib.sha256(data).hexdigest() != CITSENSOR_IMPL_SHA256):
+        raise ValueError("Unexpected OS4 odm " + CITSENSOR_IMPL_LIB)
+    if struct.unpack_from("<I", data, CITSENSOR_IMPL_SITE)[0] != CITSENSOR_IMPL_OLD_INSN:
+        raise ValueError("Unexpected frameBufferManager::Init branch instruction")
+    result = bytearray(data)
+    struct.pack_into("<I", result, CITSENSOR_IMPL_SITE, CITSENSOR_IMPL_NEW_INSN)
+    if hashlib.sha256(result).hexdigest() != CITSENSOR_IMPL_FIXED_SHA256:
+        raise ValueError("Unexpected citsensorservice patch output")
+    return bytes(result)
 
 
 def configure_os402(root, read, props):
@@ -1392,6 +1426,15 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
                 target.chmod(0o644)
             else:
                 print('OS4 4K HDR10+ chiusecaseselector fix omitted: no ODM input', file=sys.stderr)
+            citsensor = citsensor_impl_input(vendor_image)
+            if citsensor is not None:
+                target = root / 'lib64' / CITSENSOR_IMPL_LIB
+                subprocess.run(['cp', '-a', root / 'com.qti.node.gpu.so', target], check=True)
+                target.write_bytes(fix_citsensor_impl(citsensor))
+                os.chown(target, 0, 0)
+                target.chmod(0o644)
+            else:
+                print('OS4 citsensorservice CWB guard omitted: no ODM input', file=sys.stderr)
             for name in LIBRARIES:
                 target = root / 'lib64' / name
                 # Inherit the camera node's vendor_file label and mode.

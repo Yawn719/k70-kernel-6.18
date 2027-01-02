@@ -19,7 +19,8 @@ from overlay import (ANNO_WRITEBACK_BLOCK, DIAGCOMMD_DISABLED_RC, DIAGCOMMD_RC_S
                      append_device_rules, apply_mainline_sysfs_genfscon,
                      apply_mi_display_genfscon, apply_os402_sepolicy_allow,
                      charger_monitor, configure_init,
-                     disable_diagcommd, fix_camera_provider_rc, fix_miui_ext_rc,
+                     disable_diagcommd, fix_camera_provider_rc, fix_citsensor_impl,
+                     fix_miui_ext_rc,
                      fix_perfservice_rc, migt_init,
                      preserve_boot_control, restore_ric, strip_anno_writeback, userdata_policy)
 from prepare_init_boot import first_stage_fstab
@@ -300,6 +301,28 @@ class RomLayoutTests(unittest.TestCase):
               mock.patch.object(overlay, 'CAMERA_PROVIDER_RC_SIZE', len(bad_anchor))):
             with self.assertRaisesRegex(ValueError, 'user line'):
                 fix_camera_provider_rc(bad_anchor)
+
+        cit = bytearray(b'\x00' * 0x20)
+        cit[0:4] = (0x34000768).to_bytes(4, 'little')
+        expected_cit = bytearray(cit)
+        expected_cit[0:4] = (0x1400003b).to_bytes(4, 'little')
+        with (mock.patch.object(overlay, 'CITSENSOR_IMPL_SIZE', len(cit)),
+              mock.patch.object(overlay, 'CITSENSOR_IMPL_SITE', 0),
+              mock.patch.object(overlay, 'CITSENSOR_IMPL_SHA256', hashlib.sha256(cit).hexdigest()),
+              mock.patch.object(overlay, 'CITSENSOR_IMPL_FIXED_SHA256',
+                                hashlib.sha256(expected_cit).hexdigest())):
+            self.assertEqual(fix_citsensor_impl(bytes(cit)), bytes(expected_cit))
+            with self.assertRaisesRegex(ValueError, 'citsensorservice'):
+                fix_citsensor_impl(bytes(cit) + b'\x00')
+            wrong = bytearray(cit)
+            wrong[4] = 1
+            with self.assertRaisesRegex(ValueError, 'citsensorservice'):
+                fix_citsensor_impl(bytes(wrong))
+            bad_insn = bytearray(cit)
+            bad_insn[0:4] = (0xd503201f).to_bytes(4, 'little')
+            with mock.patch.object(overlay, 'CITSENSOR_IMPL_SHA256', hashlib.sha256(bad_insn).hexdigest()):
+                with self.assertRaisesRegex(ValueError, 'branch instruction'):
+                    fix_citsensor_impl(bytes(bad_insn))
 
     def test_fastrpc_cdsp_and_mi_display_rules(self):
         ueventd = '/dev/fastrpc-adsp 0640 media system\n'

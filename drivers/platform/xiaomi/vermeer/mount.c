@@ -20,6 +20,7 @@
 #include <uapi/linux/mount.h>
 
 #define VERMEER_CIT_RC "/etc/init/vendor.xiaomi.sensor.citsensorservice@2.0-service.rc"
+#define VERMEER_CIT_IMPL "/lib64/hw/vendor.xiaomi.sensor.citsensorservice@2.0-impl.so"
 #define VERMEER_CAM_PROVIDER_RC "/etc/init/vendor.qti.camera.provider-service_64.rc"
 #define VERMEER_FSTAB_IMAGE "vermeer-assets/vendor-overlay.erofs"
 bool vermeer_fw_ready;
@@ -141,7 +142,7 @@ static int vermeer_bind_verified(const char *src_path, const char *dst_path)
 }
 
 /* Keep stock files when another slot supplies different ROM inputs. */
-static void vermeer_bind_stock_file(const char *src, const char *dst,
+static bool vermeer_bind_stock_file(const char *src, const char *dst,
 				  const char *label, size_t size, const u8 *expected)
 {
 	struct file *file __free(fput) = NULL;
@@ -150,16 +151,17 @@ static void vermeer_bind_stock_file(const char *src, const char *dst,
 	loff_t pos = 0;
 
 	if (vermeer_check_exact_label(src, label))
-		return;
+		return false;
 	file = filp_open(dst, O_RDONLY, 0);
 	if (IS_ERR(file) || i_size_read(file_inode(file)) != size)
-		return;
+		return false;
 	buf = kvmalloc(size, GFP_KERNEL);
 	if (!buf || kernel_read(file, buf, size, &pos) != size)
-		return;
+		return false;
 	sha256(buf, size, digest);
 	if (!memcmp(digest, expected, sizeof(digest)))
-		vermeer_bind_verified(src, dst);
+		return !vermeer_bind_verified(src, dst);
+	return false;
 }
 
 static void vermeer_bind_aod_sensor(void)
@@ -255,6 +257,24 @@ static void vermeer_bind_hdr(void)
 	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/lib64/com.qti.chiusecaseselector.so",
 			      "/odm/lib64/com.qti.chiusecaseselector.so",
 			      "u:object_r:vendor_file:s0", 1654040, chi_selector);
+}
+
+static bool vermeer_bind_citsensor_impl(const char *odm_cit_rc)
+{
+	static const u8 stock[SHA256_DIGEST_SIZE] = {
+		0xe2, 0x40, 0x98, 0xdb, 0xa8, 0x08, 0x44, 0xd0,
+		0x01, 0xb8, 0xe3, 0x38, 0xdb, 0x9d, 0x82, 0x2a,
+		0xd9, 0x84, 0x30, 0x2b, 0xaf, 0xf2, 0xa1, 0x99,
+		0x9d, 0xfe, 0x65, 0xef, 0x35, 0x59, 0x72, 0x92,
+	};
+	const char *dst = !strcmp(odm_cit_rc, "/system/odm" VERMEER_CIT_RC) ?
+		"/system/odm" VERMEER_CIT_IMPL :
+		"/odm" VERMEER_CIT_IMPL;
+
+	/* Route-B lacks display.qservice; keep citsensor disabled if unpatched. */
+	return vermeer_bind_stock_file(
+		VERMEER_FSTAB_MOUNT "/lib64/vendor.xiaomi.sensor.citsensorservice@2.0-impl.so",
+		dst, "u:object_r:vendor_file:s0", 1055608, stock);
 }
 
 static void vermeer_bind_camera_provider_rc(const char *odm_cit_rc)
@@ -376,8 +396,6 @@ static const struct vermeer_bind_entry vermeer_route_b_binds[] = {
 	  "/vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml", false },
 	{ VERMEER_FSTAB_MOUNT "/vintf_non_qmaa.xml",
 	  "/vendor/etc/vintf/manifest/manifest_non_qmaa.xml", false },
-	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
-	  "/vendor/etc/init/cnd.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/sscrpcd.rc",
 	  "/vendor/etc/init/vendor.sensors.sscrpcd.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/sscrpcd",
@@ -784,11 +802,12 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 				vermeer_bind_system_ext_init(root);
 			}
 			if (vendor_mounted && odm_cit_rc && !gpu_probed) {
-				int d_ok, cam_ok = 0;
+				int d_ok = 0, cam_ok = 0;
 
 				vermeer_bind_audio_policy();
-				d_ok = !vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
-							      odm_cit_rc);
+				if (!vermeer_bind_citsensor_impl(odm_cit_rc))
+					d_ok = !vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
+								      odm_cit_rc);
 				vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/camxoverridesettings.txt",
 						      "/odm/etc/camera/camxoverridesettings.txt");
 				vermeer_bind_verified(VERMEER_FSTAB_MOUNT "/media_profiles_kalama.xml",

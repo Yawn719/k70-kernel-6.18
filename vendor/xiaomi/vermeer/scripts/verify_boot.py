@@ -31,6 +31,7 @@ from overlay import (
     AOD_SENSOR,
     CAMERA_EGL_FIXED_SHA256,
     CAMERA_PROVIDER_RC,
+    CITSENSOR_IMPL_LIB,
     ASSETS,
     DIAGCOMMD_RC_PATH,
     DV_DECODER,
@@ -45,8 +46,10 @@ from overlay import (
     OS402_SEPOLICY_ALLOW,
     PERFSERVICE_RC,
     charger_monitor,
+    citsensor_impl_input,
     disable_diagcommd,
     fix_camera_provider_rc,
+    fix_citsensor_impl,
     fix_miui_ext_rc,
     fix_perfservice_rc,
     hdr_playback_codecs,
@@ -389,6 +392,12 @@ def verify_overlay_compat(overlay, out, kernel, vendor_image=None,
         binary = read_vendor_file(overlay, CHI_SELECTOR_PATH)
         if binary != patch_chi_selector_hdr(selector):
             raise ValueError("Unexpected OS4 4K HDR10+ chiusecaseselector")
+    citsensor = citsensor_impl_input(vendor_image) if vendor_image else None
+    if citsensor is not None:
+        binary = subprocess.check_output(
+            ["dump.erofs", "--cat", "--path=/lib64/" + CITSENSOR_IMPL_LIB, overlay])
+        if binary != fix_citsensor_impl(citsensor):
+            raise ValueError("Unexpected OS4 citsensorservice impl library")
     for name in (*LIBRARIES, OPENCL_LIB, "libvermeer_qc2.so"):
         binary = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + name, overlay])
         source = out / "hal"
