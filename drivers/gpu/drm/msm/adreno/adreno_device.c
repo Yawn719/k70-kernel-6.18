@@ -7,7 +7,6 @@
  */
 
 #include "adreno_gpu.h"
-#include <linux/vermeer_diag.h>
 
 bool hang_debug = false;
 MODULE_PARM_DESC(hang_debug, "Dump registers when hang is detected (can be slow!)");
@@ -89,44 +88,32 @@ struct msm_gpu *adreno_load_gpu(struct drm_device *dev)
 	 */
 
 	ret = adreno_load_fw(adreno_gpu);
-	if (ret) {
-		vermeer_ice_note("adreno_fw(rc=%d); ", ret);
-		pr_err("K70GPU: adreno_load_fw failed rc=%d\n", ret);
+	if (ret)
 		return NULL;
-	}
 
 	if (gpu->funcs->ucode_load) {
 		ret = gpu->funcs->ucode_load(gpu);
-		if (ret) {
-			vermeer_ice_note("adreno_ucode(rc=%d); ", ret);
-			pr_err("K70GPU: ucode_load failed rc=%d\n", ret);
+		if (ret)
 			return NULL;
-		}
 	}
 
 	/*
 	 * Now that we have firmware loaded, and are ready to begin
 	 * booting the gpu, go ahead and enable runpm:
 	 */
-	vermeer_ice_note("adreno_fw_ok; ");
 	pm_runtime_enable(&pdev->dev);
 
 	ret = pm_runtime_get_sync(&pdev->dev);
 	if (ret < 0) {
 		pm_runtime_put_noidle(&pdev->dev);
-		vermeer_ice_note("adreno_pm(rc=%d); ", ret);
-		pr_err("K70GPU: pm_runtime_get_sync failed rc=%d\n", ret);
 		DRM_DEV_ERROR(dev->dev, "Couldn't power up the GPU: %d\n", ret);
 		goto err_disable_rpm;
 	}
 
-	vermeer_ice_note("adreno_gmu_ok; ");
 	mutex_lock(&gpu->lock);
 	ret = msm_gpu_hw_init(gpu);
 	mutex_unlock(&gpu->lock);
 	if (ret) {
-		vermeer_ice_note("adreno_hw(rc=%d); ", ret);
-		pr_err("K70GPU: msm_gpu_hw_init failed rc=%d\n", ret);
 		DRM_DEV_ERROR(dev->dev, "gpu hw init failed: %d\n", ret);
 		goto err_put_rpm;
 	}
@@ -250,20 +237,14 @@ static int adreno_bind(struct device *dev, struct device *master, void *data)
 
 	gpu = info->funcs->init(drm);
 	if (IS_ERR(gpu)) {
-		ret = PTR_ERR(gpu);
-		vermeer_ice_note("adreno_bind(id=0x%x,rc=%d); ", config.chip_id, ret);
-		pr_err("K70GPU: adreno init failed id=0x%x rc=%d\n", config.chip_id, ret);
 		dev_warn(drm->dev, "failed to load adreno gpu\n");
-		return ret;
+		return PTR_ERR(gpu);
 	}
 
 	ret = dev_pm_opp_of_find_icc_paths(dev, NULL);
-	if (ret) {
-		vermeer_ice_note("adreno_icc(rc=%d); ", ret);
+	if (ret)
 		return ret;
-	}
 
-	vermeer_ice_note("adreno_bind(id=0x%x,rc=0); ", config.chip_id);
 	return 0;
 }
 

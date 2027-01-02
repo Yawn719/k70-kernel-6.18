@@ -204,6 +204,8 @@ void vermeer_record_tcs(struct rsc_drv *drv, const struct tcs_request *msg,
 #endif
 int rpmh_rsc_write_ctrl_data(struct rsc_drv *drv,
 			     const struct tcs_request *msg);
+struct platform_device;
+int vermeer_rpmh_pm_init(struct platform_device *pdev, struct rsc_drv *drv);
 bool vermeer_s2idle_entering(void);
 void rpmh_rsc_invalidate(struct rsc_drv *drv);
 void rpmh_rsc_write_next_wakeup(struct rsc_drv *drv);

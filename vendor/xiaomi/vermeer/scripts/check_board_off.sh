@@ -18,6 +18,10 @@ if grep -E '^CONFIG_(.*VERMEER.*|CPU_FREQ_(DEFAULT_)?GOV_WALT|GOODIX_FOD|QCOM_SM
     exit 1
 fi
 objects=(
+    drivers/power/reset/nvmem-reboot-mode.o drivers/i2c/busses/i2c-qcom-cci.o drivers/remoteproc/{qcom_q6v5,qcom_q6v5_pas}.o
+    drivers/soc/qcom/{mdt_loader,llcc-qcom}.o drivers/gpu/drm/msm/adreno/adreno_gpu.o
+    drivers/gpu/drm/drm_atomic_uapi.o drivers/gpu/drm/msm/adreno/adreno_device.o
+    drivers/soundwire/qcom.o drivers/media/platform/qcom/camss/camss-{csid,vfe,vfe-gen3,video}.o
     drivers/of/platform.o lib/kobject_uevent.o drivers/dma-buf/heaps/cma_heap.o
     drivers/net/ethernet/qualcomm/rmnet/rmnet_handlers.o drivers/pci/pwrctrl/core.o
     drivers/misc/fastrpc.o drivers/firmware/qcom/qcom_scm-smc.o
@@ -32,7 +36,7 @@ objects=(
     drivers/soc/qcom/smp2p.o
     drivers/thermal/thermal_core.o drivers/firmware/qcom/{qcom_scm,qcom_tzmem}.o
     drivers/interconnect/debugfs-client.o drivers/interconnect/core.o
-    drivers/clk/qcom/{gcc,dispcc,gpucc}-sm8550.o
+    drivers/clk/qcom/{gcc,dispcc,gpucc,camcc,videocc}-sm8550.o
     drivers/cpufreq/freq_table.o
     drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_gpu_devfreq,msm_ringbuffer,msm_fb,msm_gem,msm_gem_submit,msm_gem_vma}.o
     drivers/iommu/arm/arm-smmu/arm-smmu.o
@@ -41,7 +45,7 @@ objects=(
     drivers/md/dm.o drivers/gpu/drm/msm/dsi/dsi_host.o
     drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.o
     block/blk-core.o block/partitions/core.o drivers/block/brd.o drivers/dma-buf/heaps/system_heap.o
-    drivers/input/touchscreen/goodix_berlin_core.o
+    drivers/input/touchscreen/goodix_berlin_{core,spi}.o
     drivers/media/platform/qcom/camss/camss-csid-gen3.o
     drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.o
     drivers/base/firmware_loader/main.o drivers/bluetooth/hci_qca.o drivers/bluetooth/btqca.o

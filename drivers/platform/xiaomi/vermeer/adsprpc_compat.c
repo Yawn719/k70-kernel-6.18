@@ -25,6 +25,26 @@
 	 FASTRPC_MODE_UNSIGNED_MODULE | FASTRPC_MODE_ADAPTIVE_QOS | \
 	 FASTRPC_MODE_SYSTEM_PROCESS | FASTRPC_MODE_PRIVILEGED)
 
+/* OS4 also maps ADD_PAGES by fd. Only fall back when no allocated
+ * buffer matched. Preserve transport errors and the retryable mapping.
+ */
+static int fastrpc_compat_mmap_fd(struct fastrpc_user *fl, struct fastrpc_req_mmap *req)
+{
+	if (req->flags != ADSPRPC_MMAP_ADD_PAGES || req->fd <= 0 || !req->size)
+		return -EINVAL;
+	return fastrpc_compat_map_pages(fl, req);
+}
+
+static int fastrpc_compat_munmap(struct fastrpc_user *fl, const struct fastrpc_req_munmap *req)
+{
+	bool missing = false;
+	int ret = fastrpc_compat_unmap_buffer(fl, req, &missing);
+
+	if (!missing)
+		return ret;
+	return fastrpc_compat_unmap_pages(fl, req);
+}
+
 struct vermeer_adsprpc_file {
 	struct mutex lock;
 	struct fastrpc_user *fl;

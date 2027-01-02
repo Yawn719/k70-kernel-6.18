@@ -442,7 +442,7 @@ int main(void) {
             subprocess.run([binary], check=True)
 
     def test_dwc3_boot_clocks(self):
-        src = (ROOT / 'drivers/clk/qcom/gcc-sm8550.c').read_text()
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/gcc.c').read_text()
         code = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -456,12 +456,8 @@ static bool CONFIG_XIAOMI_VERMEER, CONFIG_USB_DWC3_QCOM;
 static bool CONFIG_USB_DWC3_DUAL_ROLE, CONFIG_USB_ROLE_SWITCH;
 struct device_node { int refs; };
 struct of_phandle_args { struct device_node *np; int args_count; unsigned args[1]; };
-struct clk_init_data { unsigned flags; };
-static struct clk_init_data init[4];
-#define gcc_cfg_noc_usb3_prim_axi_clk_init init[0]
-#define gcc_usb30_prim_master_clk_init init[1]
-#define gcc_aggre_usb3_prim_axi_clk_init init[2]
-#define gcc_usb30_prim_mock_utmi_clk_init init[3]
+#define set_bit(id, bits) ((bits)[id] = 1)
+static unsigned long handoff[512];
 static struct device_node usb, gcc;
 static int fail;
 static const char *role;
@@ -511,9 +507,12 @@ int main(void) {
         role = modes[m];
         bool allow = (m == 0 && bits == 15 && !fail) ||
                      (m == 2 && (bits & 3) == 3 && (!fail || fail == 4 || fail == 6));
-        for (int i=0; i<4; i++) init[i].flags = 1;
-        gcc_vermeer_dwc3_handoff(&gcc);
-        for (int i=0; i<4; i++) assert(init[i].flags == (allow ? 9 : 1));
+        memset(handoff, 0, sizeof(handoff));
+        gcc_vermeer_dwc3_handoff(&gcc, handoff);
+        for (int i=0; i<512; i++)
+            assert(handoff[i] == (allow && (i == GCC_CFG_NOC_USB3_PRIM_AXI_CLK ||
+                i == GCC_USB30_PRIM_MASTER_CLK || i == GCC_AGGRE_USB3_PRIM_AXI_CLK ||
+                i == GCC_USB30_PRIM_MOCK_UTMI_CLK)));
         assert(!usb.refs && !gcc.refs);
     }
 }
@@ -870,7 +869,7 @@ int main(void)
 typedef int s32;
 typedef unsigned int u32;
 typedef unsigned char u8;
-struct goodix_berlin_core { s32 xt_mode_cur[9]; bool expert_valid; u32 expert[12]; };
+struct goodix_berlin_core { s32 xt_mode_cur[9]; bool expert_valid; u32 expert[12]; int (*command)(struct goodix_berlin_core *, u8, u8, u8, u8); };
 static int first_byte, second_byte;
 static int goodix_cmd(struct goodix_berlin_core *cd, u8 cmd, u8 a, u8 b, u8 len)
 {
@@ -880,23 +879,23 @@ static int goodix_cmd(struct goodix_berlin_core *cd, u8 cmd, u8 a, u8 b, u8 len)
     return 0;
 }
 '''
-        source = (ROOT / 'drivers/input/touchscreen/goodix_berlin_core.c').read_text()
-        code += source[source.index('static int goodix_game('):source.index('static int game_max(')]
+        source = (ROOT / 'drivers/platform/xiaomi/vermeer/gt9916.c').read_text()
+        code += source[source.index('int vermeer_touch_game('):source.index('static int game_max(')]
         code += r'''
 int main(void)
 {
-    struct goodix_berlin_core cd = { {1,0,1,2,3,4,0,2,3}, true, {PRESETS} };
+    struct goodix_berlin_core cd = { {1,0,1,2,3,4,0,2,3}, true, {PRESETS}, goodix_cmd };
     int expected[] = {0x119c, 0x1392, 0x239a, 0x1ba2};
     for (int i = 0; i <= 3; i++) {
         cd.xt_mode_cur[6] = i;
-        assert(!goodix_game(&cd));
+        assert(!vermeer_touch_game(&cd));
         assert((first_byte << 8 | second_byte) == (expected[i] | 0x8000));
     }
     cd.xt_mode_cur[6] = 4;
-    assert(goodix_game(&cd) == -EINVAL);
+    assert(vermeer_touch_game(&cd) == -EINVAL);
     cd.xt_mode_cur[6] = 1;
     cd.expert_valid = false;
-    assert(goodix_game(&cd) == -EINVAL);
+    assert(vermeer_touch_game(&cd) == -EINVAL);
 }
 '''.replace('PRESETS', ','.join(map(str, presets)))
         with tempfile.TemporaryDirectory() as tmp:
@@ -906,22 +905,23 @@ int main(void)
             subprocess.run([binary], check=True)
 
     def test_touch_restore(self):
-        source = (ROOT / 'drivers/input/touchscreen/goodix_berlin_core.c').read_text()
+        source = (ROOT / 'drivers/input/touchscreen/goodix_berlin_internal.h').read_text() + (ROOT / 'drivers/input/touchscreen/goodix_berlin_core.c').read_text()
         code = r'''
 #include <assert.h>
 #include <stdbool.h>
 static bool enabled, board, controller;
 static int direct, palm, game, rate;
 #define IS_ENABLED(option) enabled
+#define IS_BUILTIN(option) 1
 #define of_machine_is_compatible(name) board
 #define of_device_is_compatible(node, name) controller
 #define dev_warn(...) ((void)0)
 struct goodix_berlin_core { bool palm_enabled; int xt_mode_cur[1]; bool high_rate; };
 #define goodix_berlin_disable_thp(cd, flag) (direct++)
 #define goodix_cmd(cd, cmd, a, b, len) ((cmd) == 0x70 ? palm++ : (assert((cmd) == 0xc1), rate++), 0)
-#define goodix_game(cd) (game++, 0)
+#define vermeer_touch_game(cd) (game++, 0)
 '''
-        for start, end in [('static bool vermeer_gt9916(', 'static void palm_report('),
+        for start, end in [('static inline bool vermeer_gt9916(', 'static inline void palm_report('),
                            ('static void goodix_restore_modes(struct goodix_berlin_core *cd)\n{',
                             'static int goodix_berlin_request_handle_reset(')]:
             first = source.index(start)
@@ -935,13 +935,13 @@ int main(void)
         board = bits & 2;
         controller = bits & 4;
         goodix_restore_modes(&cd);
-        assert(direct == bits + 1);
+        assert(direct == (bits == 7));
         assert(palm == (bits == 7) && game == (bits == 7) && rate == (bits == 7));
     }
     cd.high_rate = cd.palm_enabled = false;
     cd.xt_mode_cur[0] = 0;
     goodix_restore_modes(&cd);
-    assert(direct == 9 && palm == 1 && game == 1 && rate == 1);
+    assert(direct == 2 && palm == 1 && game == 1 && rate == 1);
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

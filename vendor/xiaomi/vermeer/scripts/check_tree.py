@@ -18,7 +18,15 @@ SHARED = ('Makefile', 'BUILD.bazel', 'arch/arm64/configs/gki_defconfig', 'init/m
           'fs/pstore/inode.c', 'drivers/block/brd.c', 'drivers/md/dm-ioctl.c',
           'include/trace/hooks', 'drivers/base/firmware_loader/main.c',
           'drivers/power/sequencing/pwrseq-qcom-wcn.c',
-          'drivers/net/ethernet/qualcomm/rmnet/rmnet_handlers.c')
+          'drivers/net/ethernet/qualcomm/rmnet/rmnet_handlers.c',
+          'drivers/input/touchscreen/goodix_berlin_spi.c',
+          'drivers/i2c/busses/i2c-qcom-cci.c',
+          'drivers/remoteproc/qcom_q6v5.c',
+          'drivers/soc/qcom/llcc-qcom.c',
+          'drivers/soc/qcom/mdt_loader.c',
+          'drivers/gpu/drm/msm/adreno/adreno_gpu.c',
+          'drivers/gpu/drm/drm_atomic_uapi.c',
+          'drivers/gpu/drm/msm/adreno/adreno_device.c')
 
 
 def check_shared_paths(root):

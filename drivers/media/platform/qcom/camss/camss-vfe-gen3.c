@@ -5,7 +5,6 @@
  * Copyright (c) 2024 Qualcomm Technologies, Inc.
  */
 
-#include <linux/clk.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -114,43 +113,11 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 	if (!IS_VFE_690(vfe) && !vfe_is_lite(vfe))
 		writel(0x0B00, vfe->base + BUS_REG_BASE + 0x200 + wm * 0x100 + 0x84);
 
-	if (pix->width >= 4000) {
-		unsigned long r_vfe = 0, r_cpas = 0, r_axi = 0;
-		int k;
-
-		for (k = 0; k < vfe->nclocks; k++) {
-			if (!strcmp(vfe->clock[k].name, "vfe0"))
-				r_vfe = clk_get_rate(vfe->clock[k].clk);
-			else if (!strcmp(vfe->clock[k].name, "cpas_vfe0"))
-				r_cpas = clk_get_rate(vfe->clock[k].clk);
-			else if (!strcmp(vfe->clock[k].name, "camnoc_axi"))
-				r_axi = clk_get_rate(vfe->clock[k].clk);
-		}
-		pr_emerg("K70CAM: vfe%u wm%u start %ux%u bpl=%u incr=0x%x vfe=%lu cpas=%lu axi=%lu\n",
-			 vfe->id, wm, pix->width, pix->height,
-			 pix->plane_fmt[0].bytesperline,
-			 readl(vfe->base + VFE_BUS_WM_FRAME_INCR(wm)),
-			 r_vfe, r_cpas, r_axi);
-	}
 }
 
 static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
 {
 	wm = RDI_WM(wm);
-	if (vfe->id == 0 || vfe->id == 3) {
-		pr_emerg("K70CAM: vfe%u wm%u stop viol=%x ovf=%x szv=%x wm_cfg=%x addr=%x incr=%x st=%x,%x,%x,%x\n",
-			 vfe->id, wm,
-			 readl(vfe->base + BUS_REG_BASE + 0x34),
-			 readl(vfe->base + BUS_REG_BASE + 0x38),
-			 readl(vfe->base + BUS_REG_BASE + 0x3C),
-			 readl(vfe->base + VFE_BUS_WM_CFG(wm)),
-			 readl(vfe->base + VFE_BUS_WM_IMAGE_ADDR(wm)),
-			 readl(vfe->base + VFE_BUS_WM_FRAME_INCR(wm)),
-			 readl(vfe->base + BUS_REG_BASE + 0x200 + wm * 0x100 + 0x74),
-			 readl(vfe->base + BUS_REG_BASE + 0x200 + wm * 0x100 + 0x78),
-			 readl(vfe->base + BUS_REG_BASE + 0x200 + wm * 0x100 + 0x7C),
-			 readl(vfe->base + BUS_REG_BASE + 0x200 + wm * 0x100 + 0x80));
-	}
 	writel(0, vfe->base + VFE_BUS_WM_CFG(wm));
 }
 

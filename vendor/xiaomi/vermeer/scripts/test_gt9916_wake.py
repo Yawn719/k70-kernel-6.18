@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 SOURCE = (Path(__file__).resolve().parents[4] /
+          "drivers/input/touchscreen/goodix_berlin_internal.h").read_text() + (Path(__file__).resolve().parents[4] /
           'drivers/input/touchscreen/goodix_berlin_core.c').read_text()
 
 

@@ -19,7 +19,6 @@
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/llcc-qcom.h>
-#include <linux/vermeer_diag.h>
 
 #define ACTIVATE                      BIT(0)
 #define DEACTIVATE                    BIT(1)
@@ -4563,7 +4562,6 @@ static int qcom_llcc_probe(struct platform_device *pdev)
 			dev_err(dev, "Failed to register llcc edac driver\n");
 	}
 
-	vermeer_ice_note("llcc(rc=0); ");
 	return 0;
 err:
 	drv_data = ERR_PTR(-ENODEV);

@@ -1088,35 +1088,25 @@ int vfe_get(struct vfe_device *vfe)
 
 	if (vfe->power_count == 0) {
 		ret = vfe->res->hw_ops->pm_domain_on(vfe);
-		if (ret < 0) {
-			pr_emerg("K70CAM: vfe%u pm_domain_on FAIL=%d\n", vfe->id, ret);
+		if (ret < 0)
 			goto error_pm_domain;
-		}
 
 		ret = pm_runtime_resume_and_get(vfe->camss->dev);
-		if (ret < 0) {
-			pr_emerg("K70CAM: vfe%u pm_rt_get FAIL=%d\n", vfe->id, ret);
+		if (ret < 0)
 			goto error_domain_off;
-		}
 
 		ret = vfe_set_clock_rates(vfe);
-		if (ret < 0) {
-			pr_emerg("K70CAM: vfe%u set_clk_rates FAIL=%d\n", vfe->id, ret);
+		if (ret < 0)
 			goto error_pm_runtime_get;
-		}
 
 		ret = camss_enable_clocks(vfe->nclocks, vfe->clock,
 					  vfe->camss->dev);
-		if (ret < 0) {
-			pr_emerg("K70CAM: vfe%u enable_clks FAIL=%d\n", vfe->id, ret);
+		if (ret < 0)
 			goto error_pm_runtime_get;
-		}
 
 		ret = vfe_reset(vfe);
-		if (ret < 0) {
-			pr_emerg("K70CAM: vfe%u reset FAIL=%d\n", vfe->id, ret);
+		if (ret < 0)
 			goto error_reset;
-		}
 
 		vfe_reset_output_maps(vfe);
 

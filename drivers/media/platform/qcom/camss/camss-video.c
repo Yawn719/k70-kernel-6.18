@@ -239,7 +239,6 @@ static int video_prepare_streaming(struct vb2_queue *q)
 	if (ret < 0) {
 		snprintf(camss_video_last_err, sizeof(camss_video_last_err),
 			 "pm_get failed: %d", ret);
-		pr_emerg("K70CAM: video(%s) pm_get FAIL=%d\n", vdev->name, ret);
 		dev_err(video->camss->dev, "Failed to power up pipeline: %d\n",
 			ret);
 	}
@@ -260,7 +259,6 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (ret < 0) {
 		snprintf(camss_video_last_err, sizeof(camss_video_last_err),
 			 "pipeline_start failed: %d", ret);
-		pr_emerg("K70CAM: video(%s) pipeline_start FAIL=%d\n", vdev->name, ret);
 		dev_err(video->camss->dev, "Failed to start media pipeline: %d\n", ret);
 		goto flush_buffers;
 	}
@@ -269,7 +267,6 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (ret < 0) {
 		snprintf(camss_video_last_err, sizeof(camss_video_last_err),
 			 "check_format failed: %d", ret);
-		pr_emerg("K70CAM: video(%s) check_format FAIL=%d\n", vdev->name, ret);
 		goto error;
 	}
 
@@ -290,14 +287,11 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 		if (ret < 0 && ret != -ENOIOCTLCMD) {
 			snprintf(camss_video_last_err, sizeof(camss_video_last_err),
 				 "s_stream(%s) failed: %d", subdev->name, ret);
-			pr_emerg("K70CAM: video(%s) s_stream(%s) FAIL=%d\n",
-				 vdev->name, subdev->name, ret);
 			goto error;
 		}
 	}
 
 	snprintf(camss_video_last_err, sizeof(camss_video_last_err), "stream_ok");
-	pr_emerg("K70CAM: video(%s) start_streaming OK\n", vdev->name);
 	return 0;
 
 error:

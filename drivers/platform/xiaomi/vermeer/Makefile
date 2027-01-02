@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 obj-$(CONFIG_SND_SOC_QDSP6_APM_DAI) += audio.o
-obj-y += boot.o mount.o storage.o display.o reboot.o compat.o
+obj-y += boot.o mount.o storage.o display.o reboot.o compat.o probe.o
 ifeq ($(CONFIG_ARM_SMMU)$(CONFIG_ARM_SMMU_QCOM)$(CONFIG_QCOM_SCM)$(CONFIG_DMABUF_HEAPS_SYSTEM),yyyy)
 obj-y += gpu-secure.o
 endif
@@ -87,4 +87,19 @@ obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += guest_log.o
 endif
 ifeq ($(CONFIG_GUNYAH),y)
 obj-y += gh_legacy.o gh_call.o
+endif
+ifeq ($(CONFIG_TOUCHSCREEN_GOODIX_BERLIN_CORE),y)
+obj-y += gt9916.o
+endif
+ifeq ($(CONFIG_SM_CAMCC_8550),y)
+obj-y += camcc.o
+endif
+ifeq ($(CONFIG_SM_VIDEOCC_8550),y)
+obj-y += videocc.o
+endif
+ifeq ($(CONFIG_QCOM_RPMH),y)
+obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += rpmh-debug.o
+endif
+ifeq ($(CONFIG_SM_GCC_8550),y)
+obj-y += gcc.o
 endif

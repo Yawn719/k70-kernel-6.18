@@ -10,6 +10,7 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/platform_device.h>
 #include <linux/reboot-mode.h>
+#include <linux/slab.h>
 
 struct nvmem_reboot_mode {
 	struct reboot_mode_driver reboot;
@@ -17,18 +18,43 @@ struct nvmem_reboot_mode {
 };
 
 static int nvmem_reboot_mode_write(struct reboot_mode_driver *reboot,
-				   unsigned int magic)
+				    unsigned int magic)
 {
 	struct nvmem_reboot_mode *nvmem_rbm;
-	u8 val = (u8)magic;
+	size_t buf_len;
+	void *buf;
 	int ret;
 
 	nvmem_rbm = container_of(reboot, struct nvmem_reboot_mode, reboot);
 
-	ret = nvmem_cell_write(nvmem_rbm->cell, &val, sizeof(val));
+	buf = nvmem_cell_read(nvmem_rbm->cell, &buf_len);
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+	kfree(buf);
+
+	if (buf_len > sizeof(magic))
+		return -EINVAL;
+
+	ret = nvmem_cell_write(nvmem_rbm->cell, &magic, buf_len);
+	if (ret < 0)
+		dev_err(reboot->dev, "update reboot mode bits failed\n");
+
+	return ret;
+}
+
+/* Vermeer's PMIC uses a single cell byte and may no longer allow a
+ * separate read when the reboot notifier runs.
+ */
+static int vermeer_reboot_mode_write(struct reboot_mode_driver *reboot, unsigned int magic)
+{
+	struct nvmem_reboot_mode *rbm = container_of(reboot, struct nvmem_reboot_mode, reboot);
+	u8 value = magic;
+	int ret;
+
+	ret = nvmem_cell_write(rbm->cell, &value, sizeof(value));
+
 	if (ret < 0)
 		dev_err(reboot->dev, "update reboot mode bits failed: %d\n", ret);
-
 	return ret;
 }
 
@@ -43,7 +69,11 @@ static int nvmem_reboot_mode_probe(struct platform_device *pdev)
 
 	nvmem_rbm->reboot.dev = &pdev->dev;
 	nvmem_rbm->reboot.write = nvmem_reboot_mode_write;
-	nvmem_rbm->reboot.reboot_notifier.priority = 255;
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && of_machine_is_compatible("xiaomi,vermeer") &&
+	    of_node_name_eq(pdev->dev.of_node, "reboot-mode")) {
+		nvmem_rbm->reboot.write = vermeer_reboot_mode_write;
+		nvmem_rbm->reboot.reboot_notifier.priority = 255;
+	}
 
 	nvmem_rbm->cell = devm_nvmem_cell_get(&pdev->dev, "reboot-mode");
 	if (IS_ERR(nvmem_rbm->cell)) {

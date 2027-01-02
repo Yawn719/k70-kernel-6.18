@@ -416,6 +416,98 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_vermeer_unmap_fallback(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/adsprpc_compat.c').read_text()
+        policy = src[src.index('static int fastrpc_compat_mmap_fd('):
+                     src.index('struct vermeer_adsprpc_file {')]
+        self.execute(r"""
+struct fastrpc_user { int unused; };
+struct fastrpc_req_mmap { int fd, flags, size; };
+struct fastrpc_req_munmap { int unused; };
+#define ADSPRPC_MMAP_ADD_PAGES 4096
+static bool absent;
+static int result, fallback;
+#define fastrpc_compat_map_pages(f,r) 42
+#define fastrpc_compat_unmap_buffer(f,r,m) (*(m) = absent, result)
+#define fastrpc_compat_unmap_pages(f,r) (++fallback, -EBUSY)
+""" + policy + r"""
+int main(void) {
+    struct fastrpc_req_mmap req = { 4, ADSPRPC_MMAP_ADD_PAGES, 4096 };
+    assert(fastrpc_compat_mmap_fd(NULL, &req) == 42);
+    req.fd = 0;
+    assert(fastrpc_compat_mmap_fd(NULL, &req) == -EINVAL);
+    req.fd = 4; req.size = 0;
+    assert(fastrpc_compat_mmap_fd(NULL, &req) == -EINVAL);
+    req.size = 4096; req.flags = 0;
+    assert(fastrpc_compat_mmap_fd(NULL, &req) == -EINVAL);
+    for (int i = 0; i <= 128; i++) {
+        result = -i;
+        assert(fastrpc_compat_munmap(NULL, NULL) == result && !fallback);
+    }
+    absent = true;
+    result = -EINVAL;
+    assert(fastrpc_compat_munmap(NULL, NULL) == -EBUSY && fallback == 1);
+}
+""")
+
+    def test_vermeer_gt9916_coordinates(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/gt9916.c').read_text()
+        start = src.index('void vermeer_touch_contact(')
+        contact = src[start:src.index('\n}', start) + 2]
+        hdr = (ROOT / 'drivers/input/touchscreen/goodix_berlin_internal.h').read_text()
+        start = hdr.index('struct vermeer_touch_frame {')
+        frame = hdr[start:hdr.index('};', start) + 2]
+        self.execute(r"""
+typedef uint32_t u32;
+typedef uint16_t u16;
+typedef uint8_t u8;
+struct goodix_berlin_core { struct { u32 max_x, max_y; } props; };
+struct goodix_berlin_touch { u16 x, y, w; };
+static unsigned px, py;
+#define __le16_to_cpu(x) (x)
+#define U8_MAX 255
+#define clamp_t(t,v,l,h) ((v)<(l)?(l):((v)>(h)?(h):(v)))
+#define touchscreen_report_pos(dev,p,x,y,b) do {px=(x);py=(y);} while (0)
+#define input_report_abs(...) ((void)0)
+""" + frame + contact + r"""
+int main(void) {
+    struct goodix_berlin_core cd = {{14399,31999}};
+    for (int i = 0; i < 3; ++i) {
+        int scale = ((int[]){1,10,16})[i];
+        struct goodix_berlin_touch t = {720*scale,2882*scale,0};
+        struct vermeer_touch_frame f = {};
+        vermeer_touch_contact(&cd,&f,&t,3);
+        assert(px == 7200 && py == 28820 && f.tap_id == 3);
+        assert(f.fod_hit && f.fod_w == 50);
+        t.x = 400; t.y = 500;
+        vermeer_touch_contact(&cd,&f,&t,4);
+        assert(f.fod_hit && f.fod_x == 720 && f.tap_id == 4);
+    }
+    struct goodix_berlin_touch t = {65535,65535,0};
+    struct vermeer_touch_frame f = {};
+    vermeer_touch_contact(&cd,&f,&t,0);
+    assert(!f.fod_hit && f.tap_id == U8_MAX);
+}
+""")
+
+    def test_vermeer_clock_ids(self):
+        import re
+        for name, count in [('cam', 41), ('video', 2), ('g', 17)]:
+            board = (ROOT / f'drivers/platform/xiaomi/vermeer/{name}cc.c').read_text()
+            common = (ROOT / f'drivers/clk/qcom/{name}cc-sm8550.c').read_text()
+            ids = board.split('static const unsigned int ids[] = {', 1)[1].split('};', 1)[0]
+            ids = re.findall(r'\b[A-Z][A-Z0-9_]+', ids)
+            self.assertEqual(len(ids), count)
+            self.assertEqual(len(set(ids)), count)
+            for clock in ids:
+                match = re.search(r'\[' + clock + r'\]\s*=\s*&(\w+)\.clkr,', common)
+                self.assertIsNotNone(match, clock)
+                if name != 'g':
+                    self.assertIn('static struct clk_rcg2 ' + match[1] + ' = {', common)
+            if name == 'g':
+                self.assertTrue(set(re.findall(r'set_bit\((GCC_\w+),', board)) <= set(ids))
+                self.assertTrue(set(re.findall(r'\{ "\w+", (GCC_\w+) \}', board)) <= set(ids))
+
     def test_kiwi_rx_batch_wakelock(self):
         src = (ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0'
                '/components/dp/core/src/wlan_dp_txrx.c').read_text()
@@ -1168,7 +1260,7 @@ int main(void) {
 """)
 
     def test_tcs_execution_evidence(self):
-        src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/rpmh-debug.c').read_text()
         header = (ROOT / 'drivers/soc/qcom/rpmh-internal.h').read_text()
         slot = header[header.index('struct vermeer_slot {'):header.index('void vermeer_read_slot')]
         match = src[src.index('static bool vermeer_same_command'):src.index('/* Sample before genpd resume')]
@@ -1230,7 +1322,7 @@ int main(void) {
 """)
 
     def test_tcs_votes(self):
-        src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/rpmh-debug.c').read_text()
         self.execute(r"""
 typedef uint32_t u32;
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
@@ -2131,7 +2223,7 @@ int main(void)
 
     def test_rpmh_clock_busy_recovery(self):
         src = (ROOT / 'drivers/clk/qcom/clk-rpmh.c').read_text()
-        rsc = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
+        rsc = (ROOT / 'drivers/soc/qcom/rpmh-vermeer.c').read_text()
         deferred = rsc[rsc.index('bool vermeer_rpmh_defer_retry('):rsc.index('static void rpmh_wait_pm_unregister(')]
         def body(name):
             start = src.index(name)
@@ -2391,6 +2483,7 @@ int main(void) {
 
     def test_rpmh_reservation_and_late_irq(self):
         src = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
+        src += (ROOT / 'drivers/soc/qcom/rpmh-vermeer.c').read_text()
         busy = src[src.index('static bool rpmh_rsc_ctrlr_is_busy('):].split('\n}', 1)[0]
         self.assertNotIn('schedule_work', busy)
         self.assertIn('.resume_early = rpmh_reap_pm_pending,', src)

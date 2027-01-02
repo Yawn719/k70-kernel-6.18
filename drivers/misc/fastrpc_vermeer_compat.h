@@ -35,10 +35,10 @@ int fastrpc_compat_invoke(struct fastrpc_user *fl, u32 handle, u32 sc,
 			  struct fastrpc_invoke_args *args);
 int fastrpc_compat_mmap(struct fastrpc_user *fl,
 			struct fastrpc_req_mmap *req);
-int fastrpc_compat_mmap_fd(struct fastrpc_user *fl,
-			   struct fastrpc_req_mmap *req);
-int fastrpc_compat_munmap(struct fastrpc_user *fl,
-			  const struct fastrpc_req_munmap *req);
+int fastrpc_compat_map_pages(struct fastrpc_user *fl, struct fastrpc_req_mmap *req);
+int fastrpc_compat_unmap_buffer(struct fastrpc_user *fl,
+				const struct fastrpc_req_munmap *req, bool *missing);
+int fastrpc_compat_unmap_pages(struct fastrpc_user *fl, const struct fastrpc_req_munmap *req);
 int fastrpc_compat_mem_map(struct fastrpc_user *fl,
 			   struct fastrpc_mem_map *req);
 int fastrpc_compat_mem_unmap(struct fastrpc_user *fl,

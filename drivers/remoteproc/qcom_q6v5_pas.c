@@ -260,7 +260,6 @@ static int qcom_pas_load(struct rproc *rproc, const struct firmware *fw)
 release_dtb_firmware:
 	release_firmware(pas->dtb_firmware);
 
-	pr_emerg("K70MODEM: pas_load %s FAILED ret=%d\n", pas->info_name, ret);
 	return ret;
 }
 
@@ -321,8 +320,6 @@ static int qcom_pas_start(struct rproc *rproc)
 
 	ret = qcom_scm_pas_auth_and_reset(pas->pas_id);
 	if (ret) {
-		pr_emerg("K70MODEM: pas_start %s auth_and_reset failed ret=%d\n",
-			 pas->info_name, ret);
 		dev_err(pas->dev,
 			"failed to authenticate image and release reset\n");
 		goto release_pas_metadata;
@@ -330,13 +327,10 @@ static int qcom_pas_start(struct rproc *rproc)
 
 	ret = qcom_q6v5_wait_for_start(&pas->q6v5, msecs_to_jiffies(5000));
 	if (ret == -ETIMEDOUT) {
-		pr_emerg("K70MODEM: pas_start %s wait_for_start TIMED OUT\n",
-			 pas->info_name);
 		dev_err(pas->dev, "start timed out\n");
 		qcom_scm_pas_shutdown(pas->pas_id);
 		goto release_pas_metadata;
 	}
-	pr_emerg("K70MODEM: pas_start %s SUCCESS ret=%d\n", pas->info_name, ret);
 
 	qcom_scm_pas_metadata_release(&pas->pas_metadata);
 	if (pas->dtb_pas_id)
@@ -369,7 +363,6 @@ disable_irqs:
 	/* firmware is used to pass reference from qcom_pas_start(), drop it now */
 	pas->firmware = NULL;
 
-	pr_emerg("K70MODEM: pas_start %s FAILED ret=%d\n", pas->info_name, ret);
 	return ret;
 }
 
@@ -793,8 +786,6 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_ssr_sysmon;
 
-	pr_emerg("K70MODEM: pas_probe OK dev=%s rproc=%s idx=%d auto=%d\n",
-		 dev_name(&pdev->dev), rproc->name, rproc->index, rproc->auto_boot);
 	return 0;
 
 remove_ssr_sysmon:
