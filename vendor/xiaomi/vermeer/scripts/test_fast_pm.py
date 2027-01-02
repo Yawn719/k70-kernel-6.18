@@ -651,7 +651,7 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl, bool kernel,
 }
 """
         code += src[src.index('static int fastrpc_release_current_dsp_process('):
-                    src.index('static int fastrpc_device_release(')]
+                    src.index('static void fastrpc_release_user(')]
         code += """
 int main(void)
 {
