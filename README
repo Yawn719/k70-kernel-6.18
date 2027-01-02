@@ -2,7 +2,8 @@ Redmi K70 (vermeer) kernel for Android 17
 =========================================
 
 This tree carries an SM8550 device port on Android Common Kernel 6.18.70.
-The upstream base is 8591b9b10dc02509971fa67932853ada7342e29a.
+The android17-6.18-lts snapshot includes changes toward 6.18.71.
+The upstream base is 9a2b741e393318774a1b39b2dbc293e0415e9219.
 
 Start with README.md for a short build guide or README.zh-CN.md for the
 Chinese manual, supported input layouts and device validation checklist.

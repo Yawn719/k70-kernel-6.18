@@ -28,6 +28,9 @@
 #include <net/sock.h>
 #include <net/netlink.h>
 #include <net/net_namespace.h>
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_SUSPEND) && defined(CONFIG_TRACEPOINTS)
+#include <trace/events/vermeer_uevent.h>
+#endif
 
 
 atomic64_t uevent_seqnum;
@@ -605,14 +608,10 @@ int kobject_uevent_env(struct kobject *kobj, enum kobject_action action,
 	if (retval)
 		goto exit;
 
-	{
-		extern void k70_trace_suspend_uevent(const char *subsys,
-						     const char *act,
-						     const char *devpath,
-						     unsigned long ip);
-		k70_trace_suspend_uevent(subsystem, action_string, devpath,
-					 _RET_IP_);
-	}
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_SUSPEND) && defined(CONFIG_TRACEPOINTS)
+	/* The netlink layer no longer has the original caller and subsystem. */
+	trace_vermeer_uevent_tp(subsystem, action_string, devpath, _RET_IP_);
+#endif
 	retval = kobject_uevent_net_broadcast(kobj, env, action_string,
 					      devpath);
 

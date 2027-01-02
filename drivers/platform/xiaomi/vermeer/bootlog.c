@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* One-shot early boot diagnostics for resets which discard ramoops. */
 
+#include <linux/arm-smccc.h>
 #include <linux/atomic.h>
 #include <linux/binfmts.h>
 #include <linux/crc32.h>
@@ -50,6 +51,12 @@ struct bootlog_scan {
 
 static struct file *bootlog;
 #ifdef CONFIG_XIAOMI_VERMEER_BOOT_LOG
+#if IS_BUILTIN(CONFIG_QCOM_SCM) && defined(CONFIG_TRACEPOINTS)
+struct arm_smccc_args;
+#include "../../../firmware/qcom/qcom_scm.h"
+#include "../../../firmware/qcom/qcom_scm_trace.h"
+#endif
+
 static struct kmsg_dump_iter cursor;
 static unsigned long deadline;
 static loff_t pos;
@@ -78,6 +85,33 @@ void vermeer_ice_note(const char *fmt, ...)
 }
 EXPORT_SYMBOL_GPL(vermeer_ice_note);
 
+#if IS_BUILTIN(CONFIG_QCOM_SCM) && defined(CONFIG_TRACEPOINTS)
+static bool scm_registered;
+
+static void vermeer_scm_done(void *unused, int ret, u64 id, struct arm_smccc_res *res)
+{
+	unsigned int svc = (id >> 8) & 0xff;
+	unsigned int cmd = id & 0xff;
+
+	if (ret)
+		return;
+	if (svc == QCOM_SCM_SVC_ES && cmd == QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2)
+		vermeer_ice_note("scm05(a0=%ld,a1=%ld); ", (long)res->a0, (long)res->a1);
+	else if (svc == QCOM_SCM_SVC_PIL)
+		vermeer_ice_note("pil(c=%u,a0=%ld,a1=%ld); ", cmd,
+				 (long)res->a0, (long)res->a1);
+}
+
+static int __init vermeer_scm_trace_init(void)
+{
+	int ret = register_trace_scm_smc_done(vermeer_scm_done, NULL);
+
+	scm_registered = !ret;
+	return ret;
+}
+early_initcall(vermeer_scm_trace_init);
+#endif
+
 static void vermeer_init_exec(void *unused, struct task_struct *task, pid_t old_pid,
 			      struct linux_binprm *bprm)
 {
@@ -87,6 +121,12 @@ static void vermeer_init_exec(void *unused, struct task_struct *task, pid_t old_
 
 static int __init vermeer_bootlog_init(void)
 {
+#if IS_BUILTIN(CONFIG_QCOM_SCM) && defined(CONFIG_TRACEPOINTS)
+	if (scm_registered) {
+		unregister_trace_scm_smc_done(vermeer_scm_done, NULL);
+		tracepoint_synchronize_unregister();
+	}
+#endif
 	scoped_guard(spinlock_irqsave, &notes_lock)
 		WRITE_ONCE(notes_done, true);
 	pr_info("Vermeer: early probes %.1500s\n", probe_notes);

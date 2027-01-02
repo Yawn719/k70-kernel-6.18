@@ -1,5 +1,9 @@
 # Vermeer 原生镜像工具
 
+[ACK android17-6.18-lts @ 9a2b741e3933](https://android.googlesource.com/kernel/common/+/9a2b741e393318774a1b39b2dbc293e0415e9219) · [AGENTS.md](../../../../../AGENTS.md)
+
+切换快照后使用独立输出目录重建工具，核对目标架构和镜像格式。主机测试与设备结果分别记录。
+
 从仓库根目录调用 [build.mk](../../../../../build.mk)。[镜像规则](../../build/images.mk) 选择主机或目标工具链，Python 入口负责输入选择、摘要核对和打包。
 
 | 源文件 | 使用场景 | 校验要点 |

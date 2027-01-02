@@ -1,5 +1,9 @@
 # Vermeer 外部模块、HAL 和厂商覆盖层
 
+[ACK android17-6.18-lts @ 9a2b741e3933](https://android.googlesource.com/kernel/common/+/9a2b741e393318774a1b39b2dbc293e0415e9219) · [AGENTS.md](../../../AGENTS.md)
+
+升级后用同一轮 Module.symvers 重建 DDK 模块。FastRPC 回归覆盖普通和兼容入口、中断重试、关闭后迟到回包以及 DSP 重启。
+
 [项目构建指南](../../../README.zh-CN.md) · [维护规则](../../../AGENTS.md) · [模块构建清单](build/modules.mk) · [镜像构建规则](build/images.mk)
 
 本目录把 ROM 提供的固件、外部驱动、HAL 和启动配置组合为 Vermeer 的厂商覆盖层。内核中的设备策略见[平台驱动](../../../drivers/platform/xiaomi/vermeer/)。构建从仓库根目录发起，默认 `GKI_DDK_COMPAT=1`。

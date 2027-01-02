@@ -1,5 +1,9 @@
 # Vermeer 构建和离线诊断脚本
 
+[ACK android17-6.18-lts @ 9a2b741e3933](https://android.googlesource.com/kernel/common/+/9a2b741e393318774a1b39b2dbc293e0415e9219) · [AGENTS.md](../../../../AGENTS.md)
+
+在仓库根运行 `make -f build.mk check-vermeer`。check_tree.py 离线核对固定树、祖先关系和公共路径。另用 check-board-off.sh 对应的 Make 目标检查关闭板级配置后的引用。
+
 [设备入口](../../../../build.mk) · [模块与镜像](../README.zh-CN.md) · [原生工具](native/README.md) · [休眠诊断](../kiwi-fast-pm.zh-CN.md)
 
 从仓库根目录运行。构建规则通过本目录的稳定路径调用脚本。单元测试与入口同目录，`make -f build.mk check-vermeer` 运行测试和板级检查。

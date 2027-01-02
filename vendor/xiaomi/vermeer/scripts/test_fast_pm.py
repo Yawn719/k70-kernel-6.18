@@ -584,6 +584,36 @@ int main(void)
 }
 """)
 
+    def test_bootlog_scm_filter(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/bootlog.c').read_text()
+        body = src[src.index('static void vermeer_scm_done('):
+                   src.index('static int __init vermeer_scm_trace_init(')]
+        self.execute("""
+#include <stdio.h>
+#include <string.h>
+typedef uint64_t u64;
+struct arm_smccc_res { unsigned long a0, a1; };
+#define QCOM_SCM_SVC_ES 0x10
+#define QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2 5
+#define QCOM_SCM_SVC_PIL 2
+static char note[128];
+#define vermeer_ice_note(...) snprintf(note, sizeof(note), __VA_ARGS__)
+""" + body + """
+int main(void)
+{
+    struct arm_smccc_res res = { -2UL, 3 };
+    vermeer_scm_done(NULL, -EIO, 0x42001005, NULL);
+    vermeer_scm_done(NULL, 0, 0x42001004, &res);
+    vermeer_scm_done(NULL, 0, 0x42001105, &res);
+    assert(!note[0]);
+    vermeer_scm_done(NULL, 0, 0x42001005, &res);
+    assert(!strcmp(note, "scm05(a0=-2,a1=3); "));
+    vermeer_scm_done(NULL, 0, 0x82000207, &res);
+    assert(!strcmp(note, "pil(c=7,a0=-2,a1=3); "));
+    return 0;
+}
+""")
+
     def test_cdsp_transport_reference(self):
         src = (ROOT / 'drivers/misc/fastrpc.c').read_text()
         body = src[src.index('static bool fastrpc_claim_response('):

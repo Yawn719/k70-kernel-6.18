@@ -408,24 +408,6 @@ static void qcom_create_subsystem_stat_files(struct dentry *root,
 				    &qcom_subsystem_sleep_stats_fops);
 }
 
-void k70_trace_suspend_uevent(const char *subsys, const char *act,
-			      const char *devpath, unsigned long ip);
-void k70_trace_suspend_uevent(const char *subsys, const char *act,
-			      const char *devpath, unsigned long ip)
-{
-	static atomic_t k70_uev_cnt = ATOMIC_INIT(0);
-
-	if (pm_suspend_in_progress()) {
-		if (atomic_inc_return(&k70_uev_cnt) <= 32)
-			pr_info("K70UEV: subsys=%s act=%s dev=%s comm=%s(%d) caller=%pS\n",
-				subsys, act, devpath,
-				current->comm, task_pid_nr(current),
-				(void *)ip);
-	} else if (atomic_read(&k70_uev_cnt)) {
-		atomic_set(&k70_uev_cnt, 0);
-	}
-}
-
 static void k70_log_qcom_stats(const char *tag)
 {
 	char buf[384] = "";

@@ -482,14 +482,6 @@ static const char * const fw_path[] = {
 	fw_path_para[7],
 	fw_path_para[8],
 	fw_path_para[9],
-#ifdef CONFIG_XIAOMI_VERMEER
-	/* Required for early Adreno FW load (before SELinux/ueventd):
-	 * /odm/firmware holds Vermeer-signed a740_zap.{mdt,b02}, and
-	 * /vendor/firmware holds a740_sqe.fw and gmu_gen70200.bin.
-	 */
-	"/odm/firmware",
-	"/vendor/firmware",
-#endif
 	"/lib/firmware/updates/" UTS_RELEASE,
 	"/lib/firmware/updates",
 	"/lib/firmware/" UTS_RELEASE,

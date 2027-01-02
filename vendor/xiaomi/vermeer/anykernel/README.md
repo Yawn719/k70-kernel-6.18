@@ -1,5 +1,9 @@
 # Vermeer AnyKernel3 recovery package
 
+[ACK android17-6.18-lts @ 9a2b741e3933](https://android.googlesource.com/kernel/common/+/9a2b741e393318774a1b39b2dbc293e0415e9219) · [AGENTS.md](../../../../AGENTS.md)
+
+Build all three images from one kernel tree and ROM. Run `verify-boot` and, in DDK mode, `verify-modules` with the packaging options before installation.
+
 Build from the [repository root](../../../../README.md). The [packager](../scripts/anykernel.py) selects files explicitly. Use `--sukisu` to include the local module and init, or `--no-ksu` to omit them. Keep the package, build options and checksums together.
 
 ## Before installation

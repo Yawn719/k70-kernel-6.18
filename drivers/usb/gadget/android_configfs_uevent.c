@@ -8,6 +8,7 @@
 #include <linux/err.h>
 #include <linux/kdev_t.h>
 #include <linux/spinlock.h>
+#include <linux/soc/qcom/vermeer_uevent.h>
 
 static struct android_uevent_opts *android_opts;
 
@@ -233,7 +234,7 @@ static void __android_set_connected(struct android_uevent_opts *opts,
 	// Don't send the uevent if connected state is not changed
 	if (opts->dev && opts->connected != connected) {
 		opts->connected = connected;
-		queue_work(system_freezable_wq, &opts->work);
+		vermeer_schedule_uevent(&opts->work);
 	}
 	spin_unlock_irqrestore(&opts_lock, flags);
 }
@@ -247,7 +248,7 @@ static void __android_set_configured(struct android_uevent_opts *opts,
 	// Don't send the uevent if configure state is not changed
 	if (opts->dev && opts->configured != configured) {
 		opts->configured = configured;
-		queue_work(system_freezable_wq, &opts->work);
+		vermeer_schedule_uevent(&opts->work);
 	}
 	spin_unlock_irqrestore(&opts_lock, flags);
 }

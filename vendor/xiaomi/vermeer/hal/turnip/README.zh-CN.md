@@ -1,5 +1,9 @@
 # Turnip 的 Android 构建与安全边界
 
+[ACK android17-6.18-lts @ 9a2b741e3933](https://android.googlesource.com/kernel/common/+/9a2b741e393318774a1b39b2dbc293e0415e9219) · [AGENTS.md](../../../../../AGENTS.md)
+
+切换内核快照后核对 DRM UAPI、GPU 驱动和用户态库来源，单独记录 Vulkan 与显示验证结果。
+
 [内存类型补丁](0001-protected-memory-types.patch) 适用于 [Mesa 26.3.1](https://archive.mesa3d.org/mesa-26.3.1.tar.xz)，沿用上游 MIT 许可。使用 MSM DRM。驱动仅在明确传入 `VERMEER_TURNIP_DIR` 时进入 OS4.0.2.0 的拆分 DDK 镜像，32 位驱动保持不变。
 
 ## 离线构建 Android arm64 HAL

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Bounded, in-memory diagnostics for Vermeer boot mounts. */
+/* Bounded, in-memory diagnostics for Vermeer boot mounts and suspend. */
 #include <linux/capability.h>
 #include <linux/init.h>
 #include <linux/kobject.h>
@@ -7,6 +7,7 @@
 #include <linux/mutex.h>
 #include <linux/soc/qcom/vermeer.h>
 #include <linux/soc/qcom/vermeer_mount.h>
+#include <linux/suspend.h>
 #include <linux/sysfs.h>
 #include <linux/vermeer_diag.h>
 
@@ -107,3 +108,31 @@ static int __init vermeer_debug_init(void)
 	return sysfs_create_group(kernel_kobj, &vermeer_group);
 }
 late_initcall(vermeer_debug_init);
+
+#if defined(CONFIG_SUSPEND) && defined(CONFIG_TRACEPOINTS)
+#define CREATE_TRACE_POINTS
+#include <trace/events/vermeer_uevent.h>
+
+/* The strings belong to the broadcaster and expire on return. */
+static void vermeer_suspend_uevent(void *unused, const char *subsys, const char *act,
+				   const char *devpath, unsigned long ip)
+{
+	static atomic_t k70_uev_cnt = ATOMIC_INIT(0);
+
+	if (pm_suspend_in_progress()) {
+		if (atomic_inc_return(&k70_uev_cnt) <= 32)
+			pr_info("K70UEV: subsys=%s act=%s dev=%s comm=%s(%d) caller=%pS\n",
+				subsys, act, devpath,
+				current->comm, task_pid_nr(current),
+				(void *)ip);
+	} else if (atomic_read(&k70_uev_cnt)) {
+		atomic_set(&k70_uev_cnt, 0);
+	}
+}
+
+static int __init vermeer_uevent_init(void)
+{
+	return register_trace_vermeer_uevent_tp(vermeer_suspend_uevent, NULL);
+}
+late_initcall(vermeer_uevent_init);
+#endif

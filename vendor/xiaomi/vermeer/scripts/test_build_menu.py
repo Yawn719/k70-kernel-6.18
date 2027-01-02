@@ -67,7 +67,7 @@ class BuildMenuTest(unittest.TestCase):
             self.assertIn('VERMEER_DEBUG_SU=0', plain)
             self.assertIn(f'OUT_DIR={ROOT}/out/{mode}', plain)
 
-    def test_kasan_cmdline(self):
+    def test_firmware_and_kasan_cmdline(self):
         # Run the real merge and scripts/config without a ROM or cross compiler.
         for enabled, expected in [('1', ['kasan=on', 'kasan.mode=sync']),
                                   ('0', ['kasan=off'])]:
@@ -78,6 +78,8 @@ class BuildMenuTest(unittest.TestCase):
                 lines = (Path(tmp) / 'vermeer.requested').read_text().splitlines()
                 cmd = next(line for line in lines if line.startswith('CONFIG_CMDLINE='))
                 args = cmd.split('"')[1].split()
+                self.assertEqual([a for a in args if a.startswith('firmware_class.path=')],
+                                 ['firmware_class.path=/odm/firmware,/vendor/firmware'])
                 self.assertEqual([a for a in args if a.startswith(('kasan=', 'kasan.'))],
                                  expected)
 

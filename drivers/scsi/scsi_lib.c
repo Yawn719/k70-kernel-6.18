@@ -10,6 +10,7 @@
  */
 
 #include <linux/bio.h>
+#include <linux/soc/qcom/vermeer_uevent.h>
 #include <linux/bitops.h>
 #include <linux/blkdev.h>
 #include <linux/completion.h>
@@ -2697,7 +2698,7 @@ void sdev_evt_send(struct scsi_device *sdev, struct scsi_event *evt)
 
 	spin_lock_irqsave(&sdev->list_lock, flags);
 	list_add_tail(&evt->node, &sdev->event_list);
-	queue_work(system_freezable_wq, &sdev->event_work);
+	vermeer_schedule_uevent(&sdev->event_work);
 	spin_unlock_irqrestore(&sdev->list_lock, flags);
 }
 EXPORT_SYMBOL_GPL(sdev_evt_send);

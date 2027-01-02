@@ -2,7 +2,20 @@
 
 [中文构建指南](README.zh-CN.md) · [Board modules and HALs](vendor/xiaomi/vermeer/README.zh-CN.md) · [History](HISTORY.zh-CN.md) · [Maintenance rules](AGENTS.md)
 
-This tree targets the Redmi K70 (Vermeer, Snapdragon 8 Gen 2 / SM8550). It uses [ACK 6.18.70](https://android.googlesource.com/kernel/common/+/8591b9b10dc02509971fa67932853ada7342e29a), 4 KiB pages and Android 17 KMI generation 6. The reference input is the full China OTA for **OS4.0.2.0.XNKCNXM**. Match the ROM, firmware and active slot before testing.
+This tree targets the Redmi K70 (Vermeer, Snapdragon 8 Gen 2 / SM8550). It uses [ACK android17-6.18-lts @ 9a2b741e3933](https://android.googlesource.com/kernel/common/+/9a2b741e393318774a1b39b2dbc293e0415e9219), 4 KiB pages and Android 17 KMI generation 6. The reference input is the full China OTA for **OS4.0.2.0.XNKCNXM**. Match the ROM, firmware and active slot before testing.
+
+## Compare against ACK
+
+The [LTS branch](https://android.googlesource.com/kernel/common/+/refs/heads/android17-6.18-lts) moves. The pinned snapshot still reports 6.18.70 and includes changes toward 6.18.71. Run `make -f build.mk check-vermeer` first. The published snapshot has the same tree as the linked commit.
+
+```bash
+ACK=ec47b3fc43412c3b70cda649d2e5b2d3fde1439b
+git diff --stat "$ACK" --
+git diff --diff-filter=M "$ACK" -- drivers kernel fs include
+git ls-files --others --exclude-standard
+```
+
+Keep board policy in [the platform directory](drivers/platform/xiaomi/vermeer/). Use Android vendor hooks for supported decisions and existing tracepoints for observation. See the [maintenance rules](AGENTS.md) for callback lifetime and board-off checks.
 
 ## Build and verify
 
@@ -48,4 +61,4 @@ For recovery installation read the [AnyKernel3 guide](vendor/xiaomi/vermeer/anyk
 
 Start with [AGENTS.md](AGENTS.md). The [ten board fragments](arch/arm64/configs/vermeer/) extend [gki_defconfig](arch/arm64/configs/gki_defconfig). Keep device policy in [platform drivers](drivers/platform/xiaomi/vermeer/) and packaging in [board build files](vendor/xiaomi/vermeer/build/). The root Makefile remains the upstream Kbuild entry point.
 
-For upstream work see [ACK patch requirements](https://android.googlesource.com/kernel/common/+/8591b9b10dc02509971fa67932853ada7342e29a/README.md) and [Linux submission guidelines](Documentation/process/submitting-patches.rst). See [COPYING](COPYING) and individual source licenses.
+For upstream work see [ACK patch requirements](https://android.googlesource.com/kernel/common/+/9a2b741e393318774a1b39b2dbc293e0415e9219/README.md) and [Linux submission guidelines](Documentation/process/submitting-patches.rst). See [COPYING](COPYING) and individual source licenses.

@@ -12,8 +12,17 @@
 ## 先确认问题与基线
 
 1. 检查 `git status -sb`、`git diff` 和 `git diff --cached`。区分已有工作与本次变更，按路径暂存。保留用户修改、原始日志和可恢复的版本。未经明确授权，不覆盖已有提交、不推送或强推。
-2. 使用 [ACK 6.18.70](https://android.googlesource.com/kernel/common/+/8591b9b10dc02509971fa67932853ada7342e29a) 对照实际修改。发布分支使用压缩快照提交 `5286e61c8c8e87c6ba1116c7b70bfe55185b71e4`（ACK 完整历史压缩为 `squash ACK history up to android17-6.18-70`，旧根提交 `89a55ea1297392059a1e93c2c92aa19cb8edb4c2` 对应 6.18.68），两者的 Git 树均为 `5b5ecc4ae439bc2a49cdcebcc586d317bd661ec8`。按中文指南第 5 节验证基线后，用 `git diff <基线> -- <路径>` 包含未提交差异。升级时在独立分支重放并比较文件树和生效配置，同步更新文档和 `check_tree.py` 中的上游提交、压缩提交和树哈希。
+2. 使用 [ACK android17-6.18-lts @ 9a2b741e3933](https://android.googlesource.com/kernel/common/+/9a2b741e393318774a1b39b2dbc293e0415e9219) 对照实际修改。发布分支使用压缩快照提交 `ec47b3fc43412c3b70cda649d2e5b2d3fde1439b`，两者的 Git 树均为 `0467591cee4abc2fdb4f37422b1cf014243ed2f4`。按中文指南第 5 节验证基线后，用 `git diff <基线> -- <路径>` 包含未提交差异。升级时在独立分支重放并比较文件树和生效配置，同步更新文档和 `check_tree.py` 中的上游提交、压缩提交和树哈希。
 3. 根据复现条件、首个错误和对应代码定位问题。核对 ROM 版本、构建模式、`OUT_DIR/.config`、内核版本和模块来源。历史实机记录只对应当时的镜像。缺少证据时标明假设，先做能独立完成的检查。
+
+## 跟踪 LTS 与缩小公共差异
+
+1. 跟踪 [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/refs/heads/android17-6.18-lts)。升级前用 `git ls-remote` 核实分支，再获取对象并固定完整提交和树哈希。记录 Makefile 版本及 KMI，合入中的快照不能标为下一正式版。日常检查只读本地固定对象。
+2. 在独立分支保留原 HEAD。分别用 `git diff --no-renames --name-status` 列出旧基线到新基线、旧基线到工作树的路径，另查 `git ls-files --others --exclude-standard`。核对新增、删除、重命名和模式变化。仅上游修改的路径直接保留新树，重叠路径以新接口、锁序和引用所有权为准移植板级差异，逐处复核自动合并结果。
+3. 压缩快照必须直接引用固定 ACK 树，保留上轮快照为父提交，合入后确认祖先关系。用 `git diff <新基线> --` 回查全树，并对照升级前的配置请求、生效项及模块符号。同步维护本文件、根目录中英文指南、板级和工具 README、历史及检查常量。保留上游和第三方原始说明。
+4. 迁移前查 `include/trace/hooks/`、`include/trace/events/` 及驱动本地事件的定义和实际调用点。记录输入、可写返回值、失败分支、注册阶段及最后一次使用。只读观察优先使用已有 tracepoint，决策只能用明确允许修改对应参数的 Android hook 或原生回调。不得从不完整的事件反推对象身份。
+5. 回调不得保存短生命周期指针，在原子上下文不得睡眠。检查重复注册、部分失败回滚和卸载同步。限时观察结束后注销并在允许睡眠处同步，受限 hook 按实际注销能力安排生命周期。缺少等价接口时在公共路径保留最小调用并说明原因，关闭板级或调试配置时验证行为及符号依赖。
+6. 用 `git diff --check` 和 `git diff --cached --check` 核对补丁。新增公共对象同步扩展 `check_board_off.sh` 或单独补编。报告基线、冲突处理、仍需保留的公共差异、构建模式及未验证项。
 
 ## 让板级逻辑留在板级目录
 

@@ -7,16 +7,16 @@ import sys
 from config import read
 
 ROOT = Path(__file__).resolve().parents[4]
-BASE = '8591b9b10dc02509971fa67932853ada7342e29a'
+BASE = '9a2b741e393318774a1b39b2dbc293e0415e9219'
 # ACK history is compressed into a snapshot commit on the published branch.
-SQUASH = '5286e61c8c8e87c6ba1116c7b70bfe55185b71e4'
-ACK_TREE = '5b5ecc4ae439bc2a49cdcebcc586d317bd661ec8'
+SQUASH = 'ec47b3fc43412c3b70cda649d2e5b2d3fde1439b'
+ACK_TREE = '0467591cee4abc2fdb4f37422b1cf014243ed2f4'
 SHARED = ('Makefile', 'BUILD.bazel', 'arch/arm64/configs/gki_defconfig', 'init/main.c',
           'init/Kconfig.gki', 'gki/aarch64/symbols', 'drivers/pci/probe.c', 'fs/namei.c',
           'fs/open.c', 'fs/exec.c', 'fs/read_write.c', 'kernel/exit.c', 'kernel/reboot.c',
           'kernel/seccomp.c', 'security/selinux/hooks.c', 'net/unix/af_unix.c',
           'fs/pstore/inode.c', 'drivers/block/brd.c', 'drivers/md/dm-ioctl.c',
-          'include/trace/hooks/vendor_hooks.h')
+          'include/trace/hooks', 'drivers/base/firmware_loader/main.c')
 
 
 def check_shared_paths(root):
@@ -53,10 +53,18 @@ def check(fragments):
     rules = (ROOT / 'AGENTS.md').read_text()
     if any(value not in rules for value in (BASE, SQUASH, ACK_TREE, 'check-vermeer')):
         raise SystemExit('Update the ACK base and validation instructions in AGENTS.md')
+    for guide in ('README', 'README.md', 'README.zh-CN.md',
+                  'vendor/xiaomi/vermeer/README.zh-CN.md', 'tools/erofs/README.md',
+                  'vendor/xiaomi/vermeer/anykernel/README.md',
+                  'vendor/xiaomi/vermeer/hal/turnip/README.zh-CN.md',
+                  'vendor/xiaomi/vermeer/scripts/README.zh-CN.md',
+                  'vendor/xiaomi/vermeer/scripts/native/README.md'):
+        contents = (ROOT / guide).read_text()
+        if BASE not in contents or 'AGENTS.md' not in contents:
+            raise SystemExit(f'Update ACK revision and AGENTS.md link in {guide}')
     for entry in ('CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md',
                   '.cursor/rules/vermeer.mdc', '.windsurf/rules/vermeer.md',
-                  'README', 'README.md', 'README.zh-CN.md', 'HISTORY.zh-CN.md',
-                  'vendor/xiaomi/vermeer/README.zh-CN.md', 'tools/erofs/README.md',
+                  'HISTORY.zh-CN.md',
                   'vendor/xiaomi/vermeer/modules/media/mmrm/test/README.txt'):
         if 'AGENTS.md' not in (ROOT / entry).read_text():
             raise SystemExit(f'{entry} does not reference AGENTS.md')

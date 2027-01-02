@@ -18,6 +18,9 @@ if grep -E '^CONFIG_(.*VERMEER.*|CPU_FREQ_(DEFAULT_)?GOV_WALT|GOODIX_FOD|QCOM_SM
     exit 1
 fi
 objects=(
+    lib/kobject_uevent.o
+    drivers/misc/fastrpc.o drivers/firmware/qcom/qcom_scm-smc.o
+    drivers/scsi/{scsi_error,scsi_lib}.o drivers/usb/gadget/android_configfs_uevent.o
     drivers/bus/mhi/host/{init,main,pm,boot}.o net/qrtr/mhi.o
     arch/arm64/gunyah/gunyah_hypercall.o drivers/virt/gunyah/{rsc_mgr,rsc_mgr_rpc}.o
     arch/arm64/kernel/setup.o fs/namespace.o kernel/time/alarmtimer.o drivers/phy/qualcomm/phy-qcom-qmp-pcie.o fs/timerfd.o drivers/base/power/wakeup.o drivers/power/sequencing/pwrseq-qcom-wcn.o kernel/sys.o
@@ -50,7 +53,7 @@ objects=(
 )
 make -s O="$tmp" ARCH=arm64 LLVM=1 "${objects[@]}"
 llvm-nm -A -u "${objects[@]/#/$tmp/}" > "$tmp/imports"
-if grep -E '[[:space:]]U (vermeer_|k70_dmabuf_)' "$tmp/imports"; then
+if grep -E '[[:space:]]U (vermeer_|k70_dmabuf_|k70_trace_suspend_uevent|__tracepoint_vermeer_)' "$tmp/imports"; then
     echo 'Shared objects reference a Vermeer driver while the board is disabled' >&2
     exit 1
 fi

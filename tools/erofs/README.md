@@ -1,5 +1,9 @@
 # EROFS tools for Vermeer
 
+[ACK android17-6.18-lts @ 9a2b741e3933](https://android.googlesource.com/kernel/common/+/9a2b741e393318774a1b39b2dbc293e0415e9219) · [AGENTS.md](../../AGENTS.md)
+
+Record the host tool version separately from the kernel revision. Verify the generated overlay with the same ROM and build options.
+
 The [board build](../../vendor/xiaomi/vermeer/build/toolchain.mk) uses the bundled prefix when available. To choose another prefix set `EROFS_TOOLS=/path/to/prefix` with a `bin/` directory and optional `lib/`. The build appends bin to PATH and prepends lib to LD_LIBRARY_PATH. Check for earlier system executables when comparing tool versions.
 
 ## Host requirements

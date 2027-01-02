@@ -28,6 +28,7 @@
 #include <linux/delay.h>
 #include <linux/jiffies.h>
 #include <linux/soc/qcom/vermeer_block.h>
+#include <linux/soc/qcom/vermeer_uevent.h>
 
 #include <scsi/scsi.h>
 #include <scsi/scsi_cmnd.h>
@@ -535,7 +536,7 @@ static void scsi_report_sense(struct scsi_cmnd *scmd,
 
 	if (evt_type != SDEV_EVT_MAXBITS) {
 		set_bit(evt_type, sdev->pending_events);
-		queue_work(system_freezable_wq, &sdev->event_work);
+		vermeer_schedule_uevent(&sdev->event_work);
 	}
 }
 

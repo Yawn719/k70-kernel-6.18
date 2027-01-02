@@ -2,7 +2,7 @@
 
 [English](README.md) · [维护规则](AGENTS.md) · [变更历史](HISTORY.zh-CN.md) · [外部模块与 HAL](vendor/xiaomi/vermeer/README.zh-CN.md) · [板级配置](arch/arm64/configs/vermeer/) · [平台驱动](drivers/platform/xiaomi/vermeer/)
 
-本仓库为 Redmi K70（SM8550，Kalama）提供 Android 17 的 4 KiB 内核和配套厂商覆盖层。基线为 [ACK 6.18.70](https://android.googlesource.com/kernel/common/+/8591b9b10dc02509971fa67932853ada7342e29a)，KMI 代数 6。参考输入为国行官方全量 OTA `OS4.0.2.0.XNKCNXM`。
+本仓库为 Redmi K70（SM8550，Kalama）提供 Android 17 的 4 KiB 内核和配套厂商覆盖层。基线为 [ACK android17-6.18-lts @ 9a2b741e3933](https://android.googlesource.com/kernel/common/+/9a2b741e393318774a1b39b2dbc293e0415e9219)，KMI 代数 6。参考输入为国行官方全量 OTA `OS4.0.2.0.XNKCNXM`。
 
 **先核对 ROM、目标槽和备份。** 每轮构建的三份启动镜像、模块与系统必须匹配。主机校验覆盖布局与内容，启动、解密、OTA 合并和功耗需分别实测。
 
@@ -192,13 +192,21 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 
 此支持只覆盖内核能力和 ABI 兼容性。完整镜像仍需按本指南使用同一 ROM 构建并运行 `verify-boot`、`verify-modules`。刷入后在 Droidspaces 的「设置 → 要求 → 检查要求」确认运行时探测结果。未进行实机刷写或容器启动回归，不能据此证明网络隔离、挂载和发行版用户空间均已工作。
 
-[基线检查](vendor/xiaomi/vermeer/scripts/check_tree.py) 接受 ACK 6.18.70 原始提交或本仓库的压缩快照提交。两者必须匹配同一个固定源码树，所选提交必须是当前分支的祖先。浅克隆缺少基线时先补全当前分支历史。发布分支可直接使用以下命令查看差异，包含本地修改。
+### 固定 LTS 比对点
+
+[跟踪分支](https://android.googlesource.com/kernel/common/+/refs/heads/android17-6.18-lts) 会继续移动。当前快照的 Makefile 仍报告 6.18.70，已包含部分面向 6.18.71 的修复。日常检查无需联网。
+
+[基线检查](vendor/xiaomi/vermeer/scripts/check_tree.py) 接受 `9a2b741e3933` 原始提交或本仓库的压缩快照提交。两者必须匹配同一个固定源码树，所选提交必须是当前分支的祖先。浅克隆缺少基线时先补全当前分支历史。发布分支可直接使用以下命令查看差异，包含本地修改。
 
 ```bash
 make -f build.mk check-vermeer
-ACK=5286e61c8c8e87c6ba1116c7b70bfe55185b71e4
-git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiaomi/vermeer
+ACK=ec47b3fc43412c3b70cda649d2e5b2d3fde1439b
+git diff --stat "$ACK" --
+git diff --name-status --diff-filter=M "$ACK" --
+git ls-files --others --exclude-standard
 ```
+
+完整差异包含已暂存和未暂存的跟踪文件。最后一条单列未跟踪文件。优先检查已有 ACK 文件的行为变化，再核对新增驱动和配置。启动日志通过 `scm_smc_done` 收集早期 ICE 和 PIL 状态，注册前的调用不在摘要中。调试版的 `vermeer_uevent_tp` 在广播前同步采集挂起期事件，`K70UEV` 最多打印 32 条，遇到非挂起期事件后清零。普通版不注册该回调。挂载回调仍需允许睡眠，唤醒源跟踪仍需实例 ID，不能只按名称归因。
 
 [config.mk](vendor/xiaomi/vermeer/build/config.mk) 从原版 [gki_defconfig](arch/arm64/configs/gki_defconfig) 开始，只合并下表列出的 [十个片段](arch/arm64/configs/vermeer/)。[config.py](vendor/xiaomi/vermeer/scripts/config.py) 拒绝片段间的重复设置，并检查 `olddefconfig` 是否兑现请求。排查时比较 `OUT_DIR/vermeer.requested` 与 `OUT_DIR/.config`。调试、启动布局和 DDK 参数由构建模式决定。
 
@@ -214,6 +222,8 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | `audio.config` | LPASS、SoundWire、WCD938x、AW88261 和声卡 |
 | `media.config` | DRM、N11 面板、GPU、DMA-BUF、CAMSS 和相机传感器 |
 | `droidspace.config` | 容器命名空间、IPC、虚拟网络及 netfilter 扩展 |
+
+早期 Adreno 固件通过 `board.config` 的 `firmware_class.path=/odm/firmware,/vendor/firmware` 交给 ACK 自带的参数回调。依次查找签名 ZAP、SQE 和 GMU 所需文件。若加载失败，核对生效命令行、`/sys/module/firmware_class/parameters/path` 和挂载时序。后续同名启动参数或用户态写入可能覆盖搜索路径。
 
 设备专用选项集中在 [平台 Kconfig](drivers/platform/xiaomi/vermeer/Kconfig)。电池和 NFC 各有独立开关。C 版 ashmem 与 WALT 受板级配置约束。默认 `GKI_DDK_COMPAT=1` 使用 `6.18.70-android17-6-4k-vermeer-<构建号>`，编译开启硬件标签 KASAN 和 KCFI 整数归一化；运行时 KASAN 由构建模式决定，默认调试版内置命令行附加 `kasan=on kasan.mode=sync`，普通版附加 `kasan=off`，ABL 传入的 `kasan=*` 参数会被 `boot.c` 过滤。默认 `LOG_BUF_SHIFT=21`，增大日志环可能超出 boot 大小限制。`GKI_DDK_COMPAT=0` 沿用旧覆盖层和历史版本后缀，跳过发布模块重建，不能用于验证本轮 22 个模块的兼容性。
 
@@ -343,7 +353,7 @@ Vermeer 调试版在 s2idle 的 suspend_late 被动采样睡眠计数与 CDSP �
 
 启用 `CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT=y` 时同时接入 `cdsprmglink-apps-dsp`。调试版的 `K70CDSPRM` 中 feature=12 表示协议版本，feature=2 的 value=1/2 表示请求或撤销 CPU 延迟限制。该限制与 DDR 带宽投票分开记录。
 
-挂起边界的 `K70CDSPRPC` 在 ret=0 时有效。waiting 是仍待回包的兼容请求数，clients 是对应会话位图（位 0 对应会话 1），release 是其中释放进程的请求数，first 是按上下文编号遇到的首个请求的 handle/sc。监听线程长期等待反向调用属于正常情况。关闭设备时可查 `K70CDSPRelease` 的释放返回值 ret、遗留请求总数 pending 和其中仍待回包的数量 waiting。日志有限流，释放成功也不能单独证明固件已撤票。
+挂起边界的 `K70CDSPRPC` 在 ret=0 时有效。waiting 是仍待回包的兼容请求数，clients 是对应会话位图（位 0 对应会话 1），release 是其中释放进程的请求数，first 是按上下文编号遇到的首个请求的 handle/sc。监听线程长期等待反向调用属于正常情况。关闭设备时查 `vermeer-adsprpc: CDSP release failed`，并结合挂起前后的 waiting 判断是否仍有未完成调用。日志有限流，释放成功也不能单独证明固件已撤票。
 
 调试版按相同的 `seq` 和 `phase=late/early` 对照 `K70CDSPSleep`、`K70CDSPVote` 和 `K70CDSPPM`。若 entered 大于 exited，CDSP 正处于睡眠投票区间，比较驻留时间时需将 now 减 entered 加到 ticks 上。Q6 的 ab、ib 为原始字节带宽值，不能直接与 BCM 的 14 位编码比较。latency_raw 是原始延迟字段，Q6 的零值表示未请求限制。active 按固件五个保护域槽位列出客户端数量。缺失或 err 表示无法取得该项，不能按零票处理。两次边界采样都不代表睡眠全过程。
 
