@@ -12,6 +12,7 @@
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/of.h>
 
 #define VFB_PA		0xb8000000UL
 #define VFB_REGION_SIZE	0x2b00000UL
@@ -103,6 +104,9 @@ static struct console vfb_console = {
 
 static int __init vfb_init(void)
 {
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return -ENODEV;
+
 	vfb_base = ioremap(VFB_PA, VFB_REGION_SIZE);
 	if (!vfb_base)
 		return -ENOMEM;

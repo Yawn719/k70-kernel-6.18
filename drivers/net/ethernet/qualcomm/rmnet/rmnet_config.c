@@ -13,58 +13,14 @@
 #include "rmnet_vnd.h"
 #include "rmnet_private.h"
 #include "rmnet_map.h"
+#include "../../../../platform/xiaomi/vermeer/rmnet-link.h"
 
 /* Local Definitions and Declarations */
 
-/* Stock Qualcomm rmnet_core.ko vendor RTNL attributes (attrs 3..5) */
-#define IFLA_RMNET_VENDOR_QMI_FLOW	3
-#define IFLA_RMNET_VENDOR_UL_AGG	4
-#define IFLA_RMNET_VENDOR_LL_MODE	5
-#define IFLA_RMNET_VENDOR_MAX		5
-
-struct rmnet_vendor_ul_agg {
-	u16 size;
-	u8 count;
-	u8 features;
-	u32 time_ns;
-} __packed;
-
-static const struct nla_policy rmnet_policy[IFLA_RMNET_VENDOR_MAX + 1] = {
-	[IFLA_RMNET_MUX_ID]		= { .type = NLA_U16 },
-	[IFLA_RMNET_FLAGS]		= { .len = sizeof(struct ifla_rmnet_flags) },
-	[IFLA_RMNET_VENDOR_QMI_FLOW]	= { .type = NLA_UNSPEC },
-	[IFLA_RMNET_VENDOR_UL_AGG]	= { .len = sizeof(struct rmnet_vendor_ul_agg) },
-	[IFLA_RMNET_VENDOR_LL_MODE]	= { .type = NLA_U8 },
+static const struct nla_policy rmnet_policy[IFLA_RMNET_MAX + 1] = {
+	[IFLA_RMNET_MUX_ID]	= { .type = NLA_U16 },
+	[IFLA_RMNET_FLAGS]	= { .len = sizeof(struct ifla_rmnet_flags) },
 };
-
-/* Translate QTI downstream IFLA_RMNET_FLAGS bit layout to mainline flags.
- * Downstream QTI rmnet_core.ko/netmgrd uses bit 5 for ingress coalescing,
- * bit 6 for EGRESS_MAP_CKSUMV5 (mainline uses bit 5), bit 7 for ingress v5
- * / ULSO, and bits 26..31 for DL marker & UL aggregation, and librmnetctl
- * sends mask == flags to replace port->data_format.
- */
-static u32 rmnet_apply_flags(u32 cur_format, const struct ifla_rmnet_flags *f)
-{
-	u32 raw = f->flags & f->mask;
-	u32 out;
-
-	if (raw & (BIT(6) | BIT(7) | 0xFC000000U)) {
-		out = raw & (RMNET_FLAGS_INGRESS_DEAGGREGATION |
-			     RMNET_FLAGS_INGRESS_MAP_COMMANDS |
-			     RMNET_FLAGS_INGRESS_MAP_CKSUMV4 |
-			     RMNET_FLAGS_EGRESS_MAP_CKSUMV4);
-		if (raw & (BIT(4) | BIT(5) | BIT(7)))
-			out |= RMNET_FLAGS_INGRESS_MAP_CKSUMV5;
-		if (raw & BIT(6))
-			out |= RMNET_FLAGS_EGRESS_MAP_CKSUMV5;
-		return out;
-	}
-
-	out = cur_format;
-	out &= ~f->mask;
-	out |= raw;
-	return out;
-}
 
 static int rmnet_is_real_dev_registered(const struct net_device *real_dev)
 {
@@ -188,6 +144,7 @@ static int rmnet_newlink(struct net_device *dev,
 		return -ENODEV;
 	}
 
+	/* The Vermeer changelink ABI permits flag-only updates. */
 	if (!data || !data[IFLA_RMNET_MUX_ID]) {
 		NL_SET_ERR_MSG_MOD(extack, "MUX ID not specified");
 		return -EINVAL;
@@ -222,7 +179,7 @@ static int rmnet_newlink(struct net_device *dev,
 
 		flags = nla_data(data[IFLA_RMNET_FLAGS]);
 		data_format = rmnet_apply_flags(data_format, flags);
-	} else if (port->nr_rmnet_devs > 1) {
+	} else if (rmnet_link_ops.policy == vermeer_rmnet_policy && port->nr_rmnet_devs > 1) {
 		data_format = port->data_format;
 	}
 
@@ -295,6 +252,8 @@ static void rmnet_force_unassociate_device(struct net_device *real_dev)
 		}
 		rmnet_unregister_real_device(real_dev);
 		unregister_netdevice_many(&list);
+	} else {
+		rmnet_unregister_bridge(port);
 	}
 }
 
@@ -331,17 +290,15 @@ static int rmnet_rtnl_validate(struct nlattr *tb[], struct nlattr *data[],
 {
 	u16 mux_id;
 
-	if (!data) {
-		NL_SET_ERR_MSG_MOD(extack, "RMNET data not specified");
+	if (!data || !data[IFLA_RMNET_MUX_ID]) {
+		NL_SET_ERR_MSG_MOD(extack, "MUX ID not specified");
 		return -EINVAL;
 	}
 
-	if (data[IFLA_RMNET_MUX_ID]) {
-		mux_id = nla_get_u16(data[IFLA_RMNET_MUX_ID]);
-		if (mux_id > (RMNET_MAX_LOGICAL_EP - 1)) {
-			NL_SET_ERR_MSG_MOD(extack, "invalid MUX ID");
-			return -ERANGE;
-		}
+	mux_id = nla_get_u16(data[IFLA_RMNET_MUX_ID]);
+	if (mux_id > (RMNET_MAX_LOGICAL_EP - 1)) {
+		NL_SET_ERR_MSG_MOD(extack, "invalid MUX ID");
+		return -ERANGE;
 	}
 
 	return 0;
@@ -449,7 +406,7 @@ nla_put_failure:
 
 struct rtnl_link_ops rmnet_link_ops __read_mostly = {
 	.kind		= "rmnet",
-	.maxtype	= IFLA_RMNET_VENDOR_MAX,
+	.maxtype	= IFLA_RMNET_MAX,
 	.priv_size	= sizeof(struct rmnet_priv),
 	.setup		= rmnet_vnd_setup,
 	.validate	= rmnet_rtnl_validate,
@@ -552,6 +509,7 @@ static int __init rmnet_init(void)
 {
 	int rc;
 
+	vermeer_rmnet_init(&rmnet_link_ops);
 	rc = register_netdevice_notifier(&rmnet_dev_notifier);
 	if (rc != 0)
 		return rc;

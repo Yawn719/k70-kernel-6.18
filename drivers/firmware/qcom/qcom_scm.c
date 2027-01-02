@@ -1398,17 +1398,14 @@ bool qcom_scm_has_wrapped_key_v0_support(void)
 {
 	bool a, b, c;
 
-	if (!__scm) {
-		pr_info("K70ICE: scm_v0_avail __scm=NULL\n");
+	if (!__scm)
 		return false;
-	}
 	a = __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
 					 QCOM_SCM_ES_DERIVE_SW_SECRET);
 	b = __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
 					 QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2);
 	c = __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_ES,
 					 QCOM_SCM_ES_CLEAR_ICE_KEY);
-	pr_info("K70ICE: scm_v0_avail derive=%d set_v2=%d clear=%d\n", a, b, c);
 	vermeer_ice_note("scm_v0(d=%d,s=%d,c=%d); ", a, b, c);
 	return a && b && c;
 }
@@ -2591,13 +2588,11 @@ int qcom_scm_wait_for_wq_completion(struct device *dev, u32 wq_ctx)
 	if (IS_ERR(wq))
 		return PTR_ERR(wq);
 
-	dev_info(scm->dev, "WAITQ sleep enter wq_ctx=%u\n", wq_ctx);
 	if (!wait_for_completion_timeout(wq, QCOM_SCM_WAITQ_TIMEOUT)) {
 		reinit_completion(wq);
 		dev_err(scm->dev, "WAITQ completion timeout for wq_ctx=%u\n", wq_ctx);
 		return -ETIMEDOUT;
 	}
-	dev_info(scm->dev, "WAITQ woken wq_ctx=%u\n", wq_ctx);
 
 	return 0;
 }
@@ -2637,8 +2632,6 @@ static irqreturn_t qcom_scm_irq_handler(int irq, void *data)
 			goto out;
 		}
 
-		dev_info(scm->dev, "qcom-scm WAITQ irq wake wq_ctx=%u flags=%u more=%u\n",
-			 wq_ctx, flags, more_pending);
 		ret = qcom_scm_waitq_wakeup(scm, wq_ctx, flags);
 		if (ret) {
 			dev_err(scm->dev, "qcom-scm WAITQ wakeup failed wq_ctx=%u ret=%d\n", wq_ctx, ret);
@@ -2784,8 +2777,6 @@ static int qcom_scm_probe(struct platform_device *pdev)
 		if (ret < 0)
 			return dev_err_probe(scm->dev, ret,
 					     "Failed to request qcom-scm irq\n");
-		dev_info(scm->dev, "qcom-scm waitq IRQ %d registered (wq_cnt=%u, idr dynamic wq)\n",
-			 irq, scm->wq_cnt);
 	}
 
 	/*

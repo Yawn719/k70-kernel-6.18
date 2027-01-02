@@ -118,3 +118,4 @@ endif
 ifeq ($(CONFIG_QCOM_IPA)$(CONFIG_RMNET),yy)
 obj-y += ipa.o
 endif
+obj-$(CONFIG_VERMEER_EARLY_FB) += vermeer_earlyfb.o

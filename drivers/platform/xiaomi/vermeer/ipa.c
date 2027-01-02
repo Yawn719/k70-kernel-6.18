@@ -15,6 +15,7 @@
 #include <net/rtnetlink.h>
 
 #include "ipa.h"
+#include "rmnet-abi.h"
 #include "../../../net/ethernet/qualcomm/rmnet/rmnet_config.h"
 
 #define IPA_RMNET_DATA_FORMAT	(RMNET_FLAGS_INGRESS_DEAGGREGATION | \
@@ -34,39 +35,6 @@ static u32 ipa_modem_data_format(struct net_device *netdev)
 }
 
 /* Downstream QTI RMNET_IOCTL ABI compatibility for stock netmgrd on rmnet_ipa0 */
-#define RMNET_IOCTL_SET_LLP_ETHERNET		0x89F1
-#define RMNET_IOCTL_SET_LLP_IP			0x89F2
-#define RMNET_IOCTL_GET_LLP			0x89F3
-#define RMNET_IOCTL_SET_QOS_ENABLE		0x89F4
-#define RMNET_IOCTL_SET_QOS_DISABLE		0x89F5
-#define RMNET_IOCTL_GET_QOS			0x89F6
-#define RMNET_IOCTL_GET_OPMODE			0x89F7
-#define RMNET_IOCTL_OPEN			0x89F8
-#define RMNET_IOCTL_CLOSE			0x89F9
-#define RMNET_IOCTL_FLOW_ENABLE			0x89FA
-#define RMNET_IOCTL_FLOW_DISABLE		0x89FB
-#define RMNET_IOCTL_FLOW_SET_HNDL		0x89FC
-#define RMNET_IOCTL_EXTENDED			0x89FD
-#define RMNET_IOCTL_EXTENDED_V2			0x89FE
-
-#define RMNET_IOCTL_EXT_GET_SUPPORTED_FEATURES	0x0000
-#define RMNET_IOCTL_EXT_SET_MRU			0x0001
-#define RMNET_IOCTL_EXT_GET_MRU			0x0002
-#define RMNET_IOCTL_EXT_GET_EPID		0x0003
-#define RMNET_IOCTL_EXT_GET_DRIVER_NAME		0x0004
-#define RMNET_IOCTL_EXT_ADD_MUX_CHANNEL		0x0005
-#define RMNET_IOCTL_EXT_SET_EGRESS_DATA_FORMAT	0x0006
-#define RMNET_IOCTL_EXT_SET_INGRESS_DATA_FORMAT	0x0007
-#define RMNET_IOCTL_EXT_GET_EP_PAIR		0x0010
-#define RMNET_IOCTL_EXT_SET_SLEEP_STATE		0x0014
-#define RMNET_IOCTL_EXT_SET_XLAT_DEV_INFO	0x0015
-#define RMNET_IOCTL_EXT_GET_SG_SUPPORT		0x0017
-#define RMNET_IOCTL_EXT_SET_OFFLOAD		0x0018
-#define RMNET_IOCTL_EXT_GET_MTU			0x0019
-#define RMNET_IOCTL_EXT_SET_MTU			0x0020
-#define RMNET_IOCTL_EXT_GET_EPID_LL		0x0021
-#define RMNET_IOCTL_EXT_GET_EP_PAIR_LL		0x0022
-
 #define RMNET_IOCTL_SET_EGRESS_DATA_FORMAT_V2	0x0000
 #define RMNET_IOCTL_SET_INGRESS_DATA_FORMAT_V2	0x0001
 
@@ -82,23 +50,6 @@ static u32 ipa_modem_data_format(struct net_device *netdev)
 
 #define IPA_PIPE_SETUP_SUCCESS			0x0000
 #define IPA_PIPE_SETUP_FAILURE			0x0001
-
-struct ipa_rmnet_ioctl_ext {
-	u32 extended_ioctl;
-	union {
-		u32 data;
-		char if_name[16];
-		struct {
-			u32 consumer_pipe_num;
-			u32 producer_pipe_num;
-		} ep_pair;
-		struct {
-			u32 flags;
-			u8 mux_id;
-		} offload_params;
-		u8 raw[20];
-	} u;
-};
 
 struct ipa_rmnet_ioctl_ext_v2 {
 	u64 ioctl_ptr;

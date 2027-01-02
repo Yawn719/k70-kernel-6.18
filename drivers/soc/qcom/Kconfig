@@ -209,13 +209,6 @@ config QCOM_SMP2P
 	  Say yes here to support the Qualcomm Shared Memory Point to Point
 	  protocol.
 
-config QCOM_SMP2P_SLEEPSTATE
-	tristate "Qualcomm SMP2P sleep state notifications"
-	depends on QCOM_SMP2P && PM_SLEEP
-	help
-	  Notify the sensor execution environment of AP suspend and resume
-	  over the dedicated SMP2P sleepstate entry and handle SEE events.
-
 config QCOM_SMSM
 	tristate "Qualcomm Shared Memory State Machine"
 	depends on MAILBOX
@@ -292,13 +285,6 @@ config QCOM_ICC_BWMON
 config QCOM_INLINE_CRYPTO_ENGINE
 	tristate
 	select QCOM_SCM
-
-config QCOM_TME_HWKM
-	tristate "Qualcomm SM8550 TME transport for HWKM"
-	depends on ARCH_QCOM && OF && QCOM_SMEM && QCOM_IPCC
-	help
-	  Support SM8550 transport-key broadcasts from the Qualcomm TME
-	  to the Inline Crypto Engine using the shared-memory QMP protocol.
 
 config QCOM_PBS
 	tristate "PBS trigger support for Qualcomm Technologies, Inc. PMICS"

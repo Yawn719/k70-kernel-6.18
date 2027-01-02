@@ -930,7 +930,6 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 	error = goodix_berlin_power_on(cd);
 	if (error) {
 		vermeer_ice_note("goodix(step=pwr,rc=%d); ", error);
-		pr_err("K70TOUCH: goodix power_on failed rc=%d\n", error);
 		dev_err(dev, "failed power on");
 		return error;
 	}
@@ -942,7 +941,6 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 	error = goodix_berlin_read_version(cd);
 	if (error) {
 		vermeer_ice_note("goodix(step=ver,rc=%d); ", error);
-		pr_err("K70TOUCH: goodix read_version failed rc=%d\n", error);
 		dev_err(dev, "failed to get version info");
 		return error;
 	}
@@ -950,7 +948,6 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 	error = goodix_berlin_get_ic_info(cd);
 	if (error) {
 		vermeer_ice_note("goodix(step=ic,rc=%d); ", error);
-		pr_err("K70TOUCH: goodix get_ic_info failed rc=%d\n", error);
 		dev_err(dev, "invalid ic info, abort");
 		return error;
 	}
@@ -966,27 +963,15 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 	error = goodix_berlin_input_dev_config(cd, id);
 	if (error) {
 		vermeer_ice_note("goodix(step=in,rc=%d); ", error);
-		pr_err("K70TOUCH: goodix input_dev_config failed rc=%d\n", error);
 		dev_err(dev, "failed set input device");
 		return error;
 	}
 
 	mutex_init(&cd->xt_lock);
-	if (vermeer_touch_modes(cd) &&
-	    of_property_count_u32_elems(dev->of_node, "goodix,touch-expert-array") ==
-		    ARRAY_SIZE(cd->expert) &&
-	    !of_property_read_u32_array(dev->of_node, "goodix,touch-expert-array",
-					cd->expert, ARRAY_SIZE(cd->expert))) {
-		cd->expert_valid = true;
-		for (int i = 0; i < ARRAY_SIZE(cd->expert); i++)
-			if (cd->expert[i] > 7)
-				cd->expert_valid = false;
-	}
 	error = devm_request_threaded_irq(dev, cd->irq, NULL, goodix_berlin_irq,
 					  IRQF_ONESHOT, "goodix-berlin", cd);
 	if (error) {
 		vermeer_ice_note("goodix(step=irq,rc=%d); ", error);
-		pr_err("K70TOUCH: goodix request_irq failed rc=%d\n", error);
 		dev_err(dev, "request threaded irq failed: %d\n", error);
 		return error;
 	}
@@ -998,7 +983,6 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 		vermeer_touch_init(cd);
 
 	vermeer_ice_note("goodix(pid=%.4s,rc=0); ", cd->fw_version.patch_pid);
-	pr_info("K70TOUCH: goodix probed pid=%.4s\n", cd->fw_version.patch_pid);
 	dev_dbg(dev, "Goodix Berlin %s Touchscreen Controller",
 		cd->fw_version.patch_pid);
 

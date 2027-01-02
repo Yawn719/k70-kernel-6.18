@@ -12,6 +12,7 @@
 #include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <media/vermeer-sensors.h>
+#include "../../../../platform/xiaomi/vermeer/camss.h"
 
 #include "camss.h"
 #include "camss-csid.h"
@@ -124,7 +125,9 @@ static void __csid_configure_rx(struct csid_device *csid,
 
 	writel(val, csid->base + CSID_CSI2_RX_CFG0);
 
-	val = CSI2_RX_CFG1_ECC_CORRECTION_EN | csid_rx_cfg1_extra;
+	val = CSI2_RX_CFG1_ECC_CORRECTION_EN;
+	if (vermeer_camss(csid->camss->dev))
+		val |= csid_rx_cfg1_extra;
 	if (vc > 3)
 		val |= CSI2_RX_CFG1_VC_MODE;
 	if (phy->bus_type == V4L2_MBUS_CSI2_CPHY) {
@@ -145,12 +148,6 @@ static void __csid_configure_rx(struct csid_device *csid,
 	if (phy->bus_type == V4L2_MBUS_CSI2_CPHY) {
 		/* Enable packet header capture for VC=0 DT=0x2B (LONG/SHORT/CPHY) */
 		writel(0x02B002B7, csid->base + 0x208);
-		pr_emerg("K70CAM: csid%u CPHY var=%d rx_cfg0=0x%08x rx_cfg1=0x%08x rdi0_cfg0=0x%08x rdi0_cfg1=0x%08x\n",
-			 csid->id, vermeer_get_cphy_variant(),
-			 readl(csid->base + CSID_CSI2_RX_CFG0),
-			 readl(csid->base + CSID_CSI2_RX_CFG1),
-			 readl(csid->base + CSID_RDI_CFG0(0)),
-			 readl(csid->base + CSID_RDI_CFG1(0)));
 	}
 }
 
@@ -218,12 +215,12 @@ static void __csid_configure_rdi_stream(struct csid_device *csid, u8 enable, u8 
 
 	val = RDI_CFG1_PACKING_FORMAT_MIPI;
 	val |= RDI_CFG1_PIX_STORE;
-	if (!csid_is_lite(csid) && !IS_CSID_690(csid))
+	if (vermeer_camss(csid->camss->dev) && !csid_is_lite(csid) && !IS_CSID_690(csid))
 		val |= BIT(3); /* FORMAT_MEASURE_EN */
 
 	writel(val, csid->base + CSID_RDI_CFG1(port));
 
-	if (!csid_is_lite(csid) && !IS_CSID_690(csid)) {
+	if (vermeer_camss(csid->camss->dev) && !csid_is_lite(csid) && !IS_CSID_690(csid)) {
 		/* Stock Titan 780 cam_ife_csid_ver2_start: RDI_CFG2 = 0x09 */
 		writel(0x09, csid->base + 0x514 + 0x100 * vc);
 		/* Enable format measurement for diagnostics (0x580 |= 0x0C) */

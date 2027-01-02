@@ -7,6 +7,7 @@
  * Copyright (c) 2015, The Linux Foundation. All rights reserved.
  * Copyright (C) 2015-2018 Linaro Ltd.
  */
+#include "../../../../platform/xiaomi/vermeer/camss.h"
 #include <linux/clk.h>
 #include <linux/interconnect.h>
 #include <linux/media-bus-format.h>
@@ -2610,8 +2611,8 @@ static const struct resources_icc icc_res_sm8550[] = {
 	},
 	{
 		.name = "hf_0_mnoc",
-		.icc_bw_tbl.avg = 4194304,
-		.icc_bw_tbl.peak = 8388608,
+		.icc_bw_tbl.avg = 2097152,
+		.icc_bw_tbl.peak = 2097152,
 	},
 };
 
@@ -3596,7 +3597,7 @@ static int camss_of_parse_endpoint_node(struct device *dev,
 	 * Most SoCs support both D-PHY and C-PHY standards.
 	 */
 	if (vep.bus_type != V4L2_MBUS_CSI2_DPHY &&
-	    vep.bus_type != V4L2_MBUS_CSI2_CPHY) {
+	    (vep.bus_type != V4L2_MBUS_CSI2_CPHY || !vermeer_camss(dev))) {
 		dev_err(dev, "Unsupported bus type %d\n", vep.bus_type);
 		return -EINVAL;
 	}
@@ -4513,9 +4514,10 @@ static int __maybe_unused camss_runtime_resume(struct device *dev)
 	int ret;
 
 	for (i = 0; i < camss->res->icc_path_num; i++) {
-		ret = icc_set_bw(camss->icc_path[i],
-				 icc_res[i].icc_bw_tbl.avg,
-				 icc_res[i].icc_bw_tbl.peak);
+		struct icc_bw_tbl bw = icc_res[i].icc_bw_tbl;
+
+		vermeer_camss_bw(dev, icc_res[i].name, &bw.avg, &bw.peak);
+		ret = icc_set_bw(camss->icc_path[i], bw.avg, bw.peak);
 		if (ret)
 			return ret;
 	}

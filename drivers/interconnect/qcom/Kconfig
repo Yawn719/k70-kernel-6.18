@@ -8,14 +8,6 @@ config INTERCONNECT_QCOM
 config INTERCONNECT_QCOM_BCM_VOTER
 	tristate
 
-config INTERCONNECT_QCOM_BCM_VOTER_VERMEER
-	tristate "Xiaomi Vermeer BCM sleep vote floors"
-	depends on XIAOMI_VERMEER && INTERCONNECT_QCOM_BCM_VOTER && QCOM_RPMH
-	help
-	  Keep minimum sleep votes on Vermeer and mark synthetic MC0 votes
-	  for RPMh. Build in for early votes or load bcm-voter-vermeer before
-	  the SM8550 interconnect providers.
-
 config INTERCONNECT_QCOM_GLYMUR
        tristate "Qualcomm GLYMUR interconnect driver"
        depends on INTERCONNECT_QCOM_RPMH_POSSIBLE

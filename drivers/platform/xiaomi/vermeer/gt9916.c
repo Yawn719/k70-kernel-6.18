@@ -594,6 +594,19 @@ void vermeer_touch_init(struct goodix_berlin_core *cd)
 
 void vermeer_touch_config(struct goodix_berlin_core *cd)
 {
+	struct device *dev = cd->dev;
+
+	if (vermeer_touch_modes(cd) &&
+	    of_property_count_u32_elems(dev->of_node, "goodix,touch-expert-array") ==
+		    ARRAY_SIZE(cd->expert) &&
+	    !of_property_read_u32_array(dev->of_node, "goodix,touch-expert-array",
+					cd->expert, ARRAY_SIZE(cd->expert))) {
+		cd->expert_valid = true;
+		for (int i = 0; i < ARRAY_SIZE(cd->expert); i++)
+			if (cd->expert[i] > 7)
+				cd->expert_valid = false;
+	}
+
 	cd->input_dev->name = "goodix_ts";
 	input_set_abs_params(cd->input_dev, ABS_MT_WIDTH_MAJOR, 0, 100, 0, 0);
 	input_set_abs_params(cd->input_dev, ABS_MT_WIDTH_MINOR, 0, 100, 0, 0);

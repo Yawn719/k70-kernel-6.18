@@ -182,4 +182,91 @@ config PCIE_QCOM_VERMEER_DRV
 	  only the root-only once parameter (1 verify, 2 hand off).
 	  Leave this disabled on other boards.
 
+menu "Vermeer peripherals and interconnect"
+
+config QCOM_SPMI_ADC5_GEN3
+	tristate "Qualcomm SPMI PMIC5 GEN3 ADC"
+	depends on IIO && SPMI && THERMAL
+	select REGMAP_SPMI
+	select QCOM_VADC_COMMON
+	select AUXILIARY_BUS
+	help
+	  IIO Voltage PMIC5 Gen3 ADC driver for Qualcomm Technologies Inc.
+
+	  The driver supports reading multiple channels. The ADC is a 16-bit
+	  sigma-delta ADC. The hardware supports calibrated results for
+	  conversion requests and clients include reading phone power supply
+	  voltage, on board system thermistors connected to the PMIC ADC,
+	  PMIC die temperature, charger temperature, battery current, USB
+	  voltage input and voltage signals connected to supported PMIC GPIO
+	  pins. The hardware supports internal pull-up for thermistors and can
+	  choose between a 30k, 100k or 400k ohm pull up using the ADC channels.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called qcom-spmi-adc5-gen3.
+
+config INPUT_QCOM_HV_HAPTICS
+	tristate "Qualcomm High-Voltage Haptics (PM8350B/PM8550B) support"
+	depends on INPUT && INPUT_MISC && MFD_SPMI_PMIC
+	select INPUT_FF_MEMLESS
+	help
+	  This option enables device driver support for Qualcomm SPMI
+	  high-voltage haptics on PM8350B / PM8550B PMICs.
+	  Enable this for force feedback through the PMIC vibrator.
+	  Leave disabled on boards without this actuator.
+
+config LEDS_QTI_FLASH
+	tristate "Support for QTI Flash LEDs"
+	depends on NEW_LEDS && LEDS_CLASS_FLASH
+	depends on MFD_SPMI_PMIC
+	select LEDS_TRIGGERS
+	help
+	  This driver supports flash LED peripheral that is present on
+	  some Qualcomm Technologies, Inc. PMICs (e.g. PM8350C).  It can
+	  configure the flash LED target current for several independent
+	  channels. It also supports various over current and over
+	  temperature mitigation features.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called leds-qti-flash.
+
+config REGULATOR_WL2868C
+	tristate "Willsemi WL2868C / Onsemi FAN53870 camera LDO PMIC"
+	depends on REGULATOR && I2C
+	select REGMAP_I2C
+	help
+	  This driver supports the Willsemi WL2868C / Onsemi FAN53870
+	  7-channel camera LDO regulator PMIC used on Redmi K70 (vermeer).
+	  Enable this when camera sensors use these supplies.
+	  The regulator is controlled over the I2C bus.
+
+config INTERCONNECT_QCOM_BCM_VOTER_VERMEER
+	tristate "Xiaomi Vermeer BCM sleep vote floors"
+	depends on INTERCONNECT && INTERCONNECT_QCOM_BCM_VOTER && QCOM_RPMH
+	help
+	  Keep minimum sleep votes on Vermeer and mark synthetic MC0 votes
+	  for RPMh. Build in for early votes or load bcm-voter-vermeer before
+	  the SM8550 interconnect providers.
+	  Leave disabled for the standard Qualcomm sleep votes.
+
+config QCOM_SMP2P_SLEEPSTATE
+	tristate "Qualcomm SMP2P sleep state notifications"
+	depends on QCOM_SMP2P && PM_SLEEP
+	help
+	  Notify the sensor execution environment of AP suspend and resume
+	  over the dedicated SMP2P sleepstate entry and handle SEE events.
+	  This requires the remote processor to provide the matching
+	  SMP2P entry. Leave disabled without that firmware interface.
+
+config QCOM_TME_HWKM
+	tristate "Qualcomm SM8550 TME transport for HWKM"
+	depends on ARCH_QCOM && OF && QCOM_SMEM && QCOM_IPCC
+	help
+	  Support SM8550 transport-key broadcasts from the Qualcomm TME
+	  to the Inline Crypto Engine using the shared-memory QMP protocol.
+	  Enable this for devices using hardware-wrapped storage keys
+	  with the SM8550 trusted management engine.
+
+endmenu
+
 endif # XIAOMI_VERMEER

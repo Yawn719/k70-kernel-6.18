@@ -13,6 +13,10 @@ trap 'rm -rf -- "$tmp"' EXIT
 cp "$config" "$tmp/.config"
 scripts/config --file "$tmp/.config" -d XIAOMI_VERMEER
 make -s O="$tmp" ARCH=arm64 LLVM=1 olddefconfig
+if grep -E '^CONFIG_(QCOM_SPMI_ADC5_GEN3|INPUT_QCOM_HV_HAPTICS|LEDS_QTI_FLASH|REGULATOR_WL2868C|QCOM_SMP2P_SLEEPSTATE|QCOM_TME_HWKM)=[ym]' "$tmp/.config"; then
+    echo 'Vermeer peripheral options remained active with XIAOMI_VERMEER disabled' >&2
+    exit 1
+fi
 if grep -E '^CONFIG_(.*VERMEER.*|CPU_FREQ_(DEFAULT_)?GOV_WALT|GOODIX_FOD|QCOM_SMCINVOKE)=[ym]' "$tmp/.config"; then
     echo 'Board options remained active with XIAOMI_VERMEER disabled' >&2
     exit 1
@@ -21,9 +25,9 @@ objects=(
     drivers/power/reset/nvmem-reboot-mode.o drivers/i2c/busses/i2c-qcom-cci.o drivers/remoteproc/{qcom_q6v5,qcom_q6v5_pas}.o
     drivers/soc/qcom/{mdt_loader,llcc-qcom}.o drivers/gpu/drm/msm/adreno/adreno_gpu.o
     drivers/gpu/drm/drm_atomic_uapi.o drivers/gpu/drm/msm/adreno/adreno_device.o
-    drivers/soundwire/qcom.o drivers/media/platform/qcom/camss/camss-{csid,vfe,vfe-gen3,video}.o
+    drivers/soundwire/qcom.o drivers/media/platform/qcom/camss/camss.o drivers/media/platform/qcom/camss/camss-{csiphy,csid,vfe,vfe-gen3,video}.o
     drivers/of/platform.o lib/kobject_uevent.o drivers/dma-buf/heaps/cma_heap.o
-    drivers/net/ethernet/qualcomm/rmnet/{rmnet_handlers,rmnet_config}.o drivers/pci/pwrctrl/core.o
+    drivers/net/ethernet/qualcomm/rmnet/{rmnet_handlers,rmnet_config,rmnet_vnd}.o drivers/pci/pwrctrl/core.o
     drivers/misc/fastrpc.o drivers/firmware/qcom/qcom_scm-smc.o
     drivers/scsi/{scsi_error,scsi_lib}.o drivers/usb/gadget/android_configfs_uevent.o
     drivers/bus/mhi/host/{init,main,pm,boot}.o net/qrtr/mhi.o
@@ -33,7 +37,7 @@ objects=(
     drivers/pci/pwrctrl/pci-pwrctrl-pwrseq.o
     drivers/pmdomain/core.o drivers/clk/clk.o drivers/clk/qcom/gdsc.o
     drivers/pmdomain/qcom/rpmhpd.o drivers/soc/qcom/rpmh.o drivers/soc/qcom/rpmh-rsc.o drivers/soc/qcom/qcom_stats.o
-    drivers/soc/qcom/smp2p.o
+    drivers/soc/qcom/{smp2p,socinfo}.o
     drivers/thermal/thermal_core.o drivers/firmware/qcom/{qcom_scm,qcom_tzmem}.o
     drivers/interconnect/debugfs-client.o drivers/interconnect/core.o
     drivers/clk/qcom/{gcc,dispcc,gpucc,camcc,videocc}-sm8550.o
