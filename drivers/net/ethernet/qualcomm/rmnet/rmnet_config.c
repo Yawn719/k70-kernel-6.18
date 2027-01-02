@@ -228,8 +228,6 @@ static int rmnet_newlink(struct net_device *dev,
 
 	netdev_dbg(dev, "data format [0x%08X]\n", data_format);
 	port->data_format = data_format;
-	pr_emerg("K70MODEM: rmnet_newlink dev=%s real=%s mux=%u fmt=0x%x\n",
-		 dev->name, real_dev->name, mux_id, port->data_format);
 
 	return 0;
 
@@ -241,69 +239,6 @@ err1:
 err0:
 	kfree(ep);
 	return err;
-}
-
-/* Create a rmnet virtual device on top of @real_dev from kernel context.
- * Used to emulate the stock QTI behaviour where the IPA net device manager
- * creates rmnet_dataN links in response to RMNET_IOCTL_EXT_ADD_MUX_CHANNEL.
- * Caller must hold RTNL.
- */
-struct net_device *rmnet_create_vnd_link(struct net_device *real_dev,
-					 u16 mux_id, const char *name,
-					 u32 data_format)
-{
-	struct net_device *dev;
-	struct rmnet_endpoint *ep;
-	struct rmnet_port *port;
-	int err;
-
-	if (!name || mux_id >= RMNET_MAX_LOGICAL_EP)
-		return ERR_PTR(-EINVAL);
-
-	dev = alloc_netdev(sizeof(struct rmnet_priv), name, NET_NAME_UNKNOWN,
-			   rmnet_vnd_setup);
-	if (!dev)
-		return ERR_PTR(-ENOMEM);
-
-	ep = kzalloc(sizeof(*ep), GFP_KERNEL);
-	if (!ep) {
-		free_netdev(dev);
-		return ERR_PTR(-ENOMEM);
-	}
-
-	err = rmnet_register_real_device(real_dev, NULL);
-	if (err)
-		goto err_free_ep;
-
-	port = rmnet_get_port_rtnl(real_dev);
-
-	err = rmnet_vnd_newlink(mux_id, dev, port, real_dev, ep, NULL);
-	if (err) {
-		free_netdev(dev);
-		goto err_unreg_real;
-	}
-
-	err = netdev_upper_dev_link(real_dev, dev, NULL);
-	if (err < 0) {
-		unregister_netdevice(dev);
-		rmnet_vnd_dellink(mux_id, port, ep);
-		goto err_unreg_real;
-	}
-
-	port->rmnet_mode = RMNET_EPMODE_VND;
-	port->rmnet_dev = dev;
-	hlist_add_head_rcu(&ep->hlnode, &port->muxed_ep[mux_id]);
-	port->data_format = data_format;
-
-	pr_emerg("K70MODEM: rmnet_create_vnd %s real=%s mux=%u fmt=0x%x\n",
-		 dev->name, real_dev->name, mux_id, data_format);
-	return dev;
-
-err_unreg_real:
-	rmnet_unregister_real_device(real_dev);
-err_free_ep:
-	kfree(ep);
-	return ERR_PTR(err);
 }
 
 static void rmnet_dellink(struct net_device *dev, struct list_head *head)
@@ -360,8 +295,6 @@ static void rmnet_force_unassociate_device(struct net_device *real_dev)
 		}
 		rmnet_unregister_real_device(real_dev);
 		unregister_netdevice_many(&list);
-	} else {
-		rmnet_unregister_bridge(port);
 	}
 }
 
@@ -422,7 +355,6 @@ static int rmnet_changelink(struct net_device *dev, struct nlattr *tb[],
 	struct net_device *real_dev;
 	struct rmnet_port *port;
 	u16 mux_id;
-	static atomic_t chg_log_n = ATOMIC_INIT(0);
 
 	if (!dev)
 		return -ENODEV;
@@ -466,33 +398,12 @@ static int rmnet_changelink(struct net_device *dev, struct nlattr *tb[],
 		flags = nla_data(data[IFLA_RMNET_FLAGS]);
 		port->data_format = rmnet_apply_flags(old_data_format, flags);
 
-		if (atomic_inc_return(&chg_log_n) <= 25)
-			pr_emerg("K70MODEM: rmnet_changelink dev=%s raw=0x%x/0x%x -> fmt=0x%x\n",
-				 dev->name, flags->flags, flags->mask,
-				 port->data_format);
-
 		if (rmnet_vnd_update_dev_mtu(port, real_dev)) {
 			port->data_format = old_data_format;
 			NL_SET_ERR_MSG_MOD(extack, "Invalid MTU on real dev");
 			return -EINVAL;
 		}
 	}
-
-	if (data[IFLA_RMNET_VENDOR_UL_AGG]) {
-		struct rmnet_vendor_ul_agg *agg = nla_data(data[IFLA_RMNET_VENDOR_UL_AGG]);
-
-		/* Keep UL agg count at 1 because IPA AP_MODEM_TX does not
-		 * enable hardware UL deaggregation on this driver.
-		 */
-		if (atomic_inc_return(&chg_log_n) <= 30)
-			pr_emerg("K70MODEM: rmnet_changelink dev=%s ul_agg size=%u cnt=%u feat=0x%x time=%u (kept cnt=1)\n",
-				 dev->name, agg->size, agg->count,
-				 agg->features, agg->time_ns);
-	}
-
-	if (data[IFLA_RMNET_VENDOR_QMI_FLOW] && atomic_inc_return(&chg_log_n) <= 35)
-		pr_emerg("K70MODEM: rmnet_changelink dev=%s qmi_flow len=%d\n",
-			 dev->name, nla_len(data[IFLA_RMNET_VENDOR_QMI_FLOW]));
 
 	return 0;
 }

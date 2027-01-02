@@ -508,6 +508,214 @@ int main(void) {
                 self.assertTrue(set(re.findall(r'set_bit\((GCC_\w+),', board)) <= set(ids))
                 self.assertTrue(set(re.findall(r'\{ "\w+", (GCC_\w+) \}', board)) <= set(ids))
 
+    def test_vermeer_ipa_mux(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/ipa.c').read_text()
+        body = src[src.index('static int ipa_modem_add_mux('):src.index('int vermeer_ipa_ioctl(')]
+        self.execute(r"""
+#include <stdio.h>
+#include <string.h>
+typedef uint32_t u32;
+typedef uint16_t u16;
+struct net_device { int unused; };
+static int checked, exists, created;
+#define IFNAMSIZ 16
+#define ASSERT_RTNL_NET(net) (++checked)
+#define __dev_get_by_name(net, name) (exists)
+#define PTR_ERR_OR_ZERO(dev) ((dev) ? -EBUSY : 0)
+#define ipa_modem_data_format(dev) 3
+static struct net_device *rmnet_create_vnd_link(struct net_device *dev, u16 mux,
+                                                const char *name, u32 format)
+{
+    assert(checked && format == 3 && mux == 2);
+    assert(!strcmp(name, created ? "rmnet_data2" : "rmnet_data1"));
+    created++;
+    return dev;
+}
+""" + body + r"""
+int main(void) {
+    struct net_device dev;
+    exists = 1;
+    assert(!ipa_modem_add_mux(&dev, 2) && !created && checked == 1);
+    exists = 0;
+    assert(ipa_modem_add_mux(&dev, 2) == -EBUSY);
+    assert(ipa_modem_add_mux(&dev, 0x102) == -EBUSY);
+    assert(created == 2 && checked == 3);
+    return 0;
+}
+""")
+
+    def test_vermeer_dma_window(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/smmu-window.c').read_text()
+        body = src[src.index('int vermeer_smmu_window('):src.index('void vermeer_smmu_reserve(')]
+        self.execute(r"""
+#include <string.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+struct device { int of_node; };
+struct iommu_domain { struct { u64 aperture_start, aperture_end; } geometry; };
+static bool match, vmid, pixel;
+static u32 values[2];
+#define of_machine_is_compatible(name) match
+#define of_device_is_compatible(np,name) ((np) == 1)
+#define of_property_match_string(np,key,val) (!pixel)
+#define of_property_present(np,key) vmid
+#define of_property_read_u32_array(np,key,pool,n) (memcpy(pool,values,sizeof(values)), 0)
+#define min_t(t,a,b) ((a) < (b) ? (a) : (b))
+#define SZ_4K 4096
+#define IS_ALIGNED(v,a) (!((v) % (a)))
+""" + body + r"""
+int main(void) {
+    struct device dev = {1};
+    struct iommu_domain d = {{0, UINT32_MAX}};
+    assert(!vermeer_smmu_window(&dev, &d));
+    match = true;
+    assert(vermeer_smmu_window(&dev, &d) == -EINVAL);
+    values[0] = 0x60000000;
+    values[1] = 4096;
+    assert(vermeer_smmu_window(&dev, &d) == -EINVAL);
+    vmid = true;
+    values[0] = 0xfffff000;
+    values[1] = 8192;
+    assert(vermeer_smmu_window(&dev, &d) == -EINVAL);
+    values[0] = 1;
+    assert(vermeer_smmu_window(&dev, &d) == -EINVAL);
+    assert(!d.geometry.aperture_start && d.geometry.aperture_end == UINT32_MAX);
+    values[0] = 4096;
+    values[1] = 0x70000000;
+    pixel = true;
+    vmid = false;
+    assert(!vermeer_smmu_window(&dev, &d) && d.geometry.aperture_end == 0x70000fff);
+    pixel = false;
+    assert(!vermeer_smmu_window(&dev, &d) && d.geometry.aperture_end == 0x5fffffff);
+    return 0;
+}
+""")
+
+    def test_vermeer_sde_unbind(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/sde.c').read_text()
+        body = src[src.index('#define K70_VMID_CP_PIXEL'):src.index('bool k70_sde_sec_cam_is_active')]
+        body += src[src.index('void k70_sde_sec_cam_disable('):]
+        self.execute(r"""
+#include <string.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+struct device { int unused; };
+struct iommu_domain { int unused; };
+static struct iommu_domain domain;
+static int fail, rollback, detach;
+#define DEFINE_MUTEX(x) int x
+#define guard(x) (void)
+#define mutex_lock(p) (*(p) = 1)
+#define mutex_unlock(p) (*(p) = 0)
+#define lockdep_assert_held(p) assert(*(p))
+#define of_machine_is_compatible(s) true
+#define WRITE_ONCE(a,b) ((a) = (b))
+#define pr_info(...)
+#define pr_err(...)
+#define iommu_get_domain_for_dev(dev) (&domain)
+#define iommu_attach_device(dom,dev) (-EBUSY)
+#define iommu_detach_device(dom,dev) (++detach)
+#define k70_arm_smmu_sid_switch(dev,on) (rollback += (on), 0)
+#define k70_scm_mem_protect_sd_ctrl(vm,sids,n) ((void)(sids), fail)
+""" + body + r"""
+int main(void) {
+    struct device dev;
+    assert(k70_sde_sec_attach(true) == -ENODEV);
+    vermeer_sde_bind(&dev);
+    assert(k70_sde_sec_attach(true) == -EBUSY);
+    fail = -EIO;
+    mutex_lock(&k70_sde_sec_lock);
+    assert(k70_sde_sec_cam_set_locked(true) == -EIO);
+    assert(rollback == 1 && !k70_sde_sec_cam_active);
+    fail = 0;
+    assert(!k70_sde_sec_cam_set_locked(true));
+    mutex_unlock(&k70_sde_sec_lock);
+    k70_sde_sec_cam_disable();
+    assert(!k70_sde_sec_cam_active && rollback == 2);
+    assert(k70_sde_sec_attach(false) == -ENODEV && !detach);
+    assert(!secure_dev && !k70_sde_sec_domain);
+    return 0;
+}
+""")
+
+    def test_vermeer_usb_online(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/usb-session.c').read_text()
+        body = src[src.index('bool vermeer_usb_online('):src.index('/*\n * After the first veto')]
+        self.execute(r"""
+struct dwc3 { bool configured; };
+struct vermeer_usb_session { struct dwc3 *dwc; bool (*configured)(struct dwc3 *); };
+union power_supply_propval { int intval; };
+static struct power_supply { int online; } supply;
+static int err, puts_count;
+static bool missing;
+static bool configured(struct dwc3 *dwc) { return dwc->configured; }
+#define power_supply_get_by_name(name) (missing ? NULL : &supply)
+#define power_supply_get_property(usb,k,v) ((v)->intval = (usb)->online, err)
+#define power_supply_put(usb) (++puts_count)
+""" + body + r"""
+int main(void) {
+    struct dwc3 dwc = {};
+    struct vermeer_usb_session s = { .configured = configured };
+    assert(!vermeer_usb_online(&s));
+    s.dwc = &dwc;
+    supply.online = 1;
+    assert(!vermeer_usb_online(&s));
+    dwc.configured = true;
+    missing = true;
+    assert(!vermeer_usb_online(&s) && !puts_count);
+    missing = false;
+    assert(vermeer_usb_online(&s));
+    err = -EIO;
+    assert(!vermeer_usb_online(&s));
+    err = 0;
+    supply.online = 0;
+    assert(!vermeer_usb_online(&s) && puts_count == 3);
+    return 0;
+}
+""")
+
+    def test_fastrpc_open_user(self):
+        src = (ROOT / 'drivers/misc/fastrpc.c').read_text()
+        body = src[src.index('static struct fastrpc_user *fastrpc_open_user('):
+                   src.index('static int fastrpc_device_open(')]
+        self.execute(r"""
+#include <stdlib.h>
+#define CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT 1
+struct fastrpc_channel_ctx { int refs, users, lock; };
+struct fastrpc_user {
+    struct fastrpc_channel_ctx *cctx;
+    int lock, mutex, pending, interrupted, maps, mmaps, user, refcount;
+    bool is_secure_dev, vermeer_cdsp, sctx;
+};
+static bool available;
+#define kzalloc(size,gfp) calloc(1,size)
+#define kfree(p) free(p)
+#define ERR_PTR(err) ((void *)(intptr_t)(err))
+#define fastrpc_channel_ctx_get(c) (++(c)->refs)
+#define fastrpc_channel_ctx_put(c) (--(c)->refs)
+#define spin_lock_init(p)
+#define mutex_init(p)
+#define mutex_destroy(p)
+#define INIT_LIST_HEAD(p)
+#define fastrpc_session_alloc(fl) available
+#define kref_init(p) (*(p) = 1)
+#define spin_lock_irqsave(p,f) ((f) = 1)
+#define spin_unlock_irqrestore(p,f) assert(f)
+#define list_add_tail(p,h) do { assert(fl->refcount == 1 && flags); ++*(h); } while (0)
+""" + body + r"""
+int main(void) {
+    struct fastrpc_channel_ctx c = {};
+    assert(fastrpc_open_user(&c, false, false) == ERR_PTR(-EBUSY));
+    assert(!c.refs && !c.users);
+    available = true;
+    struct fastrpc_user *fl = fastrpc_open_user(&c, true, true);
+    assert(fl->vermeer_cdsp && fl->is_secure_dev && fl->cctx == &c);
+    assert(c.refs == 1 && c.users == 1);
+    free(fl);
+    return 0;
+}
+""")
+
     def test_kiwi_rx_batch_wakelock(self):
         src = (ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0'
                '/components/dp/core/src/wlan_dp_txrx.c').read_text()
@@ -2619,6 +2827,7 @@ static int wakes;
         body('static void rpmh_mask_slot(') +
         body('static void rpmh_defer_cleanup(') + body('static int rpmh_start_active(') +
         body('static u32 rpmh_rsc_reap(') +
+        body('u32 rpmh_pending_irqs(') + body('void rpmh_reap_pending(') +
         body('void rpmh_rsc_detach(') + body('static int check_for_req_inflight(') +
         body('static irqreturn_t tcs_tx_done(') + body('static void rpmh_scan_stalled(') +
         body('static void rpmh_check_stalled(') + body('static int rpmh_reap_prepare(') +

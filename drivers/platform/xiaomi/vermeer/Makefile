@@ -103,3 +103,18 @@ endif
 ifeq ($(CONFIG_SM_GCC_8550),y)
 obj-y += gcc.o
 endif
+ifeq ($(CONFIG_ARM_SMMU),y)
+obj-y += smmu-window.o
+endif
+ifeq ($(CONFIG_ARM_SMMU)$(CONFIG_ARM_SMMU_QCOM)$(CONFIG_QCOM_SCM),yyy)
+obj-y += smmu-pool.o
+endif
+ifeq ($(CONFIG_DRM_MSM)$(CONFIG_DRM_MSM_KMS),yy)
+obj-y += sde.o
+endif
+ifeq ($(CONFIG_USB_DWC3_QCOM),y)
+obj-y += usb-session.o
+endif
+ifeq ($(CONFIG_QCOM_IPA)$(CONFIG_RMNET),yy)
+obj-y += ipa.o
+endif

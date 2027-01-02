@@ -23,7 +23,7 @@ objects=(
     drivers/gpu/drm/drm_atomic_uapi.o drivers/gpu/drm/msm/adreno/adreno_device.o
     drivers/soundwire/qcom.o drivers/media/platform/qcom/camss/camss-{csid,vfe,vfe-gen3,video}.o
     drivers/of/platform.o lib/kobject_uevent.o drivers/dma-buf/heaps/cma_heap.o
-    drivers/net/ethernet/qualcomm/rmnet/rmnet_handlers.o drivers/pci/pwrctrl/core.o
+    drivers/net/ethernet/qualcomm/rmnet/{rmnet_handlers,rmnet_config}.o drivers/pci/pwrctrl/core.o
     drivers/misc/fastrpc.o drivers/firmware/qcom/qcom_scm-smc.o
     drivers/scsi/{scsi_error,scsi_lib}.o drivers/usb/gadget/android_configfs_uevent.o
     drivers/bus/mhi/host/{init,main,pm,boot}.o net/qrtr/mhi.o
@@ -40,6 +40,7 @@ objects=(
     drivers/cpufreq/freq_table.o
     drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_gpu_devfreq,msm_ringbuffer,msm_fb,msm_gem,msm_gem_submit,msm_gem_vma}.o
     drivers/iommu/arm/arm-smmu/arm-smmu.o
+    drivers/iommu/arm/arm-smmu/arm-smmu-qcom.o drivers/usb/dwc3/{dwc3-qcom,gadget}.o drivers/net/ipa/ipa_modem.o
     drivers/gpu/drm/msm/adreno/{a6xx_gpu,a6xx_preempt}.o
     drivers/gpu/drm/drm_atomic_helper.o drivers/gpu/drm/msm/disp/dpu1/{dpu_encoder_phys_cmd,dpu_plane}.o
     drivers/md/dm.o drivers/gpu/drm/msm/dsi/dsi_host.o

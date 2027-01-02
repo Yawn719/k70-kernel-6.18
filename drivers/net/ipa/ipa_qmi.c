@@ -143,7 +143,6 @@ static void ipa_qmi_ready(struct ipa_qmi *ipa_qmi)
 	/* We're ready.  Start up normal operation */
 	ipa = container_of(ipa_qmi, struct ipa, qmi);
 	ret = ipa_modem_start(ipa);
-	pr_emerg("K70MODEM: ipa_qmi_ready -> ipa_modem_start ret=%d\n", ret);
 	if (ret)
 		dev_err(ipa->dev, "error %d starting modem\n", ret);
 }
@@ -192,8 +191,6 @@ static void ipa_server_indication_register(struct qmi_handle *qmi,
 	ret = qmi_send_response(qmi, sq, txn, IPA_QMI_INDICATION_REGISTER,
 				IPA_QMI_INDICATION_REGISTER_RSP_SZ,
 				ipa_indication_register_rsp_ei, &rsp);
-	pr_emerg("K70MODEM: ipa_server_indication_register ret=%d modem_rdy=%d uc_rdy=%d\n",
-		 ret, ipa_qmi->modem_ready, ipa_qmi->uc_ready);
 	if (!ret) {
 		ipa_qmi->indication_requested = true;
 		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
@@ -223,8 +220,6 @@ static void ipa_server_driver_init_complete(struct qmi_handle *qmi,
 	ret = qmi_send_response(qmi, sq, txn, IPA_QMI_DRIVER_INIT_COMPLETE,
 				IPA_QMI_DRIVER_INIT_COMPLETE_RSP_SZ,
 				ipa_driver_init_complete_rsp_ei, &rsp);
-	pr_emerg("K70MODEM: ipa_server_driver_init_complete ret=%d modem_rdy=%d ind_req=%d\n",
-		 ret, ipa_qmi->modem_ready, ipa_qmi->indication_requested);
 	if (!ret) {
 		ipa_qmi->uc_ready = true;
 		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
@@ -258,13 +253,6 @@ static void ipa_client_init_driver(struct qmi_handle *qmi,
 				   struct sockaddr_qrtr *sq,
 				   struct qmi_txn *txn, const void *decoded)
 {
-	const struct ipa_init_modem_driver_rsp *rsp = decoded;
-
-	if (rsp)
-		pr_emerg("K70MODEM: ipa_client_init_driver rsp res=%u err=%u ep_v=%u ep=%u pend_v=%u pend=%u\n",
-			 rsp->rsp.result, rsp->rsp.error,
-			 rsp->ctrl_comm_dest_end_pt_valid, rsp->ctrl_comm_dest_end_pt,
-			 rsp->modem_driver_init_pending_valid, rsp->modem_driver_init_pending);
 	txn->result = 0;	/* IPA_QMI_INIT_DRIVER request was successful */
 	complete(&txn->completion);
 }
@@ -456,16 +444,10 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 	ret = qmi_send_request(qmi, &ipa_qmi->modem_sq, &txn,
 			       IPA_QMI_INIT_DRIVER, IPA_QMI_INIT_DRIVER_REQ_SZ,
 			       ipa_init_modem_driver_req_ei, req);
-	if (ret) {
-		pr_emerg("K70MODEM: ipa_client_init_driver send ret=%d\n", ret);
+	if (ret)
 		dev_err(dev, "error %d sending init driver request\n", ret);
-	} else if ((ret = qmi_txn_wait(&txn, timeout))) {
-		pr_emerg("K70MODEM: ipa_client_init_driver wait ret=%d\n", ret);
+	else if ((ret = qmi_txn_wait(&txn, timeout)))
 		dev_err(dev, "error %d awaiting init driver response\n", ret);
-	} else {
-		pr_emerg("K70MODEM: ipa_client_init_driver OK uc_rdy=%d ind_req=%d\n",
-			 ipa_qmi->uc_ready, ipa_qmi->indication_requested);
-	}
 
 	if (!ret) {
 		ipa_qmi->modem_ready = true;
@@ -491,7 +473,6 @@ ipa_client_new_server(struct qmi_handle *qmi, struct qmi_service *svc)
 	ipa_qmi->modem_sq.sq_node = svc->node;
 	ipa_qmi->modem_sq.sq_port = svc->port;
 
-	pr_emerg("K70MODEM: ipa_client_new_server node=%u port=%u\n", svc->node, svc->port);
 	schedule_work(&ipa_qmi->init_driver_work);
 
 	return 0;

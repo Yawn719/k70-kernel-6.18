@@ -13,6 +13,7 @@
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <uapi/misc/fastrpc.h>
@@ -186,7 +187,9 @@ static int vermeer_adsprpc_ensure_user(struct vermeer_adsprpc_file *fctx,
 		mutex_unlock(&fctx->lock);
 		return -ENODEV;
 	}
-	fl = fastrpc_compat_open_user(*slot, fctx->secure);
+	fl = fastrpc_compat_open_user(*slot, fctx->secure,
+				      slot == &vermeer_cdsp_cctx &&
+				      of_machine_is_compatible("xiaomi,vermeer"));
 	mutex_unlock(&vermeer_rpc_lock);
 
 	if (IS_ERR(fl)) {

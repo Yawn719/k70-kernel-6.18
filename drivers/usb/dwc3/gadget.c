@@ -2717,9 +2717,6 @@ static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on)
 		dwc3_writel(dwc, DWC3_GUSB2PHYCFG(0), reg);
 	}
 
-	pr_info("K70USB: run_stop on=%d dctl=%#x dsts=%#x rc=%d\n",
-		is_on, dwc3_readl(dwc, DWC3_DCTL),
-		dwc3_readl(dwc, DWC3_DSTS), timeout ? 0 : -ETIMEDOUT);
 	if (!timeout)
 		return -ETIMEDOUT;
 
@@ -4193,7 +4190,6 @@ static void dwc3_gadget_reset_interrupt(struct dwc3 *dwc)
 {
 	u32			reg;
 
-	pr_info("K70USB: irq usb_reset\n");
 	dwc->suspended = false;
 
 	/*
@@ -4281,7 +4277,6 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
 
 	reg = dwc3_readl(dwc, DWC3_DSTS);
 	speed = reg & DWC3_DSTS_CONNECTSPD;
-	pr_info("K70USB: irq connect_done speed=%u dsts=%#x\n", speed, reg);
 	dwc->speed = speed;
 
 	if (DWC3_IP_IS(DWC32))

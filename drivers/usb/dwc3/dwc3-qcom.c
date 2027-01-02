@@ -18,7 +18,6 @@
 #include <linux/usb/of.h>
 #include <linux/reset.h>
 #include <linux/iopoll.h>
-#include <linux/power_supply.h>
 #include <linux/suspend.h>
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
@@ -26,6 +25,7 @@
 
 #include "core.h"
 #include "glue.h"
+#include "../../platform/xiaomi/vermeer/usb-session.h"
 
 /* USB QSCRATCH Hardware registers */
 #define QSCRATCH_HS_PHY_CTRL			0x10
@@ -97,8 +97,7 @@ struct dwc3_qcom {
 	struct icc_path		*icc_path_apps;
 
 	enum usb_role		current_role;
-	struct wakeup_source	*session_ws;
-	struct delayed_work	session_check;
+	struct vermeer_usb_session session;
 	unsigned int		session_irq;
 };
 
@@ -389,35 +388,6 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 }
 
 static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom);
-
-/*
- * The Vermeer DT names GCC_CFG_NOC_USB3_PRIM_AXI_CLK "cfg_noc" and
- * GCC_AGGRE_USB3_PRIM_AXI_CLK "iface". These correspond to iface_clk
- * and bus_aggr_clk in the Kalama downstream driver, respectively.
- * The interface FSM must run before the master clock and stop after it.
- * clk_bulk_disable_unprepare() walks the same array in reverse.
- */
-static void dwc3_qcom_vermeer_order_clocks(struct dwc3_qcom *qcom)
-{
-	static const char * const order[] = {
-		"xo", "sleep", "cfg_noc", "core", "mock_utmi", "iface",
-	};
-	struct clk_bulk_data sorted[ARRAY_SIZE(order)];
-	int i, j;
-
-	if (qcom->num_clocks != ARRAY_SIZE(order))
-		return;
-
-	for (i = 0; i < ARRAY_SIZE(order); i++) {
-		for (j = 0; j < qcom->num_clocks; j++)
-			if (qcom->clks[j].id && !strcmp(qcom->clks[j].id, order[i]))
-				break;
-		if (j == qcom->num_clocks)
-			return;
-		sorted[i] = qcom->clks[j];
-	}
-	memcpy(qcom->clks, sorted, sizeof(sorted));
-}
 
 static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 {
@@ -748,7 +718,18 @@ struct dwc3_glue_ops dwc3_qcom_glue_ops = {
 	.pre_run_stop	= dwc3_qcom_run_stop_notifier,
 };
 
-static void dwc3_qcom_check_session(struct work_struct *work);
+static bool dwc3_qcom_configured(struct dwc3 *dwc)
+{
+	unsigned long flags;
+	bool configured;
+
+	spin_lock_irqsave(&dwc->lock, flags);
+	configured = dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE &&
+		     dwc->connected && dwc->gadget &&
+		     dwc->gadget->state == USB_STATE_CONFIGURED;
+	spin_unlock_irqrestore(&dwc->lock, flags);
+	return configured;
+}
 
 static int dwc3_qcom_probe(struct platform_device *pdev)
 {
@@ -777,12 +758,12 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "failed to get clocks\n");
 	qcom->num_clocks = ret;
-	qcom->vermeer = IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	qcom->vermeer = IS_ENABLED(CONFIG_XIAOMI_VERMEER) && IS_BUILTIN(CONFIG_USB_DWC3_QCOM) &&
 			of_machine_is_compatible("xiaomi,vermeer") &&
 			of_device_is_compatible(dev->of_node, "qcom,sm8550-dwc3");
 	if (qcom->vermeer) {
 		mutex_init(&qcom->role_lock);
-		dwc3_qcom_vermeer_order_clocks(qcom);
+		vermeer_usb_order_clocks(qcom->clks, qcom->num_clocks);
 	}
 
 	ret = reset_control_assert(qcom->resets);
@@ -869,12 +850,8 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	wakeup_source = of_property_read_bool(dev->of_node, "wakeup-source");
 	device_init_wakeup(&pdev->dev, wakeup_source);
 
-	if (of_machine_is_compatible("xiaomi,vermeer")) {
-		INIT_DELAYED_WORK(&qcom->session_check, dwc3_qcom_check_session);
-		qcom->session_ws = wakeup_source_register(dev, "vermeer-usb-session");
-		if (!qcom->session_ws)
-			dev_warn(dev, "USB session wakeup source unavailable\n");
-	}
+	if (qcom->vermeer)
+		vermeer_usb_init(&qcom->session, dev, &qcom->dwc, dwc3_qcom_configured);
 
 	qcom->is_suspended = false;
 
@@ -893,10 +870,7 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 	struct dwc3 *dwc = platform_get_drvdata(pdev);
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 
-	if (qcom->session_ws) {
-		disable_delayed_work_sync(&qcom->session_check);
-		wakeup_source_unregister(qcom->session_ws);
-	}
+	vermeer_usb_stop(&qcom->session);
 
 	if (pm_runtime_resume_and_get(qcom->dev) < 0)
 		return;
@@ -907,8 +881,6 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 
 	pm_runtime_put_noidle(qcom->dev);
 }
-
-static bool dwc3_qcom_vermeer_usb_session(struct dwc3 *dwc);
 
 static int dwc3_qcom_pm_suspend(struct device *dev)
 {
@@ -923,7 +895,7 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
 	 * Recheck the role here since it can change after prepare.
 	 */
 	if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
-	    dwc3_qcom_vermeer_usb_session(dwc)) {
+	    vermeer_usb_online(&qcom->session)) {
 		if (!pm_runtime_active(dev) || qcom->is_suspended || !dwc->irq_gadget)
 			return -EBUSY;
 		ret = enable_irq_wake(dwc->irq_gadget);
@@ -1004,8 +976,8 @@ static int dwc3_qcom_pm_resume(struct device *dev)
 		ret = disable_irq_wake(qcom->session_irq);
 #ifdef CONFIG_PM_SLEEP
 		/* Let userspace drain an incoming transfer before autosuspend. */
-		if (qcom->session_ws && pm_wakeup_irq() == qcom->session_irq)
-			__pm_wakeup_event(qcom->session_ws, 1000);
+		if (qcom->session.ws && pm_wakeup_irq() == qcom->session_irq)
+			__pm_wakeup_event(qcom->session.ws, 1000);
 #endif
 		qcom->session_irq = 0;
 		return ret;
@@ -1041,62 +1013,6 @@ static void dwc3_qcom_complete(struct device *dev)
 	dwc3_pm_complete(dwc);
 }
 
-static bool dwc3_qcom_vermeer_usb_session(struct dwc3 *dwc)
-{
-	union power_supply_propval online;
-	struct power_supply *usb;
-	unsigned long flags;
-	bool configured;
-	int ret;
-
-	if (!of_machine_is_compatible("xiaomi,vermeer"))
-		return false;
-
-	spin_lock_irqsave(&dwc->lock, flags);
-	configured = dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE &&
-		     dwc->connected && dwc->gadget &&
-		     dwc->gadget->state == USB_STATE_CONFIGURED;
-	spin_unlock_irqrestore(&dwc->lock, flags);
-	if (!configured)
-		return false;
-
-	/*
-	 * The board forces VBUS-valid, so the PHY can retain stale link
-	 * state after unplug. Confirm that the PMIC still detects input.
-	 */
-	usb = power_supply_get_by_name("usb");
-	if (!usb)
-		return false;
-	ret = power_supply_get_property(usb, POWER_SUPPLY_PROP_ONLINE, &online);
-	power_supply_put(usb);
-
-	return !ret && online.intval;
-}
-
-/*
- * After the first veto, block wakeup_count reads instead of repeatedly
- * failing suspend and extending Android's retry delay beyond unplug.
- * Recheck VBUS as gadget disconnect events can be lost on this board.
- * A stalled worker must not leave a permanent wakeup source behind.
- */
-static void dwc3_qcom_hold_session(struct dwc3_qcom *qcom)
-{
-	__pm_wakeup_event(qcom->session_ws, 5000);
-	mod_delayed_work(system_freezable_wq, &qcom->session_check,
-			 msecs_to_jiffies(2000));
-}
-
-static void dwc3_qcom_check_session(struct work_struct *work)
-{
-	struct dwc3_qcom *qcom = container_of(to_delayed_work(work),
-					      struct dwc3_qcom, session_check);
-
-	if (dwc3_qcom_vermeer_usb_session(&qcom->dwc))
-		dwc3_qcom_hold_session(qcom);
-	else
-		__pm_relax(qcom->session_ws);
-}
-
 static int dwc3_qcom_prepare(struct device *dev)
 {
 	struct dwc3 *dwc = dev_get_drvdata(dev);
@@ -1107,9 +1023,9 @@ static int dwc3_qcom_prepare(struct device *dev)
 	 * states still need the existing disconnect protection.
 	 */
 	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE &&
-	    dwc3_qcom_vermeer_usb_session(dwc)) {
-		if (qcom->session_ws)
-			dwc3_qcom_hold_session(qcom);
+	    vermeer_usb_online(&qcom->session)) {
+		if (qcom->session.ws)
+			vermeer_usb_hold(&qcom->session);
 		dev_dbg(dev, "keeping configured Vermeer USB session active\n");
 		return -EBUSY;
 	}
@@ -1142,8 +1058,6 @@ static int dwc3_qcom_runtime_suspend(struct device *dev)
 	ret = dwc3_runtime_suspend(&qcom->dwc);
 	if (ret)
 		return ret;
-	pr_info("K70USB: qcom_rpm_susp connected=%d softconnect=%d\n",
-		qcom->dwc.connected, qcom->dwc.softconnect);
 	return dwc3_qcom_suspend(qcom, true);
 }
 

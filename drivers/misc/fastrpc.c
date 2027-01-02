@@ -1827,24 +1827,19 @@ static int fastrpc_device_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static int fastrpc_device_open(struct inode *inode, struct file *filp)
+static struct fastrpc_user *fastrpc_open_user(struct fastrpc_channel_ctx *cctx,
+					      bool secure, bool vermeer_cdsp)
 {
-	struct fastrpc_channel_ctx *cctx;
-	struct fastrpc_device *fdevice;
-	struct fastrpc_user *fl = NULL;
+	struct fastrpc_user *fl;
 	unsigned long flags;
-
-	fdevice = miscdev_to_fdevice(filp->private_data);
-	cctx = fdevice->cctx;
 
 	fl = kzalloc(sizeof(*fl), GFP_KERNEL);
 	if (!fl)
-		return -ENOMEM;
+		return ERR_PTR(-ENOMEM);
 
-	/* Released in fastrpc_device_release() */
+	/* Released by the final user reference */
 	fastrpc_channel_ctx_get(cctx);
 
-	filp->private_data = fl;
 	spin_lock_init(&fl->lock);
 	mutex_init(&fl->mutex);
 	INIT_LIST_HEAD(&fl->pending);
@@ -1853,22 +1848,36 @@ static int fastrpc_device_open(struct inode *inode, struct file *filp)
 	INIT_LIST_HEAD(&fl->mmaps);
 	INIT_LIST_HEAD(&fl->user);
 	fl->cctx = cctx;
-	fl->is_secure_dev = fdevice->secure;
+	fl->is_secure_dev = secure;
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	fl->vermeer_cdsp = vermeer_cdsp;
+#endif
 
 	fl->sctx = fastrpc_session_alloc(fl);
 	if (!fl->sctx) {
-		dev_err(&cctx->rpdev->dev, "No session available\n");
 		mutex_destroy(&fl->mutex);
 		kfree(fl);
 		fastrpc_channel_ctx_put(cctx);
-		return -EBUSY;
+		return ERR_PTR(-EBUSY);
 	}
 
+	kref_init(&fl->refcount);
 	spin_lock_irqsave(&cctx->lock, flags);
 	list_add_tail(&fl->user, &cctx->users);
 	spin_unlock_irqrestore(&cctx->lock, flags);
-	kref_init(&fl->refcount);
 
+	return fl;
+}
+
+static int fastrpc_device_open(struct inode *inode, struct file *filp)
+{
+	struct fastrpc_device *fdevice = miscdev_to_fdevice(filp->private_data);
+	struct fastrpc_user *fl;
+
+	fl = fastrpc_open_user(fdevice->cctx, fdevice->secure, false);
+	if (IS_ERR(fl))
+		return PTR_ERR(fl);
+	filp->private_data = fl;
 	return 0;
 }
 
@@ -2375,44 +2384,9 @@ static int fastrpc_req_mem_map(struct fastrpc_user *fl, char __user *argp)
 
 #ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
 struct fastrpc_user *fastrpc_compat_open_user(struct fastrpc_channel_ctx *cctx,
-					      bool secure)
+					      bool secure, bool vermeer_cdsp)
 {
-	struct fastrpc_user *fl;
-	unsigned long flags;
-
-	fl = kzalloc(sizeof(*fl), GFP_KERNEL);
-	if (!fl)
-		return ERR_PTR(-ENOMEM);
-
-	/* Released in fastrpc_compat_release_user() via fastrpc_user_put() */
-	fastrpc_channel_ctx_get(cctx);
-
-	spin_lock_init(&fl->lock);
-	mutex_init(&fl->mutex);
-	INIT_LIST_HEAD(&fl->pending);
-	INIT_LIST_HEAD(&fl->interrupted);
-	INIT_LIST_HEAD(&fl->maps);
-	INIT_LIST_HEAD(&fl->mmaps);
-	INIT_LIST_HEAD(&fl->user);
-	fl->cctx = cctx;
-	fl->is_secure_dev = secure;
-	fl->vermeer_cdsp = cctx->domain_id == CDSP_DOMAIN_ID &&
-			   of_machine_is_compatible("xiaomi,vermeer");
-
-	fl->sctx = fastrpc_session_alloc(fl);
-	if (!fl->sctx) {
-		mutex_destroy(&fl->mutex);
-		kfree(fl);
-		fastrpc_channel_ctx_put(cctx);
-		return ERR_PTR(-EBUSY);
-	}
-
-	spin_lock_irqsave(&cctx->lock, flags);
-	list_add_tail(&fl->user, &cctx->users);
-	spin_unlock_irqrestore(&cctx->lock, flags);
-	kref_init(&fl->refcount);
-
-	return fl;
+	return fastrpc_open_user(cctx, secure, vermeer_cdsp);
 }
 
 void fastrpc_compat_release_user(struct fastrpc_user *fl)

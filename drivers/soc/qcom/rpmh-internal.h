@@ -205,7 +205,11 @@ void vermeer_record_tcs(struct rsc_drv *drv, const struct tcs_request *msg,
 int rpmh_rsc_write_ctrl_data(struct rsc_drv *drv,
 			     const struct tcs_request *msg);
 struct platform_device;
-int vermeer_rpmh_pm_init(struct platform_device *pdev, struct rsc_drv *drv);
+extern const struct dev_pm_ops rpmh_reap_pm_ops;
+u32 rpmh_pending_irqs(struct rsc_drv *drv);
+void rpmh_reap_pending(struct rsc_drv *drv);
+int vermeer_rpmh_pm_init(struct platform_device *pdev, struct rsc_drv *drv,
+			 work_func_t reap);
 bool vermeer_s2idle_entering(void);
 void rpmh_rsc_invalidate(struct rsc_drv *drv);
 void rpmh_rsc_write_next_wakeup(struct rsc_drv *drv);

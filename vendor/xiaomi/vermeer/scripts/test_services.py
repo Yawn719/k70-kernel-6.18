@@ -389,7 +389,8 @@ static int resume_core(void) {
 #define mutex_unlock(l) ((void)0)
 #define lockdep_assert_held(l) ((void)0)
 '''
-        for name in ('vermeer_order_clocks', 'resume', 'restore', 'block_role', 'defer_role'):
+        code += functions('usb-session.c', 'void vermeer_usb_order_clocks(', 'bool vermeer_usb_online(')
+        for name in ('resume', 'restore', 'block_role', 'defer_role'):
             index = src.index(' dwc3_qcom_' + name + '(')
             code += src[src.rindex('\nstatic ', 0, index):src.index('\n}', index)+2]
         code += r'''
@@ -400,7 +401,7 @@ int main(void) {
     struct dwc3_qcom q = {.vermeer=true, .pm_suspended=true, .dwc={DEVICE},
         .num_ports=1, .ignore_pipe_clk=true, .current_role=DEVICE,
         .clks=clocks, .num_clocks=6};
-    dwc3_qcom_vermeer_order_clocks(&q);
+    vermeer_usb_order_clocks(q.clks, q.num_clocks);
     const char *expected[] = {"xo","sleep","cfg_noc","core","mock_utmi","iface"};
     for (int i=0; i<6; i++) assert(!strcmp(clocks[i].id, expected[i]));
     const char *logs[] = {"I","IAi","IARi","IARCi","IARCUVS","ICUVS","dICUS","ICUVS"};

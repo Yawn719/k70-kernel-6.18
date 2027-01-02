@@ -25,7 +25,7 @@ void vermeer_adsprpc_cdsp_probe(struct fastrpc_channel_ctx *cctx);
 void vermeer_adsprpc_cdsp_remove(struct fastrpc_channel_ctx *cctx);
 
 struct fastrpc_user *fastrpc_compat_open_user(struct fastrpc_channel_ctx *cctx,
-					      bool secure);
+					      bool secure, bool vermeer_cdsp);
 void fastrpc_compat_release_user(struct fastrpc_user *fl);
 bool fastrpc_compat_channel_ready(struct fastrpc_channel_ctx *cctx);
 int fastrpc_compat_init_attach(struct fastrpc_user *fl, int pd);

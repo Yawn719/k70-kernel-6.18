@@ -263,7 +263,8 @@ bool msm_framebuffer_is_secure(struct drm_framebuffer *fb);
 bool msm_framebuffer_is_secure_cam(struct drm_framebuffer *fb);
 phys_addr_t msm_framebuffer_secure_phys(struct drm_framebuffer *fb);
 struct drm_gpuvm *msm_kms_init_sec_vm(struct drm_device *dev);
-#ifdef CONFIG_XIAOMI_VERMEER
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_DRM_MSM)
+void vermeer_sde_bind(struct device *dev);
 void k70_sde_sec_cam_prepare(struct drm_device *dev, struct drm_atomic_state *state);
 void k70_sde_sec_cam_complete(struct drm_device *dev, unsigned int crtc_mask);
 bool k70_sde_sec_cam_is_active(void);

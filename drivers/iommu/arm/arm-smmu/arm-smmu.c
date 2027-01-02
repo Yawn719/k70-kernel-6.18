@@ -37,6 +37,7 @@
 #include <linux/string_choices.h>
 #include <linux/vermeer_display.h>
 #include <linux/vermeer_gpu.h>
+#include "../../../platform/xiaomi/vermeer/smmu.h"
 
 #include <linux/fsl/mc.h>
 
@@ -836,40 +837,9 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 
 	domain->geometry.force_aperture = true;
 
-	/*
-	 * Honor the context bank's DT DMA window. Keep the 0x5fffffff cap for
-	 * context banks without qcom,iommu-vmid except venus_ns_pixel, whose
-	 * 4K P010 buffers (32 MiB aligned) exhaust 1.5 GiB alongside
-	 * concurrent sessions such as the dynamic wallpaper.
-	 */
-	if (of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank") ||
-	    of_device_is_compatible(dev->of_node, "qcom,msm-vidc,context-bank") ||
-	    of_device_is_compatible(dev->of_node, "qcom,smmu_sde_sec")) {
-		u32 pool[2];
-		u64 end;
-		bool is_vidc_ns_pixel =
-			of_device_is_compatible(dev->of_node, "qcom,msm-vidc,context-bank") &&
-			!of_property_match_string(dev->of_node, "label", "venus_ns_pixel");
-
-		ret = of_property_read_u32_array(dev->of_node,
-				"qcom,iommu-dma-addr-pool", pool, ARRAY_SIZE(pool));
-		if (ret)
-			goto out_clear_smmu;
-
-		end = (u64)pool[0] + pool[1] - 1;
-		if (!is_vidc_ns_pixel &&
-		    !of_property_present(dev->of_node, "qcom,iommu-vmid"))
-			end = min_t(u64, end, 0x5fffffffULL);
-		if (!pool[1] || !IS_ALIGNED(pool[0], SZ_4K) ||
-		    !IS_ALIGNED(pool[1], SZ_4K) ||
-		    pool[0] < domain->geometry.aperture_start ||
-		    end > domain->geometry.aperture_end) {
-			ret = -EINVAL;
-			goto out_clear_smmu;
-		}
-		domain->geometry.aperture_start = pool[0];
-		domain->geometry.aperture_end = end;
-	}
+	ret = vermeer_smmu_window(dev, domain);
+	if (ret)
+		goto out_clear_smmu;
 
 	if (vermeer_gpu_secure_device(dev)) {
 		if (fmt != ARM_64_LPAE_S1 || domain->type != IOMMU_DOMAIN_DMA) {
@@ -893,12 +863,6 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 	/* Initialise the context bank with our page table cfg */
 	arm_smmu_init_context_bank(smmu_domain, &pgtbl_cfg);
 	arm_smmu_write_context_bank(smmu, cfg->cbndx);
-	if (dev->of_node && of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank"))
-		dev_info(dev, "cvp smmu cb=%d actlr=%#x sctlr=%#x tcr=%#x\n",
-			 cfg->cbndx,
-			 arm_smmu_cb_read(smmu, cfg->cbndx, ARM_SMMU_CB_ACTLR),
-			 arm_smmu_cb_read(smmu, cfg->cbndx, ARM_SMMU_CB_SCTLR),
-			 arm_smmu_cb_read(smmu, cfg->cbndx, ARM_SMMU_CB_TCR));
 
 	/*
 	 * Request context fault interrupt. Do this last to avoid the
@@ -1747,120 +1711,13 @@ int qcom_iommu_get_fault_ids(struct iommu_domain *domain,
 }
 EXPORT_SYMBOL_GPL(qcom_iommu_get_fault_ids);
 
-static void qcom_iommu_add_dma_pool_resv_regions(struct device *dev,
-						 struct list_head *head)
-{
-	struct device_node *np = dev->of_node;
-	const __be32 *p, *end;
-	int len, naddr, nsize;
-	struct iommu_resv_region *curr, *prev, *tmp, *rgn;
-	LIST_HEAD(pool_list);
-	LIST_HEAD(resv_list);
-
-	if (!np)
-		return;
-
-	p = of_get_property(np, "qcom,iommu-dma-addr-pool", &len);
-	if (!p)
-		return;
-
-	len /= sizeof(u32);
-	naddr = of_n_addr_cells(np);
-	nsize = of_n_size_cells(np);
-	if (!naddr || !nsize || len % (naddr + nsize))
-		return;
-
-	end = p + len;
-	while (p < end) {
-		u64 start = of_read_number(p, naddr);
-		u64 length = of_read_number(p + naddr, nsize);
-		u64 stop;
-
-		p += naddr + nsize;
-		if (!length)
-			continue;
-		stop = start + length - 1;
-
-		list_for_each_entry(curr, &pool_list, list) {
-			if (stop >= curr->start &&
-			    start <= curr->start + curr->length - 1)
-				goto err_free_pool;
-			if (start < curr->start)
-				break;
-		}
-		rgn = iommu_alloc_resv_region(start, length, 0,
-					      IOMMU_RESV_RESERVED, GFP_KERNEL);
-		if (!rgn)
-			goto err_free_pool;
-		list_add_tail(&rgn->list, &curr->list);
-	}
-
-	if (list_empty(&pool_list))
-		return;
-
-	/* Reserve [0, first_start), inter-pool gaps, and [last_end, U64_MAX]. */
-	curr = list_first_entry(&pool_list, struct iommu_resv_region, list);
-	if (curr->start > 0) {
-		rgn = iommu_alloc_resv_region(0, curr->start, 0,
-					      IOMMU_RESV_RESERVED, GFP_KERNEL);
-		if (!rgn)
-			goto err_free_all;
-		list_add_tail(&rgn->list, &resv_list);
-	}
-
-	prev = NULL;
-	list_for_each_entry(curr, &pool_list, list) {
-		if (prev) {
-			u64 gap_start = prev->start + prev->length;
-			u64 gap_len = curr->start - gap_start;
-
-			if (gap_len) {
-				rgn = iommu_alloc_resv_region(gap_start, gap_len,
-							      0, IOMMU_RESV_RESERVED,
-							      GFP_KERNEL);
-				if (!rgn)
-					goto err_free_all;
-				list_add_tail(&rgn->list, &resv_list);
-			}
-		}
-		prev = curr;
-	}
-
-	if (prev && U64_MAX - prev->start > prev->length) {
-		u64 tail_start = prev->start + prev->length;
-		u64 tail_len = -tail_start;
-
-		if (tail_len) {
-			rgn = iommu_alloc_resv_region(tail_start, tail_len, 0,
-						      IOMMU_RESV_RESERVED, GFP_KERNEL);
-			if (!rgn)
-				goto err_free_all;
-			list_add_tail(&rgn->list, &resv_list);
-		}
-	}
-
-	list_splice(&resv_list, head);
-	goto err_free_pool;
-
-err_free_all:
-	list_for_each_entry_safe(curr, tmp, &resv_list, list) {
-		list_del(&curr->list);
-		kfree(curr);
-	}
-err_free_pool:
-	list_for_each_entry_safe(curr, tmp, &pool_list, list) {
-		list_del(&curr->list);
-		kfree(curr);
-	}
-}
-
 static void arm_smmu_get_resv_regions(struct device *dev,
 				      struct list_head *head)
 {
 	struct iommu_resv_region *region;
 	int prot = IOMMU_WRITE | IOMMU_NOEXEC | IOMMU_MMIO;
 
-	qcom_iommu_add_dma_pool_resv_regions(dev, head);
+	vermeer_smmu_reserve(dev, head);
 
 	region = iommu_alloc_resv_region(MSI_IOVA_BASE, MSI_IOVA_LENGTH,
 					 prot, IOMMU_RESV_SW_MSI, GFP_KERNEL);

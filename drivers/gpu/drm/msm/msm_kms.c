@@ -219,11 +219,6 @@ struct drm_gpuvm *msm_kms_init_vm(struct drm_device *dev, struct device *mdss_de
 	return vm;
 }
 
-#ifdef CONFIG_XIAOMI_VERMEER
-static struct drm_gpuvm *k70_sde_sec_vm;
-static struct iommu_domain *k70_sde_sec_domain;
-#endif
-
 struct drm_gpuvm *msm_kms_init_sec_vm(struct drm_device *dev)
 {
 	struct msm_drm_private *priv = dev->dev_private;
@@ -234,7 +229,7 @@ struct drm_gpuvm *msm_kms_init_sec_vm(struct drm_device *dev)
 	struct drm_gpuvm *vm;
 	u32 pool[2] = { 0x20000, 0xfffe0000 };
 
-	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) ||
+	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) || !IS_BUILTIN(CONFIG_DRM_MSM) ||
 	    !of_machine_is_compatible("xiaomi,vermeer"))
 		return NULL;
 
@@ -280,196 +275,14 @@ struct drm_gpuvm *msm_kms_init_sec_vm(struct drm_device *dev)
 	}
 
 	msm_mmu_set_fault_handler(to_msm_vm(vm)->mmu, kms, msm_kms_fault_handler);
-#ifdef CONFIG_XIAOMI_VERMEER
-	k70_sde_sec_vm = vm;
-	k70_sde_sec_domain = iommu_get_domain_for_dev(to_msm_vm(vm)->mmu->dev);
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_DRM_MSM)
+	vermeer_sde_bind(to_msm_vm(vm)->mmu->dev);
 #endif
 	pr_info("K70SDE-SEC: initialized sec_vm dev=%s pool=[%#x, +%#x]\n",
 		dev_name(&pdev->dev), pool[0], pool[1]);
 	put_device(&pdev->dev);
 	return vm;
 }
-
-#ifdef CONFIG_XIAOMI_VERMEER
-#define K70_VMID_CP_PIXEL		0x0a
-#define K70_VMID_CP_CAMERA_PREVIEW	0x1d
-#define K70_SDE_MAX_CRTCS		8
-
-static DEFINE_MUTEX(k70_sde_sec_lock);
-static bool k70_sde_sec_cam_active;
-static u64 k70_sde_sec_cam_mask;
-static u64 k70_sde_sec_cam_leaving[K70_SDE_MAX_CRTCS];
-static u64 k70_sde_sec_pix_mask;
-static u64 k70_sde_sec_pix_leaving[K70_SDE_MAX_CRTCS];
-static const u32 k70_sde_sec_sids[] = { 0x2801, 0x2c01 };
-
-static int k70_sde_sec_cam_set_locked(bool enable)
-{
-	struct msm_mmu *mmu;
-	int ret, ret2;
-
-	if (!k70_sde_sec_vm)
-		return -ENODEV;
-	mmu = to_msm_vm(k70_sde_sec_vm)->mmu;
-	if (!mmu || !mmu->dev)
-		return -ENODEV;
-	if (k70_sde_sec_cam_active == enable)
-		return 0;
-
-	if (enable) {
-		ret = k70_arm_smmu_sid_switch(mmu->dev, false);
-		if (ret) {
-			pr_err("K70SDE-SEC: sid_switch detach failed: %d\n", ret);
-			return ret;
-		}
-		ret = k70_scm_mem_protect_sd_ctrl(K70_VMID_CP_CAMERA_PREVIEW,
-						  k70_sde_sec_sids,
-						  ARRAY_SIZE(k70_sde_sec_sids));
-		if (ret) {
-			pr_err("K70SDE-SEC: SD_CTRL(0x1d) failed: %d\n", ret);
-			ret2 = k70_arm_smmu_sid_switch(mmu->dev, true);
-			if (ret2)
-				pr_err("K70SDE-SEC: sid_switch rollback failed: %d\n", ret2);
-			return ret;
-		}
-		WRITE_ONCE(k70_sde_sec_cam_active, true);
-		pr_info("K70SDE-SEC: camera preview enabled\n");
-		return 0;
-	}
-
-	ret = k70_scm_mem_protect_sd_ctrl(K70_VMID_CP_PIXEL,
-					  k70_sde_sec_sids,
-					  ARRAY_SIZE(k70_sde_sec_sids));
-	ret2 = k70_arm_smmu_sid_switch(mmu->dev, true);
-	if (ret || ret2)
-		pr_err("K70SDE-SEC: disable failed (scm=%d smmu=%d)\n", ret, ret2);
-	else
-		WRITE_ONCE(k70_sde_sec_cam_active, false);
-	pr_info("K70SDE-SEC: camera preview disabled (scm=%d smmu=%d)\n", ret, ret2);
-	return ret ? : ret2;
-}
-
-bool k70_sde_sec_cam_is_active(void)
-{
-	return READ_ONCE(k70_sde_sec_cam_active);
-}
-
-void k70_sde_sec_cam_prepare(struct drm_device *dev, struct drm_atomic_state *state)
-{
-	struct drm_plane *plane;
-	struct drm_plane_state *old_state, *new_state;
-	bool want_cam = false;
-	int i;
-
-	if (!of_machine_is_compatible("xiaomi,vermeer") || !k70_sde_sec_vm)
-		return;
-
-	mutex_lock(&k70_sde_sec_lock);
-	for_each_oldnew_plane_in_state(state, plane, old_state, new_state, i) {
-		unsigned int idx = drm_plane_index(plane);
-		u64 bit;
-		bool old_sec, old_cam, new_sec, new_cam;
-
-		if (idx >= 64)
-			continue;
-		bit = BIT_ULL(idx);
-		old_sec = old_state->crtc && old_state->fb &&
-			  msm_framebuffer_is_secure(old_state->fb);
-		old_cam = old_sec && msm_framebuffer_is_secure_cam(old_state->fb);
-		new_sec = new_state->crtc && new_state->fb &&
-			  msm_framebuffer_is_secure(new_state->fb);
-		new_cam = new_sec && msm_framebuffer_is_secure_cam(new_state->fb);
-
-		if (new_cam) {
-			k70_sde_sec_cam_mask |= bit;
-			want_cam = true;
-			if (new_state->crtc && drm_crtc_index(new_state->crtc) < K70_SDE_MAX_CRTCS)
-				k70_sde_sec_cam_leaving[drm_crtc_index(new_state->crtc)] &= ~bit;
-		} else if (old_cam && old_state->crtc &&
-			   drm_crtc_index(old_state->crtc) < K70_SDE_MAX_CRTCS) {
-			k70_sde_sec_cam_leaving[drm_crtc_index(old_state->crtc)] |= bit;
-		}
-
-		if (new_sec && !new_cam) {
-			k70_sde_sec_pix_mask |= bit;
-			if (new_state->crtc && drm_crtc_index(new_state->crtc) < K70_SDE_MAX_CRTCS)
-				k70_sde_sec_pix_leaving[drm_crtc_index(new_state->crtc)] &= ~bit;
-		} else if (old_sec && !old_cam && old_state->crtc &&
-			   drm_crtc_index(old_state->crtc) < K70_SDE_MAX_CRTCS) {
-			k70_sde_sec_pix_leaving[drm_crtc_index(old_state->crtc)] |= bit;
-		}
-	}
-
-	if (want_cam && !k70_sde_sec_cam_active) {
-		if (k70_sde_sec_pix_mask)
-			pr_warn("K70SDE-SEC: deferring cam preview, CP_PIXEL active mask=0x%llx\n",
-				k70_sde_sec_pix_mask);
-		else
-			k70_sde_sec_cam_set_locked(true);
-	}
-	mutex_unlock(&k70_sde_sec_lock);
-}
-
-void k70_sde_sec_cam_complete(struct drm_device *dev, unsigned int crtc_mask)
-{
-	int c;
-
-	if (!of_machine_is_compatible("xiaomi,vermeer") || !k70_sde_sec_vm)
-		return;
-
-	mutex_lock(&k70_sde_sec_lock);
-	for (c = 0; c < K70_SDE_MAX_CRTCS; c++) {
-		if (!(crtc_mask & BIT(c)))
-			continue;
-		if (k70_sde_sec_cam_leaving[c]) {
-			k70_sde_sec_cam_mask &= ~k70_sde_sec_cam_leaving[c];
-			k70_sde_sec_cam_leaving[c] = 0;
-		}
-		if (k70_sde_sec_pix_leaving[c]) {
-			k70_sde_sec_pix_mask &= ~k70_sde_sec_pix_leaving[c];
-			k70_sde_sec_pix_leaving[c] = 0;
-		}
-	}
-	if (k70_sde_sec_cam_active && !k70_sde_sec_cam_mask)
-		k70_sde_sec_cam_set_locked(false);
-	mutex_unlock(&k70_sde_sec_lock);
-}
-
-void k70_sde_sec_cam_disable(void)
-{
-	if (!of_machine_is_compatible("xiaomi,vermeer"))
-		return;
-
-	mutex_lock(&k70_sde_sec_lock);
-	k70_sde_sec_cam_mask = 0;
-	memset(k70_sde_sec_cam_leaving, 0, sizeof(k70_sde_sec_cam_leaving));
-	k70_sde_sec_pix_mask = 0;
-	memset(k70_sde_sec_pix_leaving, 0, sizeof(k70_sde_sec_pix_leaving));
-	if (k70_sde_sec_cam_active)
-		k70_sde_sec_cam_set_locked(false);
-	mutex_unlock(&k70_sde_sec_lock);
-}
-
-int k70_sde_sec_attach(bool attach)
-{
-	struct msm_mmu *mmu;
-	int ret = 0;
-
-	if (!k70_sde_sec_vm || !k70_sde_sec_domain)
-		return -ENODEV;
-	mmu = to_msm_vm(k70_sde_sec_vm)->mmu;
-	if (!mmu || !mmu->dev)
-		return -ENODEV;
-	if (attach)
-		ret = iommu_attach_device(k70_sde_sec_domain, mmu->dev);
-	else
-		iommu_detach_device(k70_sde_sec_domain, mmu->dev);
-	pr_info("K70SDE-SEC: sec_vm %s -> %d\n",
-		attach ? "attach" : "detach", ret);
-	return ret;
-}
-EXPORT_SYMBOL_GPL(k70_sde_sec_attach);
-#endif
 
 void msm_drm_kms_unregister(struct device *dev)
 {
