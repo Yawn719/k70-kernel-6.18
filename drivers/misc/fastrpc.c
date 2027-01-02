@@ -284,6 +284,7 @@ struct fastrpc_channel_ctx {
 #endif
 	struct list_head users;
 	struct kref refcount;
+	bool freezable_wait;
 	/* Flag if dsp attributes are cached */
 	bool valid_attributes;
 	/* Flag if audio PD init mem was allocated */
@@ -1288,6 +1289,12 @@ cleanup_fdlist:
 }
 
 #ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+static bool fastrpc_is_release(u32 handle, u32 sc)
+{
+	return handle == FASTRPC_INIT_HANDLE &&
+	       sc == FASTRPC_SCALARS(FASTRPC_RMID_INIT_RELEASE, 1, 0);
+}
+
 /* Reply, send failure and channel removal share one transport reference. */
 static bool fastrpc_claim_response(struct fastrpc_invoke_ctx *ctx)
 {
@@ -1327,24 +1334,6 @@ static int fastrpc_compat_send(struct fastrpc_invoke_ctx *ctx)
 }
 #endif
 
-static int fastrpc_message_client_id(const struct fastrpc_user *fl, u32 kernel,
-				     u32 handle, u32 sc)
-{
-	if (!kernel)
-		return fl->client_id;
-#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
-	/*
-	 * Kalama adsprpc sends INIT_RELEASE as KERNEL_MSG_WITH_NONZERO_PID.
-	 * Use the same ID as the release payload, even on deferred fput.
-	 * The arguments still live in kernel memory.
-	 */
-	if (fl->vermeer_cdsp && handle == FASTRPC_INIT_HANDLE &&
-	    sc == FASTRPC_SCALARS(FASTRPC_RMID_INIT_RELEASE, 1, 0))
-		return fl->client_id;
-#endif
-	return 0;
-}
-
 static int fastrpc_invoke_send(struct fastrpc_session_ctx *sctx,
 			       struct fastrpc_invoke_ctx *ctx,
 			       u32 kernel, uint32_t handle)
@@ -1355,8 +1344,11 @@ static int fastrpc_invoke_send(struct fastrpc_session_ctx *sctx,
 	int ret;
 
 	cctx = fl->cctx;
-	msg->client_id = fastrpc_message_client_id(fl, kernel, handle, ctx->sc);
+	msg->client_id = fl->client_id;
 	msg->tid = current->pid;
+
+	if (kernel)
+		msg->client_id = 0;
 
 	msg->ctx = ctx->ctxid | fl->pd;
 	msg->handle = handle;
@@ -1364,8 +1356,12 @@ static int fastrpc_invoke_send(struct fastrpc_session_ctx *sctx,
 	msg->addr = ctx->buf ? ctx->buf->dma_addr : 0;
 	msg->size = roundup(ctx->msg_sz, PAGE_SIZE);
 #ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
-	if (fl->vermeer_cdsp)
+	if (fl->vermeer_cdsp) {
+		/* Kalama INIT_RELEASE carries the payload PID even on deferred fput. */
+		if (fastrpc_is_release(handle, ctx->sc))
+			msg->client_id = fl->client_id;
 		return fastrpc_compat_send(ctx);
+	}
 #endif
 	fastrpc_context_get(ctx);
 
@@ -1429,15 +1425,7 @@ wait:
 		if (!wait_for_completion_timeout(&ctx->work, 10 * HZ))
 			err = -ETIMEDOUT;
 	} else {
-		/*
-		 * Freezable: the freezer must not interrupt the wait. On
-		 * -ERESTARTSYS the context stays queued on the DSP and the
-		 * restarted ioctl sends a second one; the DSP then completes the
-		 * orphaned context and its reply (for a listener thread: the
-		 * DSP's next reverse-RPC request) is lost, once per suspend.
-		 */
-		err = wait_for_completion_state(&ctx->work,
-						TASK_INTERRUPTIBLE | TASK_FREEZABLE);
+		err = vermeer_rpc_wait(&ctx->work, fl->cctx->freezable_wait);
 	}
 
 	if (err == -ETIMEDOUT)
@@ -2411,8 +2399,7 @@ void fastrpc_compat_snapshot(struct fastrpc_channel_ctx *cctx, struct vermeer_rp
 		}
 		stats->waiting++;
 		stats->clients |= BIT(ctx->client_id - 1);
-		if (ctx->msg.handle == FASTRPC_INIT_HANDLE &&
-		    ctx->sc == FASTRPC_SCALARS(FASTRPC_RMID_INIT_RELEASE, 1, 0))
+		if (fastrpc_is_release(ctx->msg.handle, ctx->sc))
 			stats->release++;
 	}
 	spin_unlock_irqrestore(&cctx->lock, flags);
@@ -2882,6 +2869,8 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 #ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
 	init_rwsem(&data->compat_send);
 #endif
+	data->freezable_wait = IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+			       of_machine_is_compatible("xiaomi,vermeer");
 	data->domain_id = domain_id;
 	data->rpdev = rpdev;
 	dev_set_drvdata(&rpdev->dev, data);

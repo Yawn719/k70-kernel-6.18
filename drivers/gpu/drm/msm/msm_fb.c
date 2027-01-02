@@ -4,8 +4,6 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
-#include <linux/vermeer_display.h>
-
 #include <drm/drm_crtc.h>
 #include <drm/drm_damage_helper.h>
 #include <drm/drm_file.h>
@@ -85,28 +83,17 @@ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
 	struct msm_drm_private *priv = fb->dev->dev_private;
 	struct msm_framebuffer *msm_fb = to_msm_framebuffer(fb);
 	struct drm_gpuvm *vm = msm_fb->secure ? priv->kms->sec_vm : priv->kms->vm;
+	u64 camera_iova[DRM_FORMAT_MAX_PLANES];
 	int ret, i, n = fb->format->num_planes;
-
-	if (msm_fb->secure_cam) {
-		for (i = 0; i < n; i++) {
-			phys_addr_t phys = 0;
-
-			if (fb->obj[i] && fb->obj[i]->import_attach)
-				phys = k70_dmabuf_secure_phys(fb->obj[i]->import_attach->dmabuf);
-			if (!phys || phys + (u64)fb->obj[i]->size > 0x100000000ULL)
-				return -ERANGE;
-		}
-		if (needs_dirtyfb)
-			refcount_inc(&msm_fb->dirtyfb);
-		if (atomic_inc_return(&msm_fb->prepare_count) > 1)
-			return 0;
-		for (i = 0; i < n; i++)
-			msm_fb->iova[i] = k70_dmabuf_secure_phys(fb->obj[i]->import_attach->dmabuf);
-		return 0;
-	}
 
 	if (!vm)
 		return -EACCES;
+
+	if (msm_fb->secure_cam) {
+		ret = vermeer_sde_camera_iova(fb->obj, n, camera_iova);
+		if (ret)
+			return ret;
+	}
 
 	if (needs_dirtyfb)
 		refcount_inc(&msm_fb->dirtyfb);
@@ -115,6 +102,10 @@ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
 		return 0;
 
 	for (i = 0; i < n; i++) {
+		if (msm_fb->secure_cam) {
+			msm_fb->iova[i] = camera_iova[i];
+			continue;
+		}
 		msm_gem_vma_get(fb->obj[i]);
 		ret = msm_gem_get_and_pin_iova(fb->obj[i], vm, &msm_fb->iova[i]);
 		drm_dbg_state(fb->dev, "FB[%u]: iova[%d]: %08llx (%d)\n",
@@ -175,14 +166,6 @@ bool msm_framebuffer_is_secure(struct drm_framebuffer *fb)
 bool msm_framebuffer_is_secure_cam(struct drm_framebuffer *fb)
 {
 	return fb && to_msm_framebuffer(fb)->secure_cam;
-}
-
-phys_addr_t msm_framebuffer_secure_phys(struct drm_framebuffer *fb)
-{
-	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) || !fb || !fb->obj[0] ||
-	    !fb->obj[0]->import_attach)
-		return 0;
-	return k70_dmabuf_secure_phys(fb->obj[0]->import_attach->dmabuf);
 }
 
 struct drm_framebuffer *msm_framebuffer_create(struct drm_device *dev,
@@ -259,7 +242,6 @@ static struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
 		unsigned int width = mode_cmd->width / (i ? info->hsub : 1);
 		unsigned int height = mode_cmd->height / (i ? info->vsub : 1);
 		unsigned int min_size;
-		bool secure, camera;
 
 		min_size = (height - 1) * mode_cmd->pitches[i]
 			 + width * info->cpp[i]
@@ -275,35 +257,20 @@ static struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
 			goto fail;
 		}
 
-		/* All planes share one translation mode and one security domain. */
-		secure = msm_gem_is_secure(bos[i]);
-		camera = secure && k70_dmabuf_is_secure_cam(bos[i]->import_attach->dmabuf);
-
-		if (i && (secure != msm_fb->secure || camera != msm_fb->secure_cam)) {
+		/* A modular KMS lacks the built-in secure display callbacks. */
+		if (IS_MODULE(CONFIG_DRM_MSM) && msm_gem_is_secure(bos[i])) {
 			ret = -EACCES;
 			goto fail;
 		}
-		msm_fb->secure = secure;
-		msm_fb->secure_cam = camera;
-
 		msm_fb->base.obj[i] = bos[i];
 	}
 
+	ret = vermeer_sde_check_planes(bos, n, &msm_fb->secure, &msm_fb->secure_cam);
+	if (ret)
+		goto fail;
 	if (msm_fb->secure && !kms->sec_vm) {
 		ret = -EACCES;
 		goto fail;
-	}
-	if (msm_fb->secure_cam) {
-		for (i = 0; i < n; i++) {
-			phys_addr_t phys = 0;
-
-			if (bos[i]->import_attach)
-				phys = k70_dmabuf_secure_phys(bos[i]->import_attach->dmabuf);
-			if (!phys || phys + (u64)bos[i]->size > 0x100000000ULL) {
-				ret = -ERANGE;
-				goto fail;
-			}
-		}
 	}
 
 	drm_helper_mode_fill_fb_struct(dev, fb, info, mode_cmd);

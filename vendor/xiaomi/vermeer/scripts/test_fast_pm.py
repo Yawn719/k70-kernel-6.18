@@ -591,9 +591,115 @@ int main(void) {
 }
 """)
 
+    def test_sde_secure_planes(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/sde.c').read_text()
+        code = src[src.index('int vermeer_sde_camera_iova('):src.index('void vermeer_sde_bind(')]
+        self.execute(r"""
+typedef uint64_t u64, phys_addr_t;
+struct dma_buf { bool secure, camera; u64 phys; };
+struct dma_buf_attachment { struct dma_buf *dmabuf; };
+struct drm_gem_object { struct dma_buf_attachment *import_attach; u64 size; };
+#define k70_dmabuf_is_secure(b) ((b)->secure)
+#define k70_dmabuf_is_secure_cam(b) ((b)->camera)
+#define k70_dmabuf_secure_phys(b) ((b)->phys)
+#define BIT_ULL(n) (1ULL << (n))
+""" + code + r"""
+int main(void)
+{
+    struct dma_buf a = { true, true, 0xfffff000 }, b = { true, true, 4096 };
+    struct dma_buf_attachment aa = { &a }, ab = { &b };
+    struct drm_gem_object x = { &aa, 4096 }, y = { &ab, 8192 };
+    struct drm_gem_object *planes[] = { &x, &y };
+    u64 addr[2] = {};
+    bool secure = false, camera = false;
+    assert(!vermeer_sde_check_planes(planes, 2, &secure, &camera) && secure && camera);
+    assert(!vermeer_sde_camera_iova(planes, 2, addr));
+    assert(addr[0] == a.phys && addr[1] == b.phys);
+    x.size++;
+    assert(vermeer_sde_camera_iova(planes, 2, addr) == -ERANGE);
+    a.phys = UINT64_MAX - 4095;
+    assert(vermeer_sde_check_planes(planes, 2, &secure, &camera) == -ERANGE);
+    a.phys = 0;
+    assert(vermeer_sde_camera_iova(planes, 2, NULL) == -ERANGE);
+    b.camera = false;
+    assert(vermeer_sde_check_planes(planes, 2, &secure, &camera) == -EACCES);
+    a.camera = false;
+    assert(!vermeer_sde_check_planes(planes, 2, &secure, &camera) && secure && !camera);
+    y.import_attach = NULL;
+    assert(vermeer_sde_check_planes(planes, 2, &secure, &camera) == -EACCES);
+    x.import_attach = NULL;
+    assert(!vermeer_sde_check_planes(planes, 2, &secure, &camera) && !secure && !camera);
+    return 0;
+}
+""")
+
+    def test_usb_session_suspend_abort(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/usb-session.c').read_text()
+        code = src[src.index('bool vermeer_usb_veto('):]
+        self.execute(r"""
+struct vermeer_usb_session { bool ws; unsigned int irq; };
+struct device { bool active; };
+static int pm_suspend_target_state, holds, arms, disarms, wakeups, paths, error;
+static bool online;
+#define PM_SUSPEND_TO_IDLE 1
+#define CONFIG_PM_SLEEP 1
+#define vermeer_usb_online(s) online
+#define vermeer_usb_hold(s) (++holds)
+#define pm_runtime_active(d) ((d)->active)
+#define enable_irq_wake(i) (++arms, error)
+#define disable_irq_wake(i) (assert((i)==42), ++disarms, error)
+#define dev_err_probe(d,r,...) (r)
+#define device_set_wakeup_path(d) (++paths)
+#define pm_wakeup_irq() 42
+#define __pm_wakeup_event(s,t) (assert((t)==1000), ++wakeups)
+""" + code + r"""
+int main(void)
+{
+    struct vermeer_usb_session s = { .ws = true };
+    struct device d = {};
+    assert(!vermeer_usb_veto(&s));
+    online = true;
+    assert(vermeer_usb_veto(&s) && holds == 1);
+    pm_suspend_target_state = PM_SUSPEND_TO_IDLE;
+    assert(!vermeer_usb_veto(&s));
+    assert(vermeer_usb_suspend(&s, &d, false, 42) == -EBUSY);
+    d.active = true;
+    assert(vermeer_usb_suspend(&s, &d, true, 42) == -EBUSY);
+    assert(vermeer_usb_suspend(&s, &d, false, -1) == -EBUSY && !arms);
+    error = -EIO;
+    assert(vermeer_usb_suspend(&s, &d, false, 42) == error && !s.irq && !paths);
+    error = 0;
+    assert(!vermeer_usb_suspend(&s, &d, false, 42) && s.irq == 42 && paths == 1);
+    assert(!vermeer_usb_resume(&s) && !s.irq && disarms == 1 && wakeups == 1);
+    online = false;
+    assert(!vermeer_usb_suspend(&s, &d, false, 42) && !s.irq && arms == 2);
+    return 0;
+}
+""")
+
+    def test_fastrpc_freezer_policy(self):
+        src = (ROOT / 'drivers/misc/fastrpc_vermeer_compat.h').read_text()
+        code = src[src.index('static inline int vermeer_rpc_wait('):src.index('struct fastrpc_channel_ctx;')]
+        self.execute(r"""
+struct completion { int state; };
+#define TASK_INTERRUPTIBLE 1
+#define TASK_FREEZABLE 2
+#define wait_for_completion_state(c,s) ((c)->state = (s), -EINTR)
+#define wait_for_completion_interruptible(c) ((c)->state = 1, -EINTR)
+""" + code + r"""
+int main(void)
+{
+    struct completion c = {};
+    assert(vermeer_rpc_wait(&c, false) == -EINTR && c.state == 1);
+    assert(vermeer_rpc_wait(&c, true) == -EINTR && c.state == 3);
+    return 0;
+}
+""")
+
     def test_vermeer_sde_unbind(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/sde.c').read_text()
         body = src[src.index('#define K70_VMID_CP_PIXEL'):src.index('bool k70_sde_sec_cam_is_active')]
+        body = body[:body.index('/* Validate the entire scanout')] + body[body.index('void vermeer_sde_bind('):]
         body += src[src.index('void k70_sde_sec_cam_disable('):]
         self.execute(r"""
 #include <string.h>
@@ -933,7 +1039,8 @@ struct fastrpc_invoke_ctx {
 #define fastrpc_context_get(c) ((c)->refs++)
 #define fastrpc_context_put(c) ((c)->refs--)
 static int result;
-#define rpmsg_send(e,m,s) (result)
+static bool reply;
+#define rpmsg_send(e,m,s) ({ if (reply) { assert(fastrpc_claim_response(ctx)); fastrpc_context_put(ctx); } result; })
 """ + body + """
 int main(void)
 {
@@ -945,6 +1052,9 @@ int main(void)
     result = -ETIMEDOUT;
     assert(fastrpc_compat_send(&ctx) == result && ctx.refs == 1);
     assert(!fastrpc_claim_response(&ctx));
+    reply = true;
+    assert(fastrpc_compat_send(&ctx) == result && ctx.refs == 1 && !ctx.response_pending);
+    reply = false;
     result = 0;
     assert(!fastrpc_compat_send(&ctx) && ctx.refs == 2);
     fastrpc_context_put(&ctx);
@@ -965,12 +1075,40 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 #define FASTRPC_INIT_HANDLE 1
 #define FASTRPC_RMID_INIT_RELEASE 1
-struct fastrpc_user { int client_id; bool vermeer_cdsp; };
+struct fastrpc_user { int client_id, pd; bool vermeer_cdsp; struct fastrpc_channel_ctx *cctx; };
 struct fastrpc_invoke_args { u64 ptr, length; int fd, attr; };
 """
-        code += src[src.index('static int fastrpc_message_client_id('):
-                    src.index('static int fastrpc_invoke_send(')]
         code += """
+struct fastrpc_session_ctx;
+struct fastrpc_channel_ctx { int unused; };
+struct fastrpc_msg { int client_id, tid, ctx, handle, sc, addr, size; };
+struct fastrpc_invoke_ctx {
+    struct fastrpc_user *fl;
+    struct fastrpc_msg msg;
+    u32 sc, ctxid;
+    struct { int dma_addr; } *buf;
+};
+static struct { int pid; } task;
+#define current (&task)
+#define roundup(v,s) 0
+#define rpmsg_send(e,m,s) ((void)cctx, 0)
+#define fastrpc_compat_send(ctx) ((void)cctx, 0)
+#define fastrpc_context_get(ctx)
+#define fastrpc_context_put(ctx) ((void)0)
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+"""
+        code += src[src.index('static bool fastrpc_is_release('):
+                    src.index('/* Reply, send failure')]
+        code += '#endif\n'
+        code += src[src.index('static int fastrpc_invoke_send('):
+                    src.index('static int fastrpc_internal_invoke(', src.index('static int fastrpc_invoke_send('))]
+        code += """
+static int fastrpc_message_client_id(struct fastrpc_user *fl, bool kernel, u32 handle, u32 sc)
+{
+    struct fastrpc_invoke_ctx ctx = { .fl = fl, .sc = sc };
+    assert(!fastrpc_invoke_send(NULL, &ctx, kernel, handle));
+    return ctx.msg.client_id;
+}
 static int fastrpc_internal_invoke(struct fastrpc_user *fl, bool kernel,
         u32 handle, u32 sc, struct fastrpc_invoke_args *arg)
 {
@@ -2218,7 +2356,8 @@ int main(void) {
     def test_rpmh_async_ownership(self):
         src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
         rsc = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
-        copy = rsc[rsc.index('static const struct tcs_request *rpmh_slot_copy('):].split('\n}', 1)[0]
+        rsc += (ROOT / 'drivers/soc/qcom/rpmh-vermeer.c').read_text()
+        copy = rsc[rsc.index('const struct tcs_request *rpmh_slot_copy('):].split('\n}', 1)[0]
         self.assertIn('rpmh_slot_copy(drv, tcs_id - tcs->offset, msg)', rsc)
         def body(name):
             start = src.index(name)
@@ -2640,7 +2779,10 @@ int main(void) {
 
     def test_rpmh_control_readback_budget(self):
         src = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
-        start = src.index('static bool rpmh_poll_interrupted(')
+        policy = (ROOT / 'drivers/soc/qcom/rpmh-vermeer.c').read_text()
+        poll = policy[policy.index('static bool rpmh_poll_interrupted('):
+                      policy.index('/* Return with drv->lock')]
+        start = src.index('static bool rpmh_active_write(')
         end = src.index('static bool rpmh_disarm(', start)
         send = src[src.index('int rpmh_rsc_send_data('):]
         self.assertLess(send.index('!in_task() || irqs_disabled()'), send.index('might_sleep();'))
@@ -2665,7 +2807,7 @@ static bool pm_freezing, suspended, freeze_on_poll;
 #define udelay(n) (delays+=(n))
 #define readl_poll_timeout(a,v,c,d,t) ({ assert((t)==USEC_PER_SEC && (d)>0); sleeps++; \
     pm_freezing=freeze_on_poll; (v)=readl(a); if (freeze_on_poll) assert(c); (c)?0:-1; })
-""" + src[start:end] + r"""
+""" + poll + src[start:end] + r"""
 int main(void) {
     accept=12;
     assert(!rpmh_active_write(NULL,0,0,1,false));
@@ -2822,7 +2964,7 @@ static int wakes;
 #define wake_up(x) (wakes++)
 #define rpmh_tx_done(r) do { assert(drv->lock); done++; } while(0)
 #define IRQ_HANDLED 1
-""" + body('static const struct tcs_request *rpmh_slot_copy(') +
+""" + body('const struct tcs_request *rpmh_slot_copy(') +
         body('static bool rpmh_disarm(') + body('static bool rpmh_irq_matches(') +
         body('static void rpmh_mask_slot(') +
         body('static void rpmh_defer_cleanup(') + body('static int rpmh_start_active(') +
@@ -2861,7 +3003,7 @@ static void simulate_wait(void) {
 #define spin_lock_irq(l) spin_lock(l)
 #define wait_event_lock_irq_timeout(q,c,l,t) ({ long remain=(t); if (!(c)) { \
     spin_unlock(&(l)); simulate_wait(); spin_lock(&(l)); assert(c); remain--; } remain; })
-""" + body('static int claim_tcs_for_req(') + body('static int rpmh_wait_for_tcs(') + r"""
+""" + body('int rpmh_claim_tcs_for_req(') + body('int rpmh_wait_for_tcs(') + r"""
 int main(void)
 {
     struct tcs_group *g=drv.tcs;
@@ -3099,10 +3241,10 @@ int main(void)
     assert(!drv.cleanup && !drv.tcs_in_use);
     g->req[0]=&other.msg;
     drv.cleanup=drv.tcs_in_use=28;
-    assert(claim_tcs_for_req(&drv,g,&batch[0].msg)==-EAGAIN);
+    assert(rpmh_claim_tcs_for_req(&drv,g,&batch[0].msg)==-EAGAIN);
     spin_unlock(&drv.lock);
     rpmh_wait_pm_notify(&drv.wait_pm,PM_POST_SUSPEND,NULL);
-    assert(!drv.freezing && claim_tcs_for_req(&drv,g,&other.msg)==-EBUSY);
+    assert(!drv.freezing && rpmh_claim_tcs_for_req(&drv,g,&other.msg)==-EBUSY);
     return 0;
 }
 """)

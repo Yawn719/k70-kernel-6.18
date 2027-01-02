@@ -26,6 +26,7 @@ SHARED = ('Makefile', 'BUILD.bazel', 'arch/arm64/configs/gki_defconfig', 'init/m
           'drivers/soc/qcom/llcc-qcom.c',
           'drivers/soc/qcom/mdt_loader.c',
           'drivers/gpu/drm/msm/adreno/adreno_gpu.c',
+          'drivers/gpu/drm/msm/msm_gem_submit.c',
           'drivers/gpu/drm/drm_atomic_uapi.c',
           'drivers/gpu/drm/msm/adreno/adreno_device.c')
 

@@ -6,7 +6,10 @@
 
 #include <linux/clk.h>
 #include <linux/device.h>
+#include <linux/interrupt.h>
+#include <linux/pm_runtime.h>
 #include <linux/power_supply.h>
+#include <linux/suspend.h>
 #include "usb-session.h"
 
 /*
@@ -38,7 +41,7 @@ void vermeer_usb_order_clocks(struct clk_bulk_data *clks, int count)
 	memcpy(clks, sorted, sizeof(sorted));
 }
 
-bool vermeer_usb_online(struct vermeer_usb_session *session)
+static bool vermeer_usb_online(struct vermeer_usb_session *session)
 {
 	union power_supply_propval online;
 	struct power_supply *usb;
@@ -66,7 +69,7 @@ bool vermeer_usb_online(struct vermeer_usb_session *session)
  * Recheck VBUS as gadget disconnect events can be lost on this board.
  * A stalled worker must not leave a permanent wakeup source behind.
  */
-void vermeer_usb_hold(struct vermeer_usb_session *session)
+static void vermeer_usb_hold(struct vermeer_usb_session *session)
 {
 	__pm_wakeup_event(session->ws, 5000);
 	mod_delayed_work(system_freezable_wq, &session->check,
@@ -103,4 +106,44 @@ void vermeer_usb_stop(struct vermeer_usb_session *session)
 		session->ws = NULL;
 	}
 	session->dwc = NULL;
+}
+
+bool vermeer_usb_veto(struct vermeer_usb_session *session)
+{
+	if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE || !vermeer_usb_online(session))
+		return false;
+	if (session->ws)
+		vermeer_usb_hold(session);
+	return true;
+}
+
+/* Recheck the configured link after prepare, before gadget disconnect. */
+int vermeer_usb_suspend(struct vermeer_usb_session *session, struct device *dev,
+			 bool suspended, int irq)
+{
+	int ret;
+
+	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE || !vermeer_usb_online(session))
+		return 0;
+	if (!pm_runtime_active(dev) || suspended || irq <= 0)
+		return -EBUSY;
+	ret = enable_irq_wake(irq);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot arm gadget wake IRQ\n");
+	session->irq = irq;
+	device_set_wakeup_path(dev);
+	return 0;
+}
+
+/* Also runs on unwind if another device aborts suspend. */
+int vermeer_usb_resume(struct vermeer_usb_session *session)
+{
+	int ret = disable_irq_wake(session->irq);
+
+#ifdef CONFIG_PM_SLEEP
+	if (session->ws && pm_wakeup_irq() == session->irq)
+		__pm_wakeup_event(session->ws, 1000);
+#endif
+	session->irq = 0;
+	return ret;
 }

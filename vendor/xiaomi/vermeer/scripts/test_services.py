@@ -323,7 +323,7 @@ int main(void) {
         resume = glue.split('static int dwc3_qcom_pm_resume(', 1)[1].split('\n}', 1)[0]
         suspend = glue.split('static int dwc3_qcom_pm_suspend(', 1)[1].split('\n}', 1)[0]
         order = [suspend.index(token) for token in (
-            'enable_irq_wake(', 'pm_runtime_resume_and_get(dev)', 'pm_runtime_put_noidle(dev)',
+            'vermeer_usb_suspend(', 'pm_runtime_resume_and_get(dev)', 'pm_runtime_put_noidle(dev)',
             'dwc3_qcom_block_role(qcom, true)', 'dwc3_pm_suspend(', 'dwc3_qcom_suspend(')]
         self.assertEqual(order, sorted(order))
         order = [resume.index(token) for token in (
@@ -389,7 +389,7 @@ static int resume_core(void) {
 #define mutex_unlock(l) ((void)0)
 #define lockdep_assert_held(l) ((void)0)
 '''
-        code += functions('usb-session.c', 'void vermeer_usb_order_clocks(', 'bool vermeer_usb_online(')
+        code += functions('usb-session.c', 'void vermeer_usb_order_clocks(', 'static bool vermeer_usb_online(')
         for name in ('resume', 'restore', 'block_role', 'defer_role'):
             index = src.index(' dwc3_qcom_' + name + '(')
             code += src[src.rindex('\nstatic ', 0, index):src.index('\n}', index)+2]

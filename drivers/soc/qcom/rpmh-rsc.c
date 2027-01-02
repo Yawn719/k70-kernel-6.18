@@ -9,7 +9,6 @@
 #include <linux/atomic.h>
 #include <linux/cpu_pm.h>
 #include <linux/delay.h>
-#include <linux/freezer.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -492,56 +491,9 @@ static void enable_tcs_irq(struct rsc_drv *drv, int tcs_id, bool enable)
 }
 
 #ifdef CONFIG_XIAOMI_VERMEER
-/*
- * A missing IRQ must not pin caller memory. Keep the exact command list
- * for resource exclusion even if CMD_ENABLE subsequently reads as zero.
- * Only one of ACTIVE and borrowed WAKE can serve a given controller.
- */
-static const struct tcs_request *rpmh_slot_copy(struct rsc_drv *drv, int index,
-						const struct tcs_request *msg)
-{
-	struct rpmh_request *copy = &drv->slot_copy[index];
-
-	lockdep_assert_held(&drv->lock);
-	memcpy(copy->cmd, msg->cmds, msg->num_cmds * sizeof(*copy->cmd));
-	copy->msg = *msg;
-	copy->msg.cmds = copy->cmd;
-	return &copy->msg;
-}
-
-/* Device prepare runs after the freezer has waited for active workers. */
-static bool rpmh_poll_interrupted(void)
-{
-#if defined(CONFIG_FREEZER) && IS_BUILTIN(CONFIG_QCOM_RPMH)
-	if (READ_ONCE(pm_freezing))
-		return true;
-#endif
-	return pm_suspend_in_progress();
-}
-
-/* Bound IRQ latency even if a control register stops accepting writes. */
 static bool rpmh_active_write(struct rsc_drv *drv, int reg, int id, u32 value, bool can_sleep)
 {
-	void __iomem *addr = tcs_reg_addr(drv, reg, id);
-	u32 actual;
-	int i;
-
-	writel(value, addr);
-	for (i = 0; i < 10; i++) {
-		if (readl(addr) == value)
-			return true;
-		udelay(1);
-	}
-	if (readl(addr) == value)
-		return true;
-	if (!can_sleep || rpmh_poll_interrupted())
-		return false;
-
-	/* Only a submitting task may sleep. Stop polling when suspend starts. */
-	if (readl_poll_timeout(addr, actual, actual == value || rpmh_poll_interrupted(),
-			       1000, USEC_PER_SEC))
-		return false;
-	return actual == value;
+	return rpmh_write_checked(tcs_reg_addr(drv, reg, id), value, can_sleep);
 }
 
 static bool rpmh_disarm(struct rsc_drv *drv, int id, bool can_sleep)
@@ -1039,7 +991,7 @@ static int find_free_tcs(struct tcs_group *tcs)
 }
 
 /**
- * claim_tcs_for_req() - Claim a tcs in the given tcs_group; only for active.
+ * rpmh_claim_tcs_for_req() - Claim a tcs in the given tcs_group; only for active.
  * @drv: The controller.
  * @tcs: The tcs_group used for ACTIVE_ONLY transfers.
  * @msg: The data to be sent.
@@ -1053,7 +1005,7 @@ static int find_free_tcs(struct tcs_group *tcs)
  * Return: The id of the claimed tcs or -EBUSY if a matching msg is in flight
  * or the tcs_group is full. During system sleep -EAGAIN requests cleanup.
  */
-static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
+int rpmh_claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
 			     const struct tcs_request *msg)
 {
 	int ret;
@@ -1072,39 +1024,6 @@ static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
 #endif
 	return find_free_tcs(tcs);
 }
-
-#ifdef CONFIG_XIAOMI_VERMEER
-/* Return with drv->lock held so the caller can immediately reserve the slot. */
-static int rpmh_wait_for_tcs(struct rsc_drv *drv, struct tcs_group *tcs,
-			     const struct tcs_request *msg)
-{
-	unsigned long deadline = jiffies + RPMH_TIMEOUT_MS;
-	long left = RPMH_TIMEOUT_MS;
-	int id;
-
-	for (;;) {
-		left = wait_event_lock_irq_timeout(drv->tcs_wait,
-				(id = claim_tcs_for_req(drv, tcs, msg)) != -EBUSY,
-				drv->lock, left);
-		if (id >= 0)
-			return id;
-
-		/* Recheck a missed IRQ or help a worker that cannot run until thaw. */
-		spin_unlock_irq(&drv->lock);
-		rpmh_rsc_reap(drv, RPMH_REAP_POLL);
-		spin_lock_irq(&drv->lock);
-		id = claim_tcs_for_req(drv, tcs, msg);
-		if (id >= 0)
-			return id;
-		left = deadline - jiffies;
-		if (left <= 0)
-			return -ETIMEDOUT;
-		if (id == -EAGAIN)
-			return -EBUSY;
-		/* A concurrent voter won the slot. Keep the remaining budget. */
-	}
-}
-#endif
 
 /**
  * rpmh_rsc_send_data() - Write / trigger active-only message.
@@ -1163,7 +1082,7 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 #else
 	/* Wait forever for a free tcs. It better be there eventually! */
 	wait_event_lock_irq(drv->tcs_wait,
-			    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
+			    (tcs_id = rpmh_claim_tcs_for_req(drv, tcs, msg)) >= 0,
 			    drv->lock);
 #endif
 

@@ -6,12 +6,96 @@
 
 
 #include <linux/devm-helpers.h>
+#include <linux/freezer.h>
+#include <linux/iopoll.h>
 #include <linux/platform_device.h>
 #include <linux/timekeeping.h>
 #include <linux/module.h>
 #include <linux/suspend.h>
 #include <soc/qcom/rpmh.h>
 #include "rpmh-internal.h"
+
+/*
+ * A missing IRQ must not pin caller memory. Keep the exact command list
+ * for resource exclusion even if CMD_ENABLE subsequently reads as zero.
+ * Only one of ACTIVE and borrowed WAKE can serve a given controller.
+ */
+const struct tcs_request *rpmh_slot_copy(struct rsc_drv *drv, int index,
+						const struct tcs_request *msg)
+{
+	struct rpmh_request *copy = &drv->slot_copy[index];
+
+	lockdep_assert_held(&drv->lock);
+	memcpy(copy->cmd, msg->cmds, msg->num_cmds * sizeof(*copy->cmd));
+	copy->msg = *msg;
+	copy->msg.cmds = copy->cmd;
+	return &copy->msg;
+}
+
+/* Device prepare runs after the freezer has waited for active workers. */
+static bool rpmh_poll_interrupted(void)
+{
+#if defined(CONFIG_FREEZER) && IS_BUILTIN(CONFIG_QCOM_RPMH)
+	if (READ_ONCE(pm_freezing))
+		return true;
+#endif
+	return pm_suspend_in_progress();
+}
+
+/* Bound IRQ latency even if a control register stops accepting writes. */
+bool rpmh_write_checked(void __iomem *addr, u32 value, bool can_sleep)
+{
+	u32 actual;
+	int i;
+
+	writel(value, addr);
+	for (i = 0; i < 10; i++) {
+		if (readl(addr) == value)
+			return true;
+		udelay(1);
+	}
+	if (readl(addr) == value)
+		return true;
+	if (!can_sleep || rpmh_poll_interrupted())
+		return false;
+
+	/* Only a submitting task may sleep. Stop polling when suspend starts. */
+	if (readl_poll_timeout(addr, actual, actual == value || rpmh_poll_interrupted(),
+			       1000, USEC_PER_SEC))
+		return false;
+	return actual == value;
+}
+
+/* Return with drv->lock held so the caller can immediately reserve the slot. */
+int rpmh_wait_for_tcs(struct rsc_drv *drv, struct tcs_group *tcs,
+			     const struct tcs_request *msg)
+{
+	unsigned long deadline = jiffies + RPMH_TIMEOUT_MS;
+	long left = RPMH_TIMEOUT_MS;
+	int id;
+
+	for (;;) {
+		left = wait_event_lock_irq_timeout(drv->tcs_wait,
+				(id = rpmh_claim_tcs_for_req(drv, tcs, msg)) != -EBUSY,
+				drv->lock, left);
+		if (id >= 0)
+			return id;
+
+		/* Recheck a missed IRQ or help a worker that cannot run until thaw. */
+		spin_unlock_irq(&drv->lock);
+		rpmh_reap_pending(drv);
+		spin_lock_irq(&drv->lock);
+		id = rpmh_claim_tcs_for_req(drv, tcs, msg);
+		if (id >= 0)
+			return id;
+		left = deadline - jiffies;
+		if (left <= 0)
+			return -ETIMEDOUT;
+		if (id == -EAGAIN)
+			return -EBUSY;
+		/* A concurrent voter won the slot. Keep the remaining budget. */
+	}
+}
 
 static void rpmh_stop_retry(void *data)
 {

@@ -5,6 +5,7 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/dma-buf.h>
 #include <linux/vermeer_display.h>
 #include "../../../gpu/drm/msm/msm_drv.h"
 
@@ -23,6 +24,44 @@ static const u32 k70_sde_sec_sids[] = { 0x2801, 0x2c01 };
 /* Borrowed until the DPU teardown callback, serialized with attach. */
 static struct device *secure_dev;
 static struct iommu_domain *k70_sde_sec_domain;
+
+/* Validate the entire scanout before publishing any plane to the DPU. */
+int vermeer_sde_camera_iova(struct drm_gem_object **bos, int n, u64 *iova)
+{
+	int i;
+
+	for (i = 0; i < n; i++) {
+		struct drm_gem_object *obj = bos[i];
+		phys_addr_t phys;
+
+		if (!obj || !obj->import_attach)
+			return -ERANGE;
+		phys = k70_dmabuf_secure_phys(obj->import_attach->dmabuf);
+		if (!phys || phys >= BIT_ULL(32) || obj->size > BIT_ULL(32) - phys)
+			return -ERANGE;
+		if (iova)
+			iova[i] = phys;
+	}
+	return 0;
+}
+
+/* All planes share one translation mode and one security domain. */
+int vermeer_sde_check_planes(struct drm_gem_object **bos, int n, bool *secure, bool *camera)
+{
+	int i;
+
+	for (i = 0; i < n; i++) {
+		struct dma_buf_attachment *attach = bos[i]->import_attach;
+		bool protected = attach && k70_dmabuf_is_secure(attach->dmabuf);
+		bool preview = protected && k70_dmabuf_is_secure_cam(attach->dmabuf);
+
+		if (i && (protected != *secure || preview != *camera))
+			return -EACCES;
+		*secure = protected;
+		*camera = preview;
+	}
+	return *camera ? vermeer_sde_camera_iova(bos, n, NULL) : 0;
+}
 
 void vermeer_sde_bind(struct device *dev)
 {

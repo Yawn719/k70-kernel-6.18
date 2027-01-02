@@ -206,6 +206,13 @@ int rpmh_rsc_write_ctrl_data(struct rsc_drv *drv,
 			     const struct tcs_request *msg);
 struct platform_device;
 extern const struct dev_pm_ops rpmh_reap_pm_ops;
+int rpmh_claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
+			   const struct tcs_request *msg);
+int rpmh_wait_for_tcs(struct rsc_drv *drv, struct tcs_group *tcs,
+		      const struct tcs_request *msg);
+const struct tcs_request *rpmh_slot_copy(struct rsc_drv *drv, int index,
+					 const struct tcs_request *msg);
+bool rpmh_write_checked(void __iomem *addr, u32 value, bool can_sleep);
 u32 rpmh_pending_irqs(struct rsc_drv *drv);
 void rpmh_reap_pending(struct rsc_drv *drv);
 int vermeer_rpmh_pm_init(struct platform_device *pdev, struct rsc_drv *drv,

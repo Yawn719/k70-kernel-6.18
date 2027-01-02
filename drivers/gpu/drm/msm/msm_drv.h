@@ -261,15 +261,25 @@ struct drm_gem_object *msm_framebuffer_bo(struct drm_framebuffer *fb, int plane)
 const struct msm_format *msm_framebuffer_format(struct drm_framebuffer *fb);
 bool msm_framebuffer_is_secure(struct drm_framebuffer *fb);
 bool msm_framebuffer_is_secure_cam(struct drm_framebuffer *fb);
-phys_addr_t msm_framebuffer_secure_phys(struct drm_framebuffer *fb);
 struct drm_gpuvm *msm_kms_init_sec_vm(struct drm_device *dev);
 #if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_DRM_MSM)
+int vermeer_sde_check_planes(struct drm_gem_object **bos, int n, bool *secure, bool *camera);
+int vermeer_sde_camera_iova(struct drm_gem_object **bos, int n, u64 *iova);
 void vermeer_sde_bind(struct device *dev);
 void k70_sde_sec_cam_prepare(struct drm_device *dev, struct drm_atomic_state *state);
 void k70_sde_sec_cam_complete(struct drm_device *dev, unsigned int crtc_mask);
 bool k70_sde_sec_cam_is_active(void);
 void k70_sde_sec_cam_disable(void);
 #else
+static inline int vermeer_sde_check_planes(struct drm_gem_object **bos, int n,
+					   bool *secure, bool *camera)
+{
+	return 0;
+}
+static inline int vermeer_sde_camera_iova(struct drm_gem_object **bos, int n, u64 *iova)
+{
+	return -EACCES;
+}
 static inline void k70_sde_sec_cam_prepare(struct drm_device *dev,
 					   struct drm_atomic_state *state) { }
 static inline void k70_sde_sec_cam_complete(struct drm_device *dev,

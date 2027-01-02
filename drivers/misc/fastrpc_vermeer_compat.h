@@ -2,8 +2,17 @@
 #ifndef __FASTRPC_VERMEER_COMPAT_H__
 #define __FASTRPC_VERMEER_COMPAT_H__
 
+#include <linux/completion.h>
 #include <linux/types.h>
 #include <uapi/misc/fastrpc.h>
+
+/* Freeze an outstanding listener in place so its reverse RPC survives thaw. */
+static inline int vermeer_rpc_wait(struct completion *done, bool freezable)
+{
+	if (freezable)
+		return wait_for_completion_state(done, TASK_INTERRUPTIBLE | TASK_FREEZABLE);
+	return wait_for_completion_interruptible(done);
+}
 
 struct fastrpc_channel_ctx;
 struct fastrpc_user;

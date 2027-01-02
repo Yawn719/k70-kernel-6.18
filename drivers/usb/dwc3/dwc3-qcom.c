@@ -18,7 +18,6 @@
 #include <linux/usb/of.h>
 #include <linux/reset.h>
 #include <linux/iopoll.h>
-#include <linux/suspend.h>
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
 #include <linux/vermeer_diag.h>
@@ -98,7 +97,6 @@ struct dwc3_qcom {
 
 	enum usb_role		current_role;
 	struct vermeer_usb_session session;
-	unsigned int		session_irq;
 };
 
 #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
@@ -889,22 +887,9 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
 	bool wakeup = device_may_wakeup(dev);
 	int ret;
 
-	/*
-	 * Gadget suspend disconnects the pullup. Retain the live link and
-	 * its ICC votes in s2idle; the core IRQ signals incoming transfers.
-	 * Recheck the role here since it can change after prepare.
-	 */
-	if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
-	    vermeer_usb_online(&qcom->session)) {
-		if (!pm_runtime_active(dev) || qcom->is_suspended || !dwc->irq_gadget)
-			return -EBUSY;
-		ret = enable_irq_wake(dwc->irq_gadget);
-		if (ret)
-			return dev_err_probe(dev, ret, "cannot arm gadget wake IRQ\n");
-		qcom->session_irq = dwc->irq_gadget;
-		device_set_wakeup_path(dev);
-		return 0;
-	}
+	ret = vermeer_usb_suspend(&qcom->session, dev, qcom->is_suspended, dwc->irq_gadget);
+	if (ret || qcom->session.irq)
+		return ret;
 
 	/*
 	 * Direct-complete devices skip this callback. Otherwise join any
@@ -971,17 +956,8 @@ static int dwc3_qcom_pm_resume(struct device *dev)
 	bool peripheral = qcom->vermeer && dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE;
 	int ret;
 
-	/* Also runs on unwind if another device aborts suspend. */
-	if (qcom->session_irq) {
-		ret = disable_irq_wake(qcom->session_irq);
-#ifdef CONFIG_PM_SLEEP
-		/* Let userspace drain an incoming transfer before autosuspend. */
-		if (qcom->session.ws && pm_wakeup_irq() == qcom->session_irq)
-			__pm_wakeup_event(qcom->session.ws, 1000);
-#endif
-		qcom->session_irq = 0;
-		return ret;
-	}
+	if (qcom->session.irq)
+		return vermeer_usb_resume(&qcom->session);
 
 	/*
 	 * resume_early has enabled runtime PM. Keep an outer disable depth
@@ -1018,17 +994,8 @@ static int dwc3_qcom_prepare(struct device *dev)
 	struct dwc3 *dwc = dev_get_drvdata(dev);
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 
-	/*
-	 * Only s2idle supports retaining the configured link. Other sleep
-	 * states still need the existing disconnect protection.
-	 */
-	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE &&
-	    vermeer_usb_online(&qcom->session)) {
-		if (qcom->session.ws)
-			vermeer_usb_hold(&qcom->session);
-		dev_dbg(dev, "keeping configured Vermeer USB session active\n");
+	if (vermeer_usb_veto(&qcom->session))
 		return -EBUSY;
-	}
 
 #ifdef CONFIG_PM
 	/*
