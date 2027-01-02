@@ -19,6 +19,12 @@
 
 Kiwi 共存与恢复测试要使用同轮内核、CNSS2 和 qcacld 模块。Wi-Fi 已绑定并允许运行时电源管理时，检查 WCN7850 初始化前后是否出现配对的 `KiwiCoex BT setup runtime get=0` 和 `runtime put`。Wi-Fi 关闭时单独开启蓝牙不应启动 WLAN。若出现 RDDM，保留 `Kiwi RDDM before reset`、`WLAN reset returned` 的 stage、重初始化结果及下一次 phy0 挂起记录。确认 Wi-Fi 重连、蓝牙音频、联网待机、闹钟及唤醒。
 
+## 树内驱动匹配与诊断
+
+- CAMSS 的 C-PHY 表、时钟上限处理和 `hf_0_mnoc` 带宽覆盖要求根节点匹配 `xiaomi,vermeer`，控制器匹配 `qcom,sm8550-camss`。核对实际加载的 DT 和相机驱动，再检查流启停、运行时恢复和 IRQ 屏蔽。DDK 相机使用独立路径。
+- RMNET 在注册前选择 RTNL 校验策略。创建链路必须带 MUX ID，Vermeer 更新已有链路时允许只传 flags。检查第二条链路是否保留端口格式、桥接断开是否释放对端。虚拟网卡和 IPA 共用私有 ioctl 定义。
+- GT9916 在配置输入设备时读取专家参数，数组长度必须匹配且每项不超过 7。SoC 平台属性通过 `custom_attr_group` 注册，字段缺失时检查 SMEM 长度和机器匹配。
+
 ## 驱动回调与回归检查
 
 | 路径 | 调用边界与复测 |

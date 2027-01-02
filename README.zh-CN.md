@@ -208,6 +208,8 @@ git ls-files --others --exclude-standard
 
 核对驱动时，先用 `git diff 5286e61c8c8e "$ACK" -- drivers` 查看 ACK 自身更新，再用 `git diff "$ACK" --diff-filter=M -- drivers` 检查已有驱动，用 `--diff-filter=A` 单列新增文件。RC0 的复位、重训和挂起恢复策略见 [pcie-rc0.c](drivers/platform/xiaomi/vermeer/pcie-rc0.c)，显示和安全堆的注册及页面回收见 [dma-heap.c](drivers/platform/xiaomi/vermeer/dma-heap.c)。核对 PCIe 配置时同时检查生效配置、设备匹配和域号。
 
+在[板级菜单](drivers/platform/xiaomi/vermeer/Kconfig)维护 ADC5 Gen3、触觉反馈、闪光灯、相机 LDO、BCM 睡眠投票、SMP2P 休眠通知和 TME HWKM。配置值仍由原片段指定。选项未生效时先核对板级开关和各子系统依赖。早期帧缓冲控制台另需 VT 和 FONT_8x16，默认关闭。相机和网络排障先区分树内驱动与 DDK，见[板级回归检查](vendor/xiaomi/vermeer/README.zh-CN.md#驱动回调与回归检查)。
+
 安全显示和 USB 会话策略依赖内建的 ARM SMMU、QCOM SMMU、SCM、MSM KMS 和 DWC3 QCOM。切换为模块前需补齐板级连接并验证安全页表、显示解绑和 USB 唤醒。默认 DDK 配置关闭内核树内的 IPA 与 RMNET，单独验证见[可选 IPA 编译检查](vendor/xiaomi/vermeer/scripts/README.zh-CN.md#可选-ipa-编译检查)。安全显示、USB 与网络的复测条件见下方板级指南。
 
 排查 GPU 提交时，先在 tracefs 的 `available_events` 中确认 `drm_msm_gpu:msm_gpu_submit` 和 `drm_msm_gpu:msm_gpu_submit_retired`。按 ring 与提交 ID 关联，并检查 ioctl 返回值。提交事件本身不能证明执行完成。安全相机预览失败时，先检查各平面是否同属相机安全域、地址区间是否完整落在 32 位范围内以及安全 VM 是否就绪。

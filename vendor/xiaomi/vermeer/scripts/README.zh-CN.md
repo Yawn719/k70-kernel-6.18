@@ -133,6 +133,8 @@ records_mask 每位对应从 0x48 起的一个 32 位字，rows_mask 每位对�
 
 `test_fast_pm.py` 检查时钟 ID 与 RCG2 类型、GT9916 坐标和 FastRPC 解除映射失败。`test_services.py` 覆盖 DWC3 时钟交接和触控模式恢复。`test_gt9916_wake.py` 检查手势锁存。拆分代码时同步更新主机测试提取的实现，并对比完整构建后的 CRC。
 
+仅做静态检查时，在仓库根运行 `python3 -B vendor/xiaomi/vermeer/scripts/check_tree.py arch/arm64/configs/vermeer/*.config` 和 `bash -n vendor/xiaomi/vermeer/scripts/check_board_off.sh`。前者检查片段、ACK 树和共享路径，后者只检查 shell 语法。完整的 `check-board-off` 会重算配置、检查七个专用选项并编译 CAMSS、RMNET 和 socinfo 等对象。
+
 ## 事务与回调故障测试
 
 在仓库根运行以下主机测试，使用生产函数和模拟的寄存器、IRQ、DMA 缓冲区及 DSP 回包。
