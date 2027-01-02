@@ -15,8 +15,6 @@
 #include <linux/platform_device.h>
 #include <linux/seq_file.h>
 #include <linux/suspend.h>
-#include <linux/vermeer_lpass.h>
-#include <linux/syscore_ops.h>
 #include <linux/math64.h>
 #include <linux/sched.h>
 
@@ -24,6 +22,8 @@
 #include <linux/soc/qcom/smem.h>
 #include <linux/soc/qcom/vermeer.h>
 #include <clocksource/arm_arch_timer.h>
+
+#include "../../platform/xiaomi/vermeer/stats-pm.h"
 
 #define RPM_DYNAMIC_ADDR	0x14
 #define RPM_DYNAMIC_ADDR_MASK	0xFFFF
@@ -47,27 +47,6 @@
 #define DDR_STATS_FREQ(data)		FIELD_GET(GENMASK(31, 16), data)
 
 static struct qmp *qcom_stats_qmp;
-static struct stats_data *k70_soc_stats;
-static size_t k70_soc_records;
-static bool k70_subsys_in_smem;
-static struct notifier_block k70_stats_pm_nb;
-static char k70_pd_susp_buf[448];
-static char k70_clk_susp_buf[448];
-static int k70_syscore_ran;
-
-static int k70_pm_syscore_suspend(void)
-{
-	extern void k70_rpmhpd_snap_active(char *buf, size_t sz);
-
-	k70_rpmhpd_snap_active(k70_pd_susp_buf, sizeof(k70_pd_susp_buf));
-	vermeer_xo_summary(k70_clk_susp_buf, sizeof(k70_clk_susp_buf));
-	k70_syscore_ran = 1;
-	return 0;
-}
-
-static struct syscore_ops k70_pm_syscore_ops = {
-	.suspend = k70_pm_syscore_suspend,
-};
 
 struct subsystem_data {
 	const char *name;
@@ -107,10 +86,10 @@ struct ddr_stats_entry {
 };
 
 struct stats_data {
-	struct dentry *root;
-#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
-	struct vermeer_votes *votes;
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_QCOM_STATS)
+	struct vermeer_stats_pm pm;
 #endif
+	struct dentry *root;
 	bool appended_stats_avail;
 	void __iomem *base;
 };
@@ -408,38 +387,39 @@ static void qcom_create_subsystem_stat_files(struct dentry *root,
 				    &qcom_subsystem_sleep_stats_fops);
 }
 
-static void k70_log_qcom_stats(const char *tag)
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_QCOM_STATS)
+static void k70_log_qcom_stats(struct device *dev, const char *tag)
 {
+	const struct stats_config *config = device_get_match_data(dev);
+	struct stats_data *d = dev_get_drvdata(dev);
 	char buf[384] = "";
 	int pos = 0;
 	size_t i;
 
-	if (k70_soc_stats) {
-		for (i = 0; i < k70_soc_records; i++) {
-			struct sleep_stats st;
-			char name[5] = {};
-			u32 type;
-			int j;
+	for (i = 0; i < config->num_records; i++) {
+		struct sleep_stats st;
+		char name[5] = {};
+		u32 type;
+		int j;
 
-			memcpy_fromio(&st, k70_soc_stats[i].base, sizeof(st));
-			type = st.stat_type;
-			for (j = 0; j < 4; j++) {
-				name[j] = type & 0xff;
-				type >>= 8;
-			}
-			strim(name);
-#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-			/* Raw AOSS values from the same read as the K70PM summary. */
-			pr_info("K70AOSS(%s): index=%zu type=%#x count=%u entered=%llu exited=%llu ticks=%llu\n",
-				tag, i, st.stat_type, st.count, st.last_entered_at,
-				st.last_exited_at, st.accumulated);
-#endif
-			pos += scnprintf(buf + pos, sizeof(buf) - pos,
-					 "%s=%u/%llums ", name, st.count,
-					 div_u64(qcom_sleep_ticks(&st), 19200));
+		memcpy_fromio(&st, d[i].base, sizeof(st));
+		type = st.stat_type;
+		for (j = 0; j < 4; j++) {
+			name[j] = type & 0xff;
+			type >>= 8;
 		}
+		strim(name);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		/* Raw AOSS values from the same read as the K70PM summary. */
+		pr_info("K70AOSS(%s): index=%zu type=%#x count=%u entered=%llu exited=%llu ticks=%llu\n",
+			tag, i, st.stat_type, st.count, st.last_entered_at,
+			st.last_exited_at, st.accumulated);
+#endif
+		pos += scnprintf(buf + pos, sizeof(buf) - pos,
+				 "%s=%u/%llums ", name, st.count,
+				 div_u64(qcom_sleep_ticks(&st), 19200));
 	}
-	if (k70_subsys_in_smem) {
+	if (config->subsystem_stats_in_smem) {
 		for (i = 0; i < ARRAY_SIZE(subsystems); i++) {
 			struct sleep_stats *st, snapshot;
 			size_t size;
@@ -458,54 +438,16 @@ static void k70_log_qcom_stats(const char *tag)
 	pr_info("K70PM(%s): %scounter=%llu\n", tag, buf, arch_timer_read_counter());
 }
 
-#ifdef CONFIG_QCOM_STATS
 static bool lpass_auto = true;
 module_param(lpass_auto, bool, 0600);
 MODULE_PARM_DESC(lpass_auto, "Release idle Vermeer audio votes during s2idle");
 #endif
 
-static int k70_stats_pm_notify(struct notifier_block *nb,
-			       unsigned long action, void *data)
-{
-	if (action == PM_SUSPEND_PREPARE && of_machine_is_compatible("xiaomi,vermeer")) {
-#ifdef CONFIG_QCOM_STATS
-		vermeer_lpass_prepare(READ_ONCE(lpass_auto));
-#endif
-		k70_log_qcom_stats("pre_suspend");
-	}
-	if (action == PM_POST_SUSPEND) {
-		extern void k70_dump_rpmh_sleep_votes(void);
-		k70_log_qcom_stats("post_suspend");
-#ifdef CONFIG_QCOM_STATS
-		vermeer_lpass_finish();
-#endif
-		k70_dump_rpmh_sleep_votes();
-#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
-		if (k70_soc_stats && k70_soc_stats->votes) {
-			bool acquired = mutex_trylock(&vermeer_freq_lock);
-
-			vermeer_freqsync(k70_soc_stats->votes, acquired);
-			if (acquired)
-				mutex_unlock(&vermeer_freq_lock);
-		}
-#endif
-		if (k70_syscore_ran) {
-			k70_syscore_ran = 0;
-			pr_info("K70PD_SUSP: %s\n", k70_pd_susp_buf);
-			pr_info("K70CLK_SUSP: %s\n", k70_clk_susp_buf);
-		}
-	}
-	return NOTIFY_DONE;
-}
-
-static void k70_stats_release(struct dentry *root)
+static void qcom_stats_release(struct dentry *root)
 {
 	debugfs_remove_recursive(root);
 	qmp_put(qcom_stats_qmp);
 	qcom_stats_qmp = NULL;
-	k70_soc_stats = NULL;
-	k70_soc_records = 0;
-	k70_subsys_in_smem = false;
 }
 
 static int qcom_stats_probe(struct platform_device *pdev)
@@ -515,7 +457,7 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	struct dentry *root;
 	const struct stats_config *config;
 	struct stats_data *d;
-	int i, ret;
+	int i;
 
 	config = device_get_match_data(&pdev->dev);
 	if (!config)
@@ -555,25 +497,30 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	qcom_create_ddr_stat_files(root, reg, config);
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
 	/* Share the mapped MSG RAM and the lifetime of the stats directory. */
-	d->votes = vermeer_sleep_debugfs(&pdev->dev, root, reg, res, qcom_stats_qmp);
-	if (!d->votes)
+	d->pm.votes = vermeer_sleep_debugfs(&pdev->dev, root, reg, res, qcom_stats_qmp);
+	if (!d->pm.votes)
 #endif
 		device_set_pm_not_required(&pdev->dev);
 
 	d->root = root;
 	platform_set_drvdata(pdev, d);
-	k70_soc_stats = d;
-	k70_soc_records = config->num_records;
-	k70_subsys_in_smem = config->subsystem_stats_in_smem;
-	k70_stats_pm_nb.notifier_call = k70_stats_pm_notify;
-	ret = register_pm_notifier(&k70_stats_pm_nb);
-	if (ret) {
-		k70_stats_release(root);
-		return ret;
-	}
-	register_syscore_ops(&k70_pm_syscore_ops);
-	k70_log_qcom_stats("probe");
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_QCOM_STATS)
+	if (of_machine_is_compatible("xiaomi,vermeer")) {
+		int ret;
 
+		d->pm.dev = &pdev->dev;
+		d->pm.log = k70_log_qcom_stats;
+		d->pm.lpass_auto = &lpass_auto;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		d->pm.freq_lock = &vermeer_freq_lock;
+#endif
+		ret = vermeer_stats_register(&d->pm);
+		if (ret) {
+			qcom_stats_release(root);
+			return ret;
+		}
+	}
+#endif
 	return 0;
 }
 
@@ -581,9 +528,10 @@ static void qcom_stats_remove(struct platform_device *pdev)
 {
 	struct stats_data *d = platform_get_drvdata(pdev);
 
-	unregister_pm_notifier(&k70_stats_pm_nb);
-	unregister_syscore_ops(&k70_pm_syscore_ops);
-	k70_stats_release(d->root);
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_QCOM_STATS)
+	vermeer_stats_unregister(&d->pm);
+#endif
+	qcom_stats_release(d->root);
 }
 
 static const struct stats_config rpm_data = {
@@ -636,27 +584,30 @@ MODULE_DEVICE_TABLE(of, qcom_stats_table);
 /* QMP waits for an interrupt. Keep both reads outside the noirq interval. */
 static int k70_votes_pm(struct device *dev, bool resume)
 {
+	const struct stats_config *config = device_get_match_data(dev);
 	struct stats_data *d = dev_get_drvdata(dev);
 
-	if (d->votes && pm_suspend_target_state == PM_SUSPEND_TO_IDLE) {
+	if (d->pm.votes && pm_suspend_target_state == PM_SUSPEND_TO_IDLE) {
 		const char *phase = resume ? "early" : "late";
 		size_t i;
 
 		/* Read before the QMP transaction, including on suspend unwind. */
-		for (i = 0; k70_soc_stats && i < k70_soc_records; i++) {
+		for (i = 0; i < config->num_records; i++) {
 			struct sleep_stats st;
 
-			memcpy_fromio(&st, k70_soc_stats[i].base, sizeof(st));
+			memcpy_fromio(&st, d[i].base, sizeof(st));
 			pr_info("K70Boundary: phase=%s type=%#x count=%u ticks=%llu entered=%llu exited=%llu now=%llu\n",
 				phase, st.stat_type, st.count, st.accumulated,
 				st.last_entered_at, st.last_exited_at, arch_timer_read_counter());
-			if (k70_soc_stats[i].appended_stats_avail)
+			if (d[i].appended_stats_avail)
 				pr_info("K70AOSSClients: phase=%s type=%#x votes=%#x\n", phase,
-					st.stat_type, readl_relaxed(k70_soc_stats[i].base + sizeof(st)));
+					st.stat_type, readl_relaxed(d[i].base + sizeof(st)));
 		}
-		vermeer_ddr_boundary(d->votes, phase);
+		vermeer_ddr_boundary(d->pm.votes, phase);
+#ifdef CONFIG_QCOM_RPMHPD
 		vermeer_pd_boundary(phase);
-		vermeer_snapshot_votes(d->votes, resume);
+#endif
+		vermeer_snapshot_votes(d->pm.votes, resume);
 	}
 	return 0;
 }

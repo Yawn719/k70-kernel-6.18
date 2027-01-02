@@ -4,6 +4,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/pm_wakeup.h>
 #include <linux/vermeer_diag.h>
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_ANDROID_VENDOR_HOOKS) && \
@@ -27,6 +28,30 @@ static int __init vermeer_recovery_init(void)
 subsys_initcall(vermeer_recovery_init);
 #endif
 
+static void vermeer_smp2p_disable(void *data)
+{
+	device_wakeup_disable(data);
+}
+
+/* SMP2P has installed its wake IRQ by BUS_NOTIFY_BOUND_DRIVER. Attaching
+ * a wakeup source here also attaches that IRQ, before the bind uevent.
+ */
+static void vermeer_smp2p_wake(struct device *dev)
+{
+	int ret;
+
+	if (!of_device_is_compatible(dev->of_node, "qcom,smp2p") ||
+	    !of_property_read_bool(dev->of_node, "wakeup-source") ||
+	    device_may_wakeup(dev))
+		return;
+
+	ret = device_wakeup_enable(dev);
+	if (!ret)
+		ret = devm_add_action_or_reset(dev, vermeer_smp2p_disable, dev);
+	if (ret)
+		dev_warn(dev, "failed to enable SMP2P wakeup: %d\n", ret);
+}
+
 /* Driver core holds the device lock. Only request asynchronous runtime PM
  * after the native CCI driver has registered all its I2C adapters.
  */
@@ -37,7 +62,9 @@ static int vermeer_platform_bound(struct notifier_block *nb, unsigned long event
 	if (event != BUS_NOTIFY_BOUND_DRIVER || !dev->driver || !dev->of_node)
 		return NOTIFY_DONE;
 
-	if (!strcmp(dev->driver->name, "i2c-qcom-cci")) {
+	if (!strcmp(dev->driver->name, "qcom_smp2p")) {
+		vermeer_smp2p_wake(dev);
+	} else if (!strcmp(dev->driver->name, "i2c-qcom-cci")) {
 		pm_runtime_mark_last_busy(dev);
 		pm_request_autosuspend(dev);
 	} else if (!strcmp(dev->driver->name, "qcom-llcc") &&

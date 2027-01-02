@@ -2281,7 +2281,7 @@ int main(void) {
 """)
 
     def test_pdc_wake_routes(self):
-        src = (ROOT / 'drivers/irqchip/qcom-pdc.c').read_text()
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/pdc.h').read_text()
         body = src[src.index('static void vermeer_pdc_routes('):src.index('void vermeer_pdc_snapshot(')]
         self.execute(r"""
 typedef uint32_t u32;
@@ -2325,7 +2325,7 @@ int main(void) {
 """)
 
     def test_vermeer_spi_mirror(self):
-        src = (ROOT / 'drivers/irqchip/qcom-pdc.c').read_text()
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/pdc.h').read_text()
         self.execute(r"""
 #define __iomem
 typedef unsigned long irq_hw_number_t;
@@ -2336,7 +2336,7 @@ typedef uint32_t u32;
 #define raw_spin_unlock_irqrestore(l, f) ((void)(f))
 #define readl(p) (*(u32 *)(p))
 #define writel(v, p) (*(u32 *)(p) = (v))
-""" + src[src.index('#define VERMEER_SPI_BYTES'):src.index('#endif', src.index('#define VERMEER_SPI_BYTES'))] + r"""
+""" + src[src.index('#define VERMEER_SPI_BYTES'):src.index('static void vermeer_pdc_restore(')] + r"""
 int main(void) {
     u32 bank[26] = { [15] = 0xa0 };
     vermeer_spi_type(513, 4);

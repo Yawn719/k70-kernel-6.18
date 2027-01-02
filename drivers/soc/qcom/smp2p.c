@@ -639,18 +639,7 @@ static int qcom_smp2p_probe(struct platform_device *pdev)
 	 * do not have proper autosleep feature may want to handle it with
 	 * other wakeup events (e.g. Power button) instead waking up immediately.
 	 */
-	/* Vermeer's SEE wake notification is a nested interrupt. Its
-	 * transport must remain a wake source while the AP is suspended.
-	 */
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
-	    of_machine_is_compatible("xiaomi,vermeer") &&
-	    of_property_read_bool(pdev->dev.of_node, "wakeup-source")) {
-		ret = devm_device_init_wakeup(&pdev->dev);
-		if (ret)
-			goto unwind_interfaces;
-	} else {
-		device_set_wakeup_capable(&pdev->dev, true);
-	}
+	device_set_wakeup_capable(&pdev->dev, true);
 
 	ret = dev_pm_set_wake_irq(&pdev->dev, irq);
 	if (ret)

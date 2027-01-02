@@ -55,7 +55,12 @@ obj-$(CONFIG_SUSPEND) += suspend.o
 ifeq ($(CONFIG_USB_F_FS),y)
 obj-$(CONFIG_SUSPEND) += adb.o
 endif
+obj-$(CONFIG_XIAOMI_VERMEER_IR) += vermeer-ir.o
 ifeq ($(CONFIG_QCOM_STATS),y)
+obj-y += stats-pm.o
+ifeq ($(CONFIG_QCOM_RPMHPD),y)
+obj-y += stats-domain.o
+endif
 obj-$(CONFIG_SUSPEND) += lpass.o
 endif
 obj-$(CONFIG_XIAOMI_VERMEER_NFC) += nxp/

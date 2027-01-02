@@ -18,6 +18,8 @@
 #include <dt-bindings/power/qcom-rpmpd.h>
 #include <dt-bindings/power/qcom,rpmhpd.h>
 
+#include "../../platform/xiaomi/vermeer/stats-pm.h"
+
 #define domain_to_rpmhpd(domain) container_of(domain, struct rpmhpd, pd)
 
 #define RPMH_ARC_MAX_LEVELS	16
@@ -66,170 +68,50 @@ struct rpmhpd_desc {
 };
 
 static DEFINE_MUTEX(rpmhpd_lock);
-static const struct rpmhpd_desc *k70_rpmhpd_desc;
 
-#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
-/* Last aggregation inputs, protected by rpmhpd_lock. The two peers
- * share a device name at the RPMh layer. These are requests only.
- */
-static struct vermeer_arc_input {
-	const char *resource;
-	const char *writer;
-	const char *peer;
-	unsigned int active, sleep, peer_active, peer_sleep;
-	bool synced;
-} arc_inputs[] = {
-	{ .resource = "cx.lvl" },
-	{ .resource = "mx.lvl" },
-	{ .resource = "ebi.lvl" },
-};
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_QCOM_STATS) && defined(CONFIG_QCOM_RPMHPD)
+/* Only publish the static match data after genpd registration succeeds. */
+static const struct rpmhpd_desc *vermeer_domains;
 
-static void vermeer_arc_input(struct rpmhpd *pd, unsigned int active, unsigned int sleep,
-			      unsigned int peer_active, unsigned int peer_sleep)
+size_t vermeer_pd_count(void)
 {
-	size_t i;
+	/* Pair with provider publication after genpd setup. */
+	const struct rpmhpd_desc *desc = smp_load_acquire(&vermeer_domains);
 
-	for (i = 0; i < ARRAY_SIZE(arc_inputs); i++) {
-		struct vermeer_arc_input *input = &arc_inputs[i];
-
-		if (strcmp(pd->res_name, input->resource))
-			continue;
-		input->writer = pd->pd.name;
-		input->peer = pd->peer ? pd->peer->pd.name : "none";
-		input->active = active;
-		input->sleep = sleep;
-		input->peer_active = peer_active;
-		input->peer_sleep = peer_sleep;
-		input->synced = pd->state_synced;
-		break;
-	}
+	return desc ? desc->num_pds : 0;
 }
 
-/* Snapshot each parent separately, never under rpmhpd_lock. Child status is
- * advisory: taking the child lock here would reverse the genpd lock order.
+/* The link walk uses only immutable fields. Read live corners under
+ * rpmhpd_lock or with the system quiesced in syscore suspend.
  */
-static void vermeer_pd_links(struct generic_pm_domain *pd, const char *phase)
+bool vermeer_pd_read(size_t index, struct vermeer_pd_state *state)
 {
-	struct gpd_link *link;
-	struct pm_domain_data *data;
-	char buf[480] = {};
-	unsigned int n = 0, children = 0, devices = 0;
-	int refs;
+	/* Pair with provider publication after genpd setup. */
+	const struct rpmhpd_desc *desc = smp_load_acquire(&vermeer_domains);
+	struct rpmhpd *pd;
 
-	if (pd->flags & (GENPD_FLAG_CPU_DOMAIN | GENPD_FLAG_IRQ_SAFE) ||
-	    !mutex_trylock(&pd->mlock)) {
-		pr_info("K70Links: phase=%s parent=%s unavailable\n", phase, pd->name);
-		return;
-	}
-	refs = atomic_read(&pd->sd_count);
-	list_for_each_entry(link, &pd->parent_links, parent_node) {
-		children++;
-		n += scnprintf(buf + n, sizeof(buf) - n, " child=%s/on:%d/refs:%d",
-			       link->child->name, READ_ONCE(link->child->status) == GENPD_STATE_ON,
-			       atomic_read(&link->child->sd_count));
-	}
-	list_for_each_entry(data, &pd->dev_list, list_node) {
-		devices++;
-		n += scnprintf(buf + n, sizeof(buf) - n, " dev=%s/rpm:%d/use:%d",
-			       dev_name(data->dev), READ_ONCE(data->dev->power.runtime_status),
-			       atomic_read(&data->dev->power.usage_count));
-	}
-	mutex_unlock(&pd->mlock);
-	pr_info("K70Links: phase=%s parent=%s refs=%d children=%u devices=%u full=%d%s\n",
-		phase, pd->name, refs, children, devices, n == sizeof(buf) - 1, buf);
+	if (!desc || index >= desc->num_pds)
+		return false;
+	pd = desc->rpmhpds[index];
+	if (!pd)
+		return false;
+
+	state->domain = &pd->pd;
+	state->resource = pd->res_name;
+	state->enabled = READ_ONCE(pd->enabled);
+	state->active_only = pd->active_only;
+	state->corner = READ_ONCE(pd->corner);
+	state->active_corner = READ_ONCE(pd->active_corner);
+	return true;
 }
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 void vermeer_pd_boundary(const char *phase)
 {
-	const struct rpmhpd_desc *desc = k70_rpmhpd_desc;
-	struct vermeer_arc_input inputs[ARRAY_SIZE(arc_inputs)];
-	char buf[512];
-	int pos = 0;
-	size_t i;
-
-	if (!desc)
-		return;
-	mutex_lock(&rpmhpd_lock);
-	for (i = 0; i < desc->num_pds; i++) {
-		struct rpmhpd *pd = desc->rpmhpds[i];
-
-		if (!pd || (!pd->enabled && strcmp(pd->res_name, "cx.lvl") &&
-			     strcmp(pd->res_name, "mx.lvl") &&
-			     strcmp(pd->res_name, "ebi.lvl")))
-			continue;
-		pos += scnprintf(buf + pos, sizeof(buf) - pos, " %s=%d/%u/%u/%d",
-				 pd->pd.name, pd->enabled, pd->corner, pd->active_corner,
-				 atomic_read(&pd->pd.sd_count));
-	}
-	memcpy(inputs, arc_inputs, sizeof(inputs));
-	mutex_unlock(&rpmhpd_lock);
-	for (i = 0; i < ARRAY_SIZE(inputs); i++) {
-		const struct vermeer_arc_input *in = &inputs[i];
-
-		if (in->writer)
-			pr_info("K70ARCInput: phase=%s rail=%s writer=%s active=%u sleep_input=%u peer=%s peer_active=%u peer_sleep=%u synced=%d\n",
-				phase, in->resource, in->writer, in->active, in->sleep,
-				in->peer, in->peer_active, in->peer_sleep, in->synced);
-	}
-	pr_info("K70Domain: phase=%s full=%d%s\n", phase,
-		pos == sizeof(buf) - 1, pos ? buf : " none");
-	for (i = 0; i < desc->num_pds; i++) {
-		struct rpmhpd *pd = desc->rpmhpds[i];
-
-		if (pd && (!strcmp(pd->res_name, "cx.lvl") ||
-			   !strcmp(pd->res_name, "mx.lvl") ||
-			   !strcmp(pd->res_name, "ebi.lvl") ||
-			   !strcmp(pd->res_name, "mmcx.lvl")))
-			vermeer_pd_links(&pd->pd, phase);
-	}
+	vermeer_pd_report(phase, &rpmhpd_lock);
 }
 #endif
-
-void k70_rpmhpd_snap_active(char *buf, size_t sz);
-void k70_rpmhpd_snap_active(char *buf, size_t sz)
-{
-	int pos = 0;
-	size_t i;
-
-	buf[0] = '\0';
-	if (!k70_rpmhpd_desc) {
-		scnprintf(buf, sz, "none");
-		return;
-	}
-	for (i = 0; i < k70_rpmhpd_desc->num_pds; i++) {
-		struct rpmhpd *pd = k70_rpmhpd_desc->rpmhpds[i];
-		struct gpd_link *link;
-		struct pm_domain_data *pdd;
-
-		if (!pd || pd->active_only)
-			continue;
-		if (!pd->enabled && pd->pd.status != GENPD_STATE_ON)
-			continue;
-		pos += scnprintf(buf + pos, sz - pos, "%s(en=%d,c=%u/%u,st=%d,sd=%d",
-				 pd->pd.name, pd->enabled, pd->corner,
-				 pd->active_corner, pd->pd.status,
-				 atomic_read(&pd->pd.sd_count));
-		list_for_each_entry(link, &pd->pd.parent_links, parent_node) {
-			if (link->child && link->child->status == GENPD_STATE_ON)
-				pos += scnprintf(buf + pos, sz - pos, ",sub=%s",
-						 link->child->name);
-		}
-		list_for_each_entry(pdd, &pd->pd.dev_list, list_node) {
-			struct generic_pm_domain_data *gpd = to_gpd_data(pdd);
-			if (pdd->dev &&
-			    (pdd->dev->power.runtime_status != RPM_SUSPENDED ||
-			     gpd->performance_state))
-				pos += scnprintf(buf + pos, sz - pos, ",dev=%s(s=%d,u=%d,p=%u)",
-						 dev_name(pdd->dev),
-						 pdd->dev->power.runtime_status,
-						 atomic_read(&pdd->dev->power.usage_count),
-						 gpd->performance_state);
-		}
-		pos += scnprintf(buf + pos, sz - pos, ") ");
-	}
-	if (!pos)
-		scnprintf(buf, sz, "ALL_OFF");
-}
+#endif
 
 /* RPMH powerdomains */
 
@@ -1025,8 +907,10 @@ static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
 				&peer_sleep_corner);
 	}
 
-#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
-	vermeer_arc_input(pd, this_active_corner, this_sleep_corner,
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS) && \
+	defined(CONFIG_QCOM_RPMHPD)
+	vermeer_arc_input(pd->res_name, pd->pd.name, peer ? peer->pd.name : "none",
+			  pd->state_synced, this_active_corner, this_sleep_corner,
 			  peer_active_corner, peer_sleep_corner);
 #endif
 	active_corner = max(this_active_corner, peer_active_corner);
@@ -1237,8 +1121,14 @@ static int rpmhpd_probe(struct platform_device *pdev)
 					       &rpmhpds[i]->pd);
 	}
 
-	k70_rpmhpd_desc = desc;
-	return of_genpd_add_provider_onecell(pdev->dev.of_node, data);
+	ret = of_genpd_add_provider_onecell(pdev->dev.of_node, data);
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_QCOM_STATS) && defined(CONFIG_QCOM_RPMHPD)
+	if (!ret && of_machine_is_compatible("xiaomi,vermeer")) {
+		/* Publish fully initialized domains to the board snapshot readers. */
+		smp_store_release(&vermeer_domains, desc);
+	}
+#endif
+	return ret;
 }
 
 static void rpmhpd_sync_state(struct device *dev)
@@ -1268,7 +1158,6 @@ static void rpmhpd_sync_state(struct device *dev)
 		if (ret)
 			dev_err(dev, "failed to sync %s\n", pd->res_name);
 	}
-	dev_info(dev, "K70SYNC: rpmhpd_sync_state done (%zu pds)\n", desc->num_pds);
 	mutex_unlock(&rpmhpd_lock);
 }
 
