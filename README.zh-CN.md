@@ -235,6 +235,8 @@ git ls-files --others --exclude-standard
 | `media.config` | DRM、N11 面板、GPU、DMA-BUF、CAMSS 和相机传感器 |
 | `droidspace.config` | 容器命名空间、IPC、虚拟网络及 netfilter 扩展 |
 
+内建 MSM 驱动通过 `board.config` 中的 `msm.dpu_use_virtual_planes=1` 启用虚拟平面。1080 × 2400 合成目标放大到 1440 × 3200 时需要两个 VIG 管线分担缩放。排障时对照 `vermeer.requested`、生效配置和 `/proc/cmdline`，确认没有后续同名参数覆盖。模块化 MSM 需另行核对加载参数。色彩恢复、显示时钟和 PCIe 参考时钟见[板级检查](vendor/xiaomi/vermeer/README.zh-CN.md#显示颜色与启动时钟)。
+
 早期 Adreno 固件通过 `board.config` 的 `firmware_class.path=/odm/firmware,/vendor/firmware` 交给 ACK 自带的参数回调。依次查找签名 ZAP、SQE 和 GMU 所需文件。若加载失败，核对生效命令行、`/sys/module/firmware_class/parameters/path` 和挂载时序。后续同名启动参数或用户态写入可能覆盖搜索路径。
 
 设备专用选项集中在 [平台 Kconfig](drivers/platform/xiaomi/vermeer/Kconfig)。电池和 NFC 各有独立开关。C 版 ashmem 与 WALT 受板级配置约束。默认 `GKI_DDK_COMPAT=1` 使用 `6.18.70-android17-6-4k-vermeer-<构建号>`，编译开启硬件标签 KASAN 和 KCFI 整数归一化；运行时 KASAN 由构建模式决定，默认调试版内置命令行附加 `kasan=on kasan.mode=sync`，普通版附加 `kasan=off`，ABL 传入的 `kasan=*` 参数会被 `boot.c` 过滤。默认 `LOG_BUF_SHIFT=21`，增大日志环可能超出 boot 大小限制。`GKI_DDK_COMPAT=0` 沿用旧覆盖层和历史版本后缀，跳过发布模块重建，不能用于验证本轮 22 个模块的兼容性。

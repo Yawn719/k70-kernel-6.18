@@ -19,6 +19,12 @@
 
 Kiwi 共存与恢复测试要使用同轮内核、CNSS2 和 qcacld 模块。Wi-Fi 已绑定并允许运行时电源管理时，检查 WCN7850 初始化前后是否出现配对的 `KiwiCoex BT setup runtime get=0` 和 `runtime put`。Wi-Fi 关闭时单独开启蓝牙不应启动 WLAN。若出现 RDDM，保留 `Kiwi RDDM before reset`、`WLAN reset returned` 的 stage、重初始化结果及下一次 phy0 挂起记录。确认 Wi-Fi 重连、蓝牙音频、联网待机、闹钟及唤醒。
 
+## 显示颜色与启动时钟
+
+- [DSPP 颜色处理](../../../drivers/platform/xiaomi/vermeer/dpu-color.h)只匹配 Vermeer 和 SM8550 DPU。原子提交检查 1024 项 Gamma LUT，每两个样本组成一个 32 位字，按绿、蓝、红顺序写入 10 位值。PCC 回调设置顶层刷新后，同一 DSPP 的 Gamma 使用子块位 5。测试负数 CTM、清除 LUT、双混合器、息屏恢复和运行时掉电后的首次提交。面板 DDIC 的自动 Gamma 独立于 DSPP。
+- [GPU 和显示分支](../../../drivers/platform/xiaomi/vermeer/clk-boot.h)在注册前使用各自的初始化副本。GPU HUB AON 不保留固件引用。其他选定分支只有在 CBCR 读取成功、使能位置位、时钟停止且 FSM 非 ON 时才跳过启动引用。[显示同步](../../../drivers/platform/xiaomi/vermeer/dispcc.h)先释放时钟引用，再同步电源域。排查黑屏时同时检查首次点亮和休眠恢复。
+- [RC0 参考时钟](../../../drivers/platform/xiaomi/vermeer/tcsrcc.c)要求内建 TCSR 和 RPMh 时钟提供者。核对 `CONFIG_PCIE_QCOM_VERMEER_DRV`、控制器匹配及原始父时钟。仅 RC0 CLKREF 改用活动 XO，RC1 和其他输出继续使用原父时钟。检查提供者延迟探测、WLAN 挂起交接及恢复。
+
 ## 唤醒与休眠统计
 
 - `qcom_smp2p` 绑定后，[平台通知回调](../../../drivers/platform/xiaomi/vermeer/probe.c)只处理带 `wakeup-source` 的 `qcom,smp2p` 节点。当前 DT 只标记 ADSP。解绑时撤销板级启用的唤醒源。复测时检查 ADSP 重绑、CDSP 与 modem 默认状态以及传感器唤醒。

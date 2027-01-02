@@ -137,6 +137,8 @@ records_mask 每位对应从 0x48 起的一个 32 位字，rows_mask 每位对�
 
 在本目录执行 `python3 -B -m unittest test_check_tree test_n11_doze.N11DozeTest.test_sensor_wake_transport` 可离线检查基线规则和 ADSP、CDSP、modem 的 DT 唤醒属性。后者依赖 fdtget 和板级 DTB，不验证运行时 IRQ。允许编译时再运行 `test_fast_pm.py` 中的 PDC 镜像和路由测试，提取源为板级 `pdc.h`。关闭板级的对象检查包括 qcom-pdc、rpmhpd 和 qcom_stats。
 
+在本目录运行 `python3 -B -m unittest test_check_tree test_color_prebuilts test_build_menu.BuildMenuTest.test_firmware_and_kasan_cmdline` 可检查共享路径、显示预置文件、面板命令和两种 KASAN 参数下的配置合并。合并测试将 Kbuild 替换为 true，只校验请求参数，包括唯一的 `msm.dpu_use_virtual_planes=1`。实际 Kconfig、DSPP 寄存器与硬件时序需另验。允许编译时，`test_services.py` 从板级 `clk-boot.h` 提取时钟分支判断，`check-board-off` 覆盖 SM8550 TCSR 和 DPU 公共对象。
+
 ## 事务与回调故障测试
 
 在仓库根运行以下主机测试，使用生产函数和模拟的寄存器、IRQ、DMA 缓冲区及 DSP 回包。

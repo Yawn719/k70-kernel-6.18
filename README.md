@@ -27,6 +27,8 @@ Use the [Vermeer Kconfig menu](drivers/platform/xiaomi/vermeer/Kconfig) for boar
 
 For sensor wake failures, check `smp2p-adsp/power/wakeup` under `/sys/bus/platform/devices`. The [board notifier](drivers/platform/xiaomi/vermeer/probe.c) enables wakeup after SMP2P binds when the node has `wakeup-source`. A successful bind can still leave wakeup disabled. Check for `failed to enable SMP2P wakeup` and follow the [suspend checks](vendor/xiaomi/vermeer/README.zh-CN.md#唤醒与休眠统计).
 
+The built-in MSM driver uses `msm.dpu_use_virtual_planes=1` from the Vermeer command line for split scaling. Check the effective boot arguments if a 1080 × 2400 client target fails on the 1440 × 3200 panel. The [board display and clock checks](vendor/xiaomi/vermeer/README.zh-CN.md#显示颜色与启动时钟) cover SM8550 gamma replay, display clock handoff and the PCIe RC0 reference clock.
+
 ## Build and verify
 
 Use a Linux or WSL Linux filesystem with working ownership, extended attributes and SELinux labels. Install the [kernel build dependencies](Documentation/process/changes.rst), GNU Make, a host C compiler, Python 3.11+, pahole, dtc, libfdt, lz4, kmod and [EROFS tools](tools/erofs/README.md). The build looks for Android Clang r596125 in `$HOME/toolchains` and may download a compiler if missing.
