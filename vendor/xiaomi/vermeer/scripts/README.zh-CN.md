@@ -132,3 +132,21 @@ records_mask 每位对应从 0x48 起的一个 32 位字，rows_mask 每位对�
 用 `git diff --no-renames --numstat --diff-filter=M ec47b3fc4341 -- drivers` 列出现有驱动差异，另查新增和未跟踪文件。对本轮修改前的提交重复统计，保留已恢复路径。板级关闭检查覆盖公共对象编译和未解析的板级引用，不能确认设备时序。
 
 `test_fast_pm.py` 检查时钟 ID 与 RCG2 类型、GT9916 坐标和 FastRPC 解除映射失败。`test_services.py` 覆盖 DWC3 时钟交接和触控模式恢复。`test_gt9916_wake.py` 检查手势锁存。拆分代码时同步更新主机测试提取的实现，并对比完整构建后的 CRC。
+
+## 可选 IPA 编译检查
+
+在仓库根从完成 config 的调试目录复制配置到独立目录。以下命令只编译内核树内的备用网络路径。保留默认 DDK 配置和镜像。
+
+```sh
+export PATH="$HOME/toolchains/clang-r596125/bin:$PATH"
+out=out/lts-ipa
+mkdir -p "$out"
+cp out/lts/.config "$out/ipa.base"
+printf 'CONFIG_RMNET=y\nCONFIG_QCOM_IPA=y\n' > "$out/ipa.fragment"
+scripts/kconfig/merge_config.sh -m -O "$out" "$out/ipa.base" "$out/ipa.fragment"
+make ARCH=arm64 LLVM=1 O="$out" olddefconfig
+grep -x CONFIG_RMNET=y "$out/.config" && grep -x CONFIG_QCOM_IPA=y "$out/.config"
+make ARCH=arm64 LLVM=1 O="$out" drivers/net/ipa/ drivers/net/ethernet/qualcomm/rmnet/ drivers/platform/xiaomi/vermeer/ipa.o
+```
+
+`test_fast_pm.py` 在主机模拟 ADD_MUX 重入请求、USB 拔线与供电读取错误、FastRPC 会话不足、SMMU 窗口越界和安全显示回滚及解绑。完整镜像仍需单独执行 verify-boot 和 verify-modules。板级关闭检查覆盖网络、SMMU 和 USB 公共对象。

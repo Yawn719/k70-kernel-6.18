@@ -208,6 +208,8 @@ git ls-files --others --exclude-standard
 
 核对驱动时，先用 `git diff 5286e61c8c8e "$ACK" -- drivers` 查看 ACK 自身更新，再用 `git diff "$ACK" --diff-filter=M -- drivers` 检查已有驱动，用 `--diff-filter=A` 单列新增文件。RC0 的复位、重训和挂起恢复策略见 [pcie-rc0.c](drivers/platform/xiaomi/vermeer/pcie-rc0.c)，显示和安全堆的注册及页面回收见 [dma-heap.c](drivers/platform/xiaomi/vermeer/dma-heap.c)。核对 PCIe 配置时同时检查生效配置、设备匹配和域号。
 
+安全显示和 USB 会话策略依赖内建的 ARM SMMU、QCOM SMMU、SCM、MSM KMS 和 DWC3 QCOM。切换为模块前需补齐板级连接并验证安全页表、显示解绑和 USB 唤醒。默认 DDK 配置关闭内核树内的 IPA 与 RMNET，单独验证见[可选 IPA 编译检查](vendor/xiaomi/vermeer/scripts/README.zh-CN.md#可选-ipa-编译检查)。安全显示、USB 与网络的复测条件见下方板级指南。
+
 触控、相机与视频时钟、RPMh 和 FastRPC 的入口与复测步骤见[驱动回调与回归检查](vendor/xiaomi/vermeer/README.zh-CN.md#驱动回调与回归检查)。对比不同版本时分开查看 `--diff-filter=M` 与 `--diff-filter=A` 的行数。头文件拆分和板级迁移会同时改变两组统计。用同一模式的最终 `Module.symvers` 核对导出符号及 CRC。
 
 排查 DSP 时保留原生 watchdog、fatal、固件认证与启动超时记录。调试版 `Vermeer recovery callback` 给出回调时的崩溃计数和状态，离线路径也可能触发。GPU 早期启动可对照 `msm_bind`、`gpu_hw` 与 PIL 事件，PIL 结果无法单独说明 MDT 文件解析或 GPU 初始化成功。

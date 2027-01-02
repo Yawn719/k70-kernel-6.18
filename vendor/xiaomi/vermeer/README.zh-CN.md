@@ -25,8 +25,12 @@ Kiwi 共存与恢复测试要使用同轮内核、CNSS2 和 qcacld 模块。Wi-F
 | --- | --- |
 | [GT9916](../../../drivers/platform/xiaomi/vermeer/gt9916.c) | 内建 Berlin 核心同时匹配 Vermeer 和 GT9916 后提供小米触控接口。确认 `goodix_ts`、十倍坐标、指纹区多指抬起、息屏单双击、复位后模式恢复及异步唤醒。IRQ 校验和挂起锁存仍由核心处理 |
 | [GCC](../../../drivers/platform/xiaomi/vermeer/gcc.c)、[CAMCC](../../../drivers/platform/xiaomi/vermeer/camcc.c)、[VIDEOCC](../../../drivers/platform/xiaomi/vermeer/videocc.c) | 使用内建控制器。GCC 注册前核对 USB、UART、PCIe 和 UFS 的交接条件。相机和视频在注册前选择 RCG2 硬件控制，注册后用 CCF notifier 调压。复测预览、录像、编解码、升降频及中止回滚。可对照 `clk:clk_set_rate` 与 `video_last_err` |
-| [RPMh 诊断](../../../drivers/platform/xiaomi/vermeer/rpmh-debug.c) 和 [PM 重试](../../../drivers/soc/qcom/rpmh-vermeer.c) | 调试版在缓存锁内取样，恢复后输出。核对 MC0 投票、挂起中止、迟到 IRQ 和解冻重投。硬件槽位和失败回滚由 RSC 与 RPMh 核心管理 |
-| [adsprpc](../../../drivers/platform/xiaomi/vermeer/adsprpc_compat.c) | 测试 ADD_PAGES 的分配和 fd 两条路径。只有本地缓冲区未命中才查 fd 映射。DSP 返回错误后确认能重试，覆盖重复映射、关闭和远端重启 |
+| [RPMh 诊断](../../../drivers/platform/xiaomi/vermeer/rpmh-debug.c) 和 [PM 重试](../../../drivers/soc/qcom/rpmh-vermeer.c) | RSC 在 prepare 停止定时器和工作，suspend_late、resume_early 与 complete 处理已锁存中断。调试版在缓存锁内取样，恢复后输出。核对 MC0 投票、挂起中止、迟到 IRQ 和解冻重投。硬件槽位和失败回滚由 RSC 与 RPMh 核心管理 |
+| [adsprpc](../../../drivers/platform/xiaomi/vermeer/adsprpc_compat.c) | 原生和兼容入口共用会话创建。测试会话耗尽和 CDSP 关闭时的客户端 ID。测试 ADD_PAGES 的分配和 fd 两条路径。只有本地缓冲区未命中才查 fd 映射。DSP 返回错误后确认能重试，覆盖重复映射、关闭和远端重启 |
+| [IPA](../../../drivers/platform/xiaomi/vermeer/ipa.c) | 仅在 Vermeer 和内建 IPA、RMNET 组合启用 netmgrd 接口。启动时检查 17 条静态链路，复测重复 ADD_MUX、QMAP v5 校验和、调制解调器重启及 DMA 超时。ioctl 沿用调用方的 RTNL，启动建链自行加锁 |
+| [DWC3 会话](../../../drivers/platform/xiaomi/vermeer/usb-session.c) | 内建 QCOM 控制器匹配 SM8550 和 Vermeer。核对六路时钟顺序、已配置设备与 PMIC 在线状态。分别测试带线休眠、拔线、恢复失败后重新绑定和角色切换 |
+| [SMMU 窗口](../../../drivers/platform/xiaomi/vermeer/smmu-window.c) 与[安全页表](../../../drivers/platform/xiaomi/vermeer/smmu-pool.c) | 检查上下文节点、VMID 和 DMA 地址池。复测 CVP、4K P010 并发解码和安全播放。检查页表预分配、补充失败与映射回收，禁止以关闭隔离排障 |
+| [安全显示](../../../drivers/platform/xiaomi/vermeer/sde.c) | 通过 DPU 提交前后回调跟踪各 CRTC 的相机与像素状态。测试预览切换、SCM 失败后 SID 恢复、退出与重新绑定。解绑后 attach 应返回 `-ENODEV` |
 | [平台通知](../../../drivers/platform/xiaomi/vermeer/probe.c) | LLCC 绑定成功时记录早期摘要。仅原生 `i2c-qcom-cci` 绑定后请求自动挂起，厂商 `qcom,cci` 节点不保证绑定该驱动。调试版通过 `android_vh_rproc_recovery` 采样，需结合最终运行状态判断恢复结果 |
 
 重启模式通过 Vermeer 的 `reboot-mode` 节点选择单字节写入回调。更换 PMIC 或 DT 时先确认 NVMEM 单元长度、位域及通知优先级。设备重启验证需要单独授权。
