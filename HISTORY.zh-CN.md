@@ -4,6 +4,16 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## `cd4cca398565`、`d641075a3743`、`ec34c924affc` · 同步 android17-6.18-lts 与板级回调
+
+- 以 `d7a831b57143` 为移植起点。上游从 `8591b9b10dc0` 前进到 `9a2b741e3933`，压缩快照 `ec47b3fc4341` 的树为 `0467591cee4abc2fdb4f37422b1cf014243ed2f4`。上游变更的 194 个路径中，192 个与新树一致。`fs/internal.h` 保留板级挂载声明和 ACK 新增的管道接口。
+- `drivers/misc/fastrpc.c` 兼容入口沿用新映射参数，初始化 interrupted 队列，和标准入口共用释放流程。用户链表改由最终引用回收，避免沿用旧版关闭时的重复删除。CDSP 释放、应答与远端移除共用传输引用认领机制，释放失败保留告警，移除旧 pending 遍历摘要。
+- ACK 固件加载器恢复原样。早期 Adreno 两条路径改由内建参数交给原生回调，覆盖检测需看实际启动参数。SCM 诊断订阅已有完成事件，跳过传输失败，晚期初始化同步注销。只有回调注册期间的调用进入摘要。
+- 原先通用 uevent 路径直接依赖高通统计驱动。因广播后无法恢复原调用者与子系统，调试版在广播前增加只读 tracepoint，板级回调同步记录限量摘要。普通版不再输出 K70UEV。SCSI 和 USB 通知仅在板级开启时使用可冻结队列。
+- `d641075a3743` 的调试头改变了 genksyms 可见类型，导致 kobject_uevent 与 kobject_uevent_env 两项 CRC 偏移。`ec34c924affc` 仅在生成符号版本时隔离该头，调试版与普通版对象的两项 CRC 重新一致。
+- 使用 OS4.0.2.0.XNKCNXM 本地三镜像输入，调试版启用启动日志、KASAN 和 SukiSU。check-vermeer 运行 466 项测试，跳过 4 项。check-board-off 编译 86 个对象。verify-boot、verify-modules 校验通过，覆盖 22 个 EROFS 模块和 3044 项 CRC。与原 out/debug 对比，19080 个既有符号的 CRC 均一致，新增 l2cap_chan_close_unlocked。预编译 SukiSU 无符号版本记录，未验证加载。
+- 主机检查覆盖固件参数、SCM 过滤和 FastRPC 引用。普通版在独立目录配置并编译相关对象，未构建普通版整包。未操作设备，FastRPC 中断重试与迟到应答、早期 GPU 固件加载和挂起唤醒仍需实机回归。
+
 ## 未提交 · 恢复 `cnd` 与 `citsensorservice@2.0` 并核实 `factory`、`IBlackboxImpl`、`IBtTpi`
 
 - 修复与排查（基于 `4ec95f3e7a40`；涉及 [mount.c](drivers/platform/xiaomi/vermeer/mount.c)、[overlay.py](vendor/xiaomi/vermeer/scripts/overlay.py)、[extract_rom.py](vendor/xiaomi/vermeer/scripts/extract_rom.py)、[verify_boot.py](vendor/xiaomi/vermeer/scripts/verify_boot.py)、[images.mk](vendor/xiaomi/vermeer/build/images.mk) 与 [test_rom_layout.py](vendor/xiaomi/vermeer/scripts/test_rom_layout.py)）：
