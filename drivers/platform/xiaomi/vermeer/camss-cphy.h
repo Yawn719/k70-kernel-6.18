@@ -136,6 +136,36 @@ static const struct csiphy_lane_regs datarate_regs_sm8550_cphy[] = {
 	{0x0A14, 0x00, 0, CSIPHY_DEFAULT_PARAMS},
 };
 
+static void vermeer_csiphy_write_regs(struct csiphy_device *csiphy,
+				   const struct csiphy_lane_regs *r,
+				   int array_size, u16 settle_cnt)
+{
+	int i;
+	u32 val;
+
+	for (i = 0; i < array_size; i++, r++) {
+		switch (r->csiphy_param_type) {
+		case CSIPHY_SETTLE_CNT_LOWER_BYTE:
+			val = settle_cnt & 0xff;
+			break;
+		case CSIPHY_SETTLE_CNT_HIGHER_BYTE:
+			val = (settle_cnt >> 8) & 0xff;
+			break;
+		case CSIPHY_SKEW_CAL:
+			/* TODO: support application of skew from dt flag */
+			continue;
+		case CSIPHY_DNP_PARAMS:
+			continue;
+		default:
+			val = r->reg_data;
+			break;
+		}
+		writel(val, csiphy->base + r->reg_addr);
+		if (r->delay_us)
+			udelay(r->delay_us);
+	}
+}
+
 static void vermeer_cphy_enable(struct csiphy_device *csiphy,
 				struct csiphy_lanes_cfg *c, s64 link_freq)
 {
@@ -177,7 +207,7 @@ static void vermeer_cphy_enable(struct csiphy_device *csiphy,
 	writel(0x01, csiphy->base + 0x1000);
 	udelay(10);
 
-	csiphy_gen2_write_regs(csiphy, datarate_regs_sm8550_cphy,
+	vermeer_csiphy_write_regs(csiphy, datarate_regs_sm8550_cphy,
 			       ARRAY_SIZE(datarate_regs_sm8550_cphy),
 			       settle_cnt);
 	if (var == 4 || var == 6 || var == 8) {
@@ -193,7 +223,7 @@ static void vermeer_cphy_enable(struct csiphy_device *csiphy,
 		}
 		udelay(10);
 	}
-	csiphy_gen2_write_regs(csiphy, lane_regs_sm8550_cphy,
+	vermeer_csiphy_write_regs(csiphy, lane_regs_sm8550_cphy,
 			       ARRAY_SIZE(lane_regs_sm8550_cphy),
 			       settle_cnt);
 

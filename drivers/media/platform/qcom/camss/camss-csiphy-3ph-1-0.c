@@ -863,20 +863,27 @@ static void csiphy_gen1_config_lanes(struct csiphy_device *csiphy,
 	writel_relaxed(val, csiphy->base + CSIPHY_3PH_LNn_MISC1(l));
 }
 
-static void csiphy_gen2_write_regs(struct csiphy_device *csiphy,
-				   const struct csiphy_lane_regs *r,
-				   int array_size, u16 settle_cnt)
+#ifdef CONFIG_XIAOMI_VERMEER
+#include "../../../../platform/xiaomi/vermeer/camss-cphy.h"
+#endif
+
+static void csiphy_gen2_config_lanes(struct csiphy_device *csiphy,
+				     u8 settle_cnt)
 {
-	int i;
+	const struct csiphy_lane_regs *r = csiphy->regs->lane_regs;
+	int i, array_size = csiphy->regs->lane_array_size;
 	u32 val;
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (vermeer_camss(csiphy->camss->dev)) {
+		vermeer_csiphy_write_regs(csiphy, r, array_size, settle_cnt);
+		return;
+	}
+#endif
 	for (i = 0; i < array_size; i++, r++) {
 		switch (r->csiphy_param_type) {
 		case CSIPHY_SETTLE_CNT_LOWER_BYTE:
 			val = settle_cnt & 0xff;
-			break;
-		case CSIPHY_SETTLE_CNT_HIGHER_BYTE:
-			val = (settle_cnt >> 8) & 0xff;
 			break;
 		case CSIPHY_SKEW_CAL:
 			/* TODO: support application of skew from dt flag */
@@ -887,18 +894,10 @@ static void csiphy_gen2_write_regs(struct csiphy_device *csiphy,
 			val = r->reg_data;
 			break;
 		}
-		writel(val, csiphy->base + r->reg_addr);
+		writel_relaxed(val, csiphy->base + r->reg_addr);
 		if (r->delay_us)
 			udelay(r->delay_us);
 	}
-}
-
-static void csiphy_gen2_config_lanes(struct csiphy_device *csiphy,
-				     struct csiphy_config *cfg,
-				     u16 settle_cnt)
-{
-	csiphy_gen2_write_regs(csiphy, csiphy->regs->lane_regs,
-			       csiphy->regs->lane_array_size, settle_cnt);
 }
 
 static u8 csiphy_get_lane_mask(struct csiphy_lanes_cfg *lane_cfg)
@@ -935,17 +934,13 @@ static bool csiphy_is_gen2(u32 version)
 	return ret;
 }
 
-#ifdef CONFIG_XIAOMI_VERMEER
-#include "../../../../platform/xiaomi/vermeer/camss-cphy.h"
-#endif
-
 static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 				struct csiphy_config *cfg,
 				s64 link_freq, u8 lane_mask)
 {
 	struct csiphy_lanes_cfg *c = &cfg->csi2->lane_cfg;
 	struct csiphy_device_regs *regs = csiphy->regs;
-	u16 settle_cnt;
+	u8 settle_cnt;
 	u8 val;
 	int i;
 
@@ -978,7 +973,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 0));
 
 	if (csiphy_is_gen2(csiphy->camss->res->version))
-		csiphy_gen2_config_lanes(csiphy, cfg, settle_cnt);
+		csiphy_gen2_config_lanes(csiphy, settle_cnt);
 	else
 		csiphy_gen1_config_lanes(csiphy, cfg, settle_cnt);
 
