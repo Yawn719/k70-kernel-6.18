@@ -19,6 +19,18 @@
 
 Kiwi 共存与恢复测试要使用同轮内核、CNSS2 和 qcacld 模块。Wi-Fi 已绑定并允许运行时电源管理时，检查 WCN7850 初始化前后是否出现配对的 `KiwiCoex BT setup runtime get=0` 和 `runtime put`。Wi-Fi 关闭时单独开启蓝牙不应启动 WLAN。若出现 RDDM，保留 `Kiwi RDDM before reset`、`WLAN reset returned` 的 stage、重初始化结果及下一次 phy0 挂起记录。确认 Wi-Fi 重连、蓝牙音频、联网待机、闹钟及唤醒。
 
+## 驱动回调与回归检查
+
+| 路径 | 调用边界与复测 |
+| --- | --- |
+| [GT9916](../../../drivers/platform/xiaomi/vermeer/gt9916.c) | 内建 Berlin 核心同时匹配 Vermeer 和 GT9916 后提供小米触控接口。确认 `goodix_ts`、十倍坐标、指纹区多指抬起、息屏单双击、复位后模式恢复及异步唤醒。IRQ 校验和挂起锁存仍由核心处理 |
+| [GCC](../../../drivers/platform/xiaomi/vermeer/gcc.c)、[CAMCC](../../../drivers/platform/xiaomi/vermeer/camcc.c)、[VIDEOCC](../../../drivers/platform/xiaomi/vermeer/videocc.c) | 使用内建控制器。GCC 注册前核对 USB、UART、PCIe 和 UFS 的交接条件。相机和视频在注册前选择 RCG2 硬件控制，注册后用 CCF notifier 调压。复测预览、录像、编解码、升降频及中止回滚。可对照 `clk:clk_set_rate` 与 `video_last_err` |
+| [RPMh 诊断](../../../drivers/platform/xiaomi/vermeer/rpmh-debug.c) 和 [PM 重试](../../../drivers/soc/qcom/rpmh-vermeer.c) | 调试版在缓存锁内取样，恢复后输出。核对 MC0 投票、挂起中止、迟到 IRQ 和解冻重投。硬件槽位和失败回滚由 RSC 与 RPMh 核心管理 |
+| [adsprpc](../../../drivers/platform/xiaomi/vermeer/adsprpc_compat.c) | 测试 ADD_PAGES 的分配和 fd 两条路径。只有本地缓冲区未命中才查 fd 映射。DSP 返回错误后确认能重试，覆盖重复映射、关闭和远端重启 |
+| [平台通知](../../../drivers/platform/xiaomi/vermeer/probe.c) | LLCC 绑定成功时记录早期摘要。仅原生 `i2c-qcom-cci` 绑定后请求自动挂起，厂商 `qcom,cci` 节点不保证绑定该驱动。调试版通过 `android_vh_rproc_recovery` 采样，需结合最终运行状态判断恢复结果 |
+
+重启模式通过 Vermeer 的 `reboot-mode` 节点选择单字节写入回调。更换 PMIC 或 DT 时先确认 NVMEM 单元长度、位域及通知优先级。设备重启验证需要单独授权。
+
 ## 构建与核验
 
 打包覆盖层时，erofs-utils 1.9 的 Zstd 初始化会固定输出两条关于 fitblk 和未对齐压缩的提示。`overlay.py` 仅在 mkfs 成功时略去这两条原文，其他诊断照常输出。失败时保留完整标准错误。含可选 SurfaceFlinger 库或 clvk 时使用 256 KiB Zstd 压缩簇。生成后报告 ram15 剩余容量，超过 64 MiB 时终止打包。

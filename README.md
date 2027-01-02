@@ -17,6 +17,8 @@ git ls-files --others --exclude-standard
 
 Keep board policy in [the platform directory](drivers/platform/xiaomi/vermeer/). Use Android vendor hooks for supported decisions and existing tracepoints for observation. See the [maintenance rules](AGENTS.md) for callback lifetime and board-off checks.
 
+Use `git diff --numstat --diff-filter=M "$ACK" -- drivers` for existing drivers and repeat with `--diff-filter=A` for additions. The [board guide](vendor/xiaomi/vermeer/README.zh-CN.md#驱动回调与回归检查) covers GT9916 input, SM8550 clocks, RPMh and FastRPC. The debug Android remoteproc hook records the state after crash handling. An offline processor can also reach that callback. Check firmware errors and the eventual processor state separately.
+
 ## Build and verify
 
 Use a Linux or WSL Linux filesystem with working ownership, extended attributes and SELinux labels. Install the [kernel build dependencies](Documentation/process/changes.rst), GNU Make, a host C compiler, Python 3.11+, pahole, dtc, libfdt, lz4, kmod and [EROFS tools](tools/erofs/README.md). The build looks for Android Clang r596125 in `$HOME/toolchains` and may download a compiler if missing.

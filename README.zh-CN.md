@@ -208,6 +208,10 @@ git ls-files --others --exclude-standard
 
 核对驱动时，先用 `git diff 5286e61c8c8e "$ACK" -- drivers` 查看 ACK 自身更新，再用 `git diff "$ACK" --diff-filter=M -- drivers` 检查已有驱动，用 `--diff-filter=A` 单列新增文件。RC0 的复位、重训和挂起恢复策略见 [pcie-rc0.c](drivers/platform/xiaomi/vermeer/pcie-rc0.c)，显示和安全堆的注册及页面回收见 [dma-heap.c](drivers/platform/xiaomi/vermeer/dma-heap.c)。核对 PCIe 配置时同时检查生效配置、设备匹配和域号。
 
+触控、相机与视频时钟、RPMh 和 FastRPC 的入口与复测步骤见[驱动回调与回归检查](vendor/xiaomi/vermeer/README.zh-CN.md#驱动回调与回归检查)。对比不同版本时分开查看 `--diff-filter=M` 与 `--diff-filter=A` 的行数。头文件拆分和板级迁移会同时改变两组统计。用同一模式的最终 `Module.symvers` 核对导出符号及 CRC。
+
+排查 DSP 时保留原生 watchdog、fatal、固件认证与启动超时记录。调试版 `Vermeer recovery callback` 给出回调时的崩溃计数和状态，离线路径也可能触发。GPU 早期启动可对照 `msm_bind`、`gpu_hw` 与 PIL 事件，PIL 结果无法单独说明 MDT 文件解析或 GPU 初始化成功。
+
 完整差异包含已暂存和未暂存的跟踪文件。最后一条单列未跟踪文件。优先检查已有 ACK 文件的行为变化，再核对新增驱动和配置。启动日志通过 `scm_smc_done` 收集早期 ICE 和 PIL 状态，注册前的调用不在摘要中。调试版的 `vermeer_uevent_tp` 在广播前同步采集挂起期事件，`K70UEV` 最多打印 32 条，遇到非挂起期事件后清零。普通版不注册该回调。挂载回调仍需允许睡眠，唤醒源跟踪仍需实例 ID，不能只按名称归因。
 
 [config.mk](vendor/xiaomi/vermeer/build/config.mk) 从原版 [gki_defconfig](arch/arm64/configs/gki_defconfig) 开始，只合并下表列出的 [十个片段](arch/arm64/configs/vermeer/)。[config.py](vendor/xiaomi/vermeer/scripts/config.py) 拒绝片段间的重复设置，并检查 `olddefconfig` 是否兑现请求。排查时比较 `OUT_DIR/vermeer.requested` 与 `OUT_DIR/.config`。调试、启动布局和 DDK 参数由构建模式决定。

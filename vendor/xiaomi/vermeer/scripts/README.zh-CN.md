@@ -126,3 +126,9 @@ records_mask 每位对应从 0x48 起的一个 32 位字，rows_mask 每位对�
 - 每次读取 qcom_stats/ddr 后立即从内核日志保留最后一条 K70FreqSync。把基线同步、挂起窗口和结束同步按顺序交给 `python3 vermeer_rsc.py` 的标准输入，按 start 去重。只比较同次启动的成功同步。行变化掩码对应同步前后，累计差值比较两次同步后读数。全零无法区分统计未发布与没有驻留。RSC 原始状态和命令状态依次对应最后一次刷新、机器睡眠退出和恢复报告。结合 `vermeer_edges.py` 的 source、cpu 和 lost 检查 CPU PM 与 genpd 回调。
 - 在启动后尽早将同一次启动的 OEM Hook 服务 `logcat -b all -d -v time` 输出经管道传给 `python3 qcril_identity.py`，只保存输出的编号和时间。不要保存原始消息体。使用 `qcril_locks.py --metadata ids --before base.telephony after.telephony after.power` 分析有重叠的快照。同序号前后 100 毫秒内的显式消息字段、OEM 请求编号和 QOEMHOOK 头部编号分别报告。同一字段冲突标为 ambiguous，缺失标为 unknown。rearm_candidate 表示按最后一次持锁申请计算的候选期限变化，服务内部是否真的重置仍需直接日志证明。
 - KiwiRXCheck 保存检查积压时的最后等待和运行时间。KiwiRXBatch 使用同一线程上批结束至出队时的累计调度计数差，rq_ns 依赖调度统计启用，exec_ns 依赖调度器记账时点。批次内可能有多个包，无法直接当作单包调度延迟。用同一 ticket 的 LPASS 返回时间与下一门控时间比较。QQ 的 qq_uid_to_release_ms 要求端口匹配、单一网络 UID 证据及可见持锁时长，表示 WLAN 事件到释放的时间。
+
+## 驱动差异与主机验证
+
+用 `git diff --no-renames --numstat --diff-filter=M ec47b3fc4341 -- drivers` 列出现有驱动差异，另查新增和未跟踪文件。对本轮修改前的提交重复统计，保留已恢复路径。板级关闭检查覆盖公共对象编译和未解析的板级引用，不能确认设备时序。
+
+`test_fast_pm.py` 检查时钟 ID 与 RCG2 类型、GT9916 坐标和 FastRPC 解除映射失败。`test_services.py` 覆盖 DWC3 时钟交接和触控模式恢复。`test_gt9916_wake.py` 检查手势锁存。拆分代码时同步更新主机测试提取的实现，并对比完整构建后的 CRC。
