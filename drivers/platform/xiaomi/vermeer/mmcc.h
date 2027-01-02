@@ -2,12 +2,14 @@
 #ifndef VERMEER_MMCC_H
 #define VERMEER_MMCC_H
 
+struct clk_hw;
 struct qcom_cc_desc;
 struct device;
 struct gdsc;
 struct regmap;
 struct device_node;
 
+int vermeer_pcie0_ref_init(struct device *dev, struct clk_hw *hw);
 void vermeer_gcc_prepare(struct device_node *gcc, const struct qcom_cc_desc *desc,
 			 struct gdsc *usb, struct regmap *regmap);
 

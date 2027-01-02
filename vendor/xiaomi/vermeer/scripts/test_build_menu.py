@@ -78,6 +78,8 @@ class BuildMenuTest(unittest.TestCase):
                 lines = (Path(tmp) / 'vermeer.requested').read_text().splitlines()
                 cmd = next(line for line in lines if line.startswith('CONFIG_CMDLINE='))
                 args = cmd.split('"')[1].split()
+                self.assertEqual([a for a in args if a.startswith('msm.dpu_use_virtual_planes=')],
+                                 ['msm.dpu_use_virtual_planes=1'])
                 self.assertEqual([a for a in args if a.startswith('firmware_class.path=')],
                                  ['firmware_class.path=/odm/firmware,/vendor/firmware'])
                 self.assertEqual([a for a in args if a.startswith(('kasan=', 'kasan.'))],

@@ -37,6 +37,7 @@
 #include "dpu_plane.h"
 #include "dpu_vbif.h"
 #include "dpu_writeback.h"
+#include "../../../../../platform/xiaomi/vermeer/dpu-color.h"
 
 #define CREATE_TRACE_POINTS
 #include "dpu_trace.h"
@@ -53,14 +54,7 @@
 #define DPU_DEBUGFS_DIR "msm_dpu"
 #define DPU_DEBUGFS_HWMASKNAME "hw_log_mask"
 
-/*
- * Vermeer: if the Route-B composer ever receives a 1080x2400 client target
- * it must be upscaled to the native 1440x3200 panel. That split exceeds the
- * single SSPP clock budget, and multirect parallel pipes cannot scale, so the
- * plane has to be spread over two VIG SSPPs with independent qseed3 scalers.
- * Virtual planes provide that dynamic two-SSPP assignment.
- */
-bool dpu_use_virtual_planes = true;
+bool dpu_use_virtual_planes;
 module_param(dpu_use_virtual_planes, bool, 0);
 
 static int dpu_kms_hw_init(struct msm_kms *kms);
@@ -1491,13 +1485,7 @@ static int __maybe_unused dpu_runtime_suspend(struct device *dev)
 	struct msm_drm_private *priv = platform_get_drvdata(pdev);
 	struct dpu_kms *dpu_kms = to_dpu_kms(priv->kms);
 
-	/* Replay color state with the next atomic flush after power collapse. */
-	for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.dspp_blks); i++) {
-		struct dpu_hw_blk *blk = dpu_kms->rm.dspp_blks[i];
-
-		if (blk)
-			to_dpu_hw_dspp(blk)->color_dirty = true;
-	}
+	vermeer_dpu_color_suspend(dpu_kms);
 
 	clk_bulk_disable_unprepare(dpu_kms->num_clocks, dpu_kms->clocks);
 

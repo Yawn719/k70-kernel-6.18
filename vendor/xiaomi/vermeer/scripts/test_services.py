@@ -548,8 +548,8 @@ static int regmap_read(struct regmap *map, u32 reg, u32 *val)
     return map->error;
 }
 '''
-        source = (ROOT / 'drivers/clk/qcom/vermeer-boot.h').read_text()
-        code += source[source.index('static inline void'):source.index('#endif')]
+        source = (ROOT / 'drivers/platform/xiaomi/vermeer/clk-boot.h').read_text()
+        code += source[source.index('static inline void'):source.index('static inline void vermeer_boot_branch')]
         code += r'''
 int main(void)
 {

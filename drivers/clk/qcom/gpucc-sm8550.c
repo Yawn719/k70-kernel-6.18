@@ -6,7 +6,7 @@
 #include <linux/clk-provider.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
-#include <linux/of.h>
+#include <linux/vermeer_diag.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 
@@ -14,13 +14,12 @@
 
 #include "clk-alpha-pll.h"
 #include "clk-branch.h"
-#include "vermeer-boot.h"
+#include "../../platform/xiaomi/vermeer/clk-boot.h"
 #include "clk-rcg.h"
 #include "clk-regmap.h"
 #include "clk-regmap-divider.h"
 #include "common.h"
 #include "gdsc.h"
-#include <linux/vermeer_diag.h>
 #include "reset.h"
 
 enum {
@@ -321,34 +320,22 @@ static struct clk_branch gpu_cc_cx_ff_clk = {
 	},
 };
 
-static struct clk_init_data gpu_cc_cx_gmu_init = {
-	.name = "gpu_cc_cx_gmu_clk",
-	.parent_hws = (const struct clk_hw*[]) {
-		&gpu_cc_gmu_clk_src.clkr.hw,
-	},
-	.num_parents = 1,
-	.flags = CLK_SET_RATE_PARENT,
-	.ops = &clk_branch2_aon_ops,
-};
-
 static struct clk_branch gpu_cc_cx_gmu_clk = {
 	.halt_reg = 0x913c,
 	.halt_check = BRANCH_HALT_VOTED,
 	.clkr = {
 		.enable_reg = 0x913c,
 		.enable_mask = BIT(0),
-		.hw.init = &gpu_cc_cx_gmu_init,
+		.hw.init = &(const struct clk_init_data) {
+			.name = "gpu_cc_cx_gmu_clk",
+			.parent_hws = (const struct clk_hw*[]) {
+				&gpu_cc_gmu_clk_src.clkr.hw,
+			},
+			.num_parents = 1,
+			.flags = CLK_SET_RATE_PARENT,
+			.ops = &clk_branch2_aon_ops,
+		},
 	},
-};
-
-static struct clk_init_data gpu_cc_cxo_init = {
-	.name = "gpu_cc_cxo_clk",
-	.parent_hws = (const struct clk_hw*[]) {
-		&gpu_cc_xo_clk_src.clkr.hw,
-	},
-	.num_parents = 1,
-	.flags = CLK_SET_RATE_PARENT,
-	.ops = &clk_branch2_ops,
 };
 
 static struct clk_branch gpu_cc_cxo_clk = {
@@ -357,7 +344,15 @@ static struct clk_branch gpu_cc_cxo_clk = {
 	.clkr = {
 		.enable_reg = 0x9144,
 		.enable_mask = BIT(0),
-		.hw.init = &gpu_cc_cxo_init,
+		.hw.init = &(const struct clk_init_data) {
+			.name = "gpu_cc_cxo_clk",
+			.parent_hws = (const struct clk_hw*[]) {
+				&gpu_cc_xo_clk_src.clkr.hw,
+			},
+			.num_parents = 1,
+			.flags = CLK_SET_RATE_PARENT,
+			.ops = &clk_branch2_ops,
+		},
 	},
 };
 
@@ -392,34 +387,22 @@ static struct clk_branch gpu_cc_hlos1_vote_gpu_smmu_clk = {
 	},
 };
 
-static struct clk_init_data gpu_cc_hub_aon_init = {
-	.name = "gpu_cc_hub_aon_clk",
-	.parent_hws = (const struct clk_hw *[]) {
-		&gpu_cc_hub_clk_src.clkr.hw,
-	},
-	.num_parents = 1,
-	.flags = CLK_SET_RATE_PARENT,
-	.ops = &clk_branch2_aon_ops,
-};
-
 static struct clk_branch gpu_cc_hub_aon_clk = {
 	.halt_reg = 0x93e8,
 	.halt_check = BRANCH_HALT,
 	.clkr = {
 		.enable_reg = 0x93e8,
 		.enable_mask = BIT(0),
-		.hw.init = &gpu_cc_hub_aon_init,
+		.hw.init = &(const struct clk_init_data) {
+			.name = "gpu_cc_hub_aon_clk",
+			.parent_hws = (const struct clk_hw*[]) {
+				&gpu_cc_hub_clk_src.clkr.hw,
+			},
+			.num_parents = 1,
+			.flags = CLK_SET_RATE_PARENT,
+			.ops = &clk_branch2_aon_ops,
+		},
 	},
-};
-
-static struct clk_init_data gpu_cc_hub_cx_int_init = {
-	.name = "gpu_cc_hub_cx_int_clk",
-	.parent_hws = (const struct clk_hw*[]) {
-		&gpu_cc_hub_clk_src.clkr.hw,
-	},
-	.num_parents = 1,
-	.flags = CLK_SET_RATE_PARENT,
-	.ops = &clk_branch2_aon_ops,
 };
 
 static struct clk_branch gpu_cc_hub_cx_int_clk = {
@@ -428,7 +411,15 @@ static struct clk_branch gpu_cc_hub_cx_int_clk = {
 	.clkr = {
 		.enable_reg = 0x9148,
 		.enable_mask = BIT(0),
-		.hw.init = &gpu_cc_hub_cx_int_init,
+		.hw.init = &(const struct clk_init_data) {
+			.name = "gpu_cc_hub_cx_int_clk",
+			.parent_hws = (const struct clk_hw*[]) {
+				&gpu_cc_hub_clk_src.clkr.hw,
+			},
+			.num_parents = 1,
+			.flags = CLK_SET_RATE_PARENT,
+			.ops = &clk_branch2_aon_ops,
+		},
 	},
 };
 
@@ -578,6 +569,7 @@ MODULE_DEVICE_TABLE(of, gpu_cc_sm8550_match_table);
 static int gpu_cc_sm8550_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
+	int ret;
 
 	regmap = qcom_cc_map(pdev, &gpu_cc_sm8550_desc);
 	if (IS_ERR(regmap))
@@ -586,23 +578,16 @@ static int gpu_cc_sm8550_probe(struct platform_device *pdev)
 	clk_lucid_ole_pll_configure(&gpu_cc_pll0, regmap, &gpu_cc_pll0_config);
 	clk_lucid_ole_pll_configure(&gpu_cc_pll1, regmap, &gpu_cc_pll1_config);
 
-	/* The AON branch has no disable op. Avoid pinning its parent for firmware. */
-	if (of_machine_is_compatible("xiaomi,vermeer"))
-		gpu_cc_hub_aon_init.flags |= CLK_DONT_HOLD_STATE;
-
-	vermeer_branch_boot_state(regmap, &gpu_cc_cx_gmu_clk, &gpu_cc_cx_gmu_init);
-	vermeer_branch_boot_state(regmap, &gpu_cc_hub_cx_int_clk, &gpu_cc_hub_cx_int_init);
-	vermeer_branch_boot_state(regmap, &gpu_cc_cxo_clk, &gpu_cc_cxo_init);
+	vermeer_gpucc_boot(regmap, &gpu_cc_hub_aon_clk, &gpu_cc_cx_gmu_clk,
+			   &gpu_cc_hub_cx_int_clk, &gpu_cc_cxo_clk);
 
 	/* Keep some clocks always-on */
 	qcom_branch_set_clk_en(regmap, 0x9004); /* GPU_CC_CXO_AON_CLK */
 	qcom_branch_set_clk_en(regmap, 0x900c); /* GPU_CC_DEMET_CLK */
 
-	{
-		int rc = qcom_cc_really_probe(&pdev->dev, &gpu_cc_sm8550_desc, regmap);
-		vermeer_ice_note("gpucc(rc=%d); ", rc);
-		return rc;
-	}
+	ret = qcom_cc_really_probe(&pdev->dev, &gpu_cc_sm8550_desc, regmap);
+	vermeer_ice_note("gpucc(rc=%d); ", ret);
+	return ret;
 }
 
 static struct platform_driver gpu_cc_sm8550_driver = {

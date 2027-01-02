@@ -9,11 +9,9 @@
 #include <linux/kernel.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
-#include <linux/of.h>
-#include <linux/platform_device.h>
-#include <linux/pm_domain.h>
-#include <linux/regmap.h>
 #include <linux/vermeer_diag.h>
+#include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/pm_runtime.h>
 
 #include <dt-bindings/clock/qcom,sm8550-dispcc.h>
@@ -21,7 +19,7 @@
 #include "common.h"
 #include "clk-alpha-pll.h"
 #include "clk-branch.h"
-#include "vermeer-boot.h"
+#include "../../platform/xiaomi/vermeer/dispcc.h"
 #include "clk-pll.h"
 #include "clk-rcg.h"
 #include "clk-regmap.h"
@@ -817,23 +815,21 @@ static struct clk_branch disp_cc_mdss_accu_clk = {
 	},
 };
 
-static struct clk_init_data disp_cc_mdss_ahb1_init = {
-	.name = "disp_cc_mdss_ahb1_clk",
-	.parent_hws = (const struct clk_hw*[]) {
-		&disp_cc_mdss_ahb_clk_src.clkr.hw,
-	},
-	.num_parents = 1,
-	.flags = CLK_SET_RATE_PARENT,
-	.ops = &clk_branch2_ops,
-};
-
 static struct clk_branch disp_cc_mdss_ahb1_clk = {
 	.halt_reg = 0xa020,
 	.halt_check = BRANCH_HALT,
 	.clkr = {
 		.enable_reg = 0xa020,
 		.enable_mask = BIT(0),
-		.hw.init = &disp_cc_mdss_ahb1_init,
+		.hw.init = &(const struct clk_init_data) {
+			.name = "disp_cc_mdss_ahb1_clk",
+			.parent_hws = (const struct clk_hw*[]) {
+				&disp_cc_mdss_ahb_clk_src.clkr.hw,
+			},
+			.num_parents = 1,
+			.flags = CLK_SET_RATE_PARENT,
+			.ops = &clk_branch2_ops,
+		},
 	},
 };
 
@@ -1769,13 +1765,6 @@ static const struct of_device_id disp_cc_sm8550_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, disp_cc_sm8550_match_table);
 
-static void disp_cc_vermeer_sync_state(struct device *dev)
-{
-	/* Drop boot clock references while the display domains are still on. */
-	clk_sync_state(dev);
-	of_genpd_sync_state(dev->of_node);
-}
-
 static int disp_cc_sm8550_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -1814,17 +1803,14 @@ static int disp_cc_sm8550_probe(struct platform_device *pdev)
 	/* Enable clock gating for MDP clocks */
 	regmap_update_bits(regmap, DISP_CC_MISC_CMD, 0x10, 0x10);
 
-	vermeer_branch_boot_state(regmap, &disp_cc_mdss_ahb1_clk, &disp_cc_mdss_ahb1_init);
+	vermeer_dispcc_boot(&pdev->dev, regmap, &disp_cc_mdss_ahb1_clk);
 
 	/* Keep some clocks always-on */
 	qcom_branch_set_clk_en(regmap, 0xe054); /* DISP_CC_XO_CLK */
 
-	/* GDSC registration otherwise installs a domain-only callback. */
-	if (of_machine_is_compatible("xiaomi,vermeer")) {
-		ret = dev_set_drv_sync_state(&pdev->dev, disp_cc_vermeer_sync_state);
-		if (ret)
-			goto err_put_rpm;
-	}
+	ret = vermeer_dispcc_sync_init(&pdev->dev);
+	if (ret)
+		goto err_put_rpm;
 
 	ret = qcom_cc_really_probe(&pdev->dev, &disp_cc_sm8550_desc, regmap);
 	if (ret)

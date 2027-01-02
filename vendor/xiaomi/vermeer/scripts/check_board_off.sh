@@ -41,13 +41,14 @@ objects=(
     drivers/soc/qcom/{smp2p,socinfo}.o
     drivers/thermal/thermal_core.o drivers/firmware/qcom/{qcom_scm,qcom_tzmem}.o
     drivers/interconnect/debugfs-client.o drivers/interconnect/core.o
-    drivers/clk/qcom/{gcc,dispcc,gpucc,camcc,videocc}-sm8550.o
+    drivers/clk/qcom/{gcc,dispcc,gpucc,camcc,videocc,tcsrcc}-sm8550.o
     drivers/cpufreq/freq_table.o
     drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_gpu_devfreq,msm_ringbuffer,msm_fb,msm_gem,msm_gem_submit,msm_gem_vma}.o
     drivers/iommu/arm/arm-smmu/arm-smmu.o
     drivers/iommu/arm/arm-smmu/arm-smmu-qcom.o drivers/usb/dwc3/{dwc3-qcom,gadget}.o drivers/net/ipa/ipa_modem.o
     drivers/gpu/drm/msm/adreno/{a6xx_gpu,a6xx_preempt}.o
     drivers/gpu/drm/drm_atomic_helper.o drivers/gpu/drm/msm/disp/dpu1/{dpu_encoder_phys_cmd,dpu_plane}.o
+    drivers/gpu/drm/msm/disp/dpu1/{dpu_crtc,dpu_kms,dpu_hw_catalog,dpu_hw_ctl,dpu_hw_dspp}.o
     drivers/md/dm.o drivers/gpu/drm/msm/dsi/dsi_host.o
     drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.o
     block/blk-core.o block/partitions/core.o drivers/block/brd.o drivers/dma-buf/heaps/system_heap.o
