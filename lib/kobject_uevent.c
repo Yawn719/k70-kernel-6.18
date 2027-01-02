@@ -28,7 +28,9 @@
 #include <net/sock.h>
 #include <net/netlink.h>
 #include <net/net_namespace.h>
-#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_SUSPEND) && defined(CONFIG_TRACEPOINTS)
+/* Trace headers expose private types to genksyms and change the uevent CRCs. */
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_SUSPEND) && \
+	defined(CONFIG_TRACEPOINTS) && !defined(__GENKSYMS__)
 #include <trace/events/vermeer_uevent.h>
 #endif
 
