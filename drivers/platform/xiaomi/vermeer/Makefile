@@ -4,6 +4,9 @@ obj-y += boot.o mount.o storage.o display.o reboot.o compat.o
 ifeq ($(CONFIG_ARM_SMMU)$(CONFIG_ARM_SMMU_QCOM)$(CONFIG_QCOM_SCM)$(CONFIG_DMABUF_HEAPS_SYSTEM),yyyy)
 obj-y += gpu-secure.o
 endif
+ifeq ($(CONFIG_DMABUF_HEAPS_SYSTEM),y)
+obj-y += dma-heap.o
+endif
 ifeq ($(CONFIG_F2FS_FS),y)
 obj-y += mifs.o
 endif
@@ -11,6 +14,9 @@ ifeq ($(CONFIG_DRM_MSM)$(CONFIG_DRM_MSM_KMS)$(CONFIG_DRM_CLIENT)$(CONFIG_FONT_8x
 obj-y += bootscreen.o
 endif
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += debug.o
+ifeq ($(CONFIG_REGULATOR)$(CONFIG_TRACEPOINTS),yy)
+obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += wcn-supply.o
+endif
 ifeq ($(CONFIG_TIMERFD)$(CONFIG_TRACEPOINTS)$(CONFIG_PM_SLEEP),yyy)
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += timerfd.o
 endif
@@ -37,7 +43,7 @@ obj-$(CONFIG_GOODIX_FOD) += goodix_fod.o
 obj-$(CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT) += adsprpc_compat.o
 obj-$(CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT) += cdsprm.o
 obj-$(CONFIG_XIAOMI_VERMEER_PCIE) += pwrctrl.o
-obj-$(CONFIG_PCIE_QCOM_VERMEER_DRV) += pcie-qcom-vermeer.o
+obj-$(CONFIG_PCIE_QCOM_VERMEER_DRV) += pcie-qcom-vermeer.o pcie-rc0.o
 ifeq ($(VERMEER_KIWI_FAST_PM),1)
 CFLAGS_pcie-qcom-vermeer.o += -DVERMEER_KIWI_FAST_PM=1
 endif

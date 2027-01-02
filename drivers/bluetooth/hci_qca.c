@@ -31,7 +31,7 @@
 #include <linux/pwrseq/consumer.h>
 #include <linux/regulator/consumer.h>
 #include <linux/serdev.h>
-#include <linux/vermeer_diag.h>
+#include <linux/soc/qcom/vermeer.h>
 #include <linux/soc/qcom/vermeer_pcie.h>
 #include <linux/string_choices.h>
 #include <linux/mutex.h>
@@ -1936,7 +1936,11 @@ static int qca_configure_hfp_offload(struct hci_dev *hdev)
 	return 0;
 }
 
-static int qca_setup_controller(struct hci_uart *hu)
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+DEFINE_FREE(vermeer_bt_vote, struct pci_dev *, vermeer_bt_setup_end(_T))
+#endif
+
+static int qca_setup(struct hci_uart *hu)
 {
 	struct hci_dev *hdev = hu->hdev;
 	struct qca_data *qca = hu->priv;
@@ -1949,6 +1953,11 @@ static int qca_setup_controller(struct hci_uart *hu)
 	struct qca_btsoc_version ver;
 	struct qca_serdev *qcadev = NULL;
 	const char *soc_name;
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	/* Keep the shared Kiwi runtime vote across retries and all exits. */
+	struct pci_dev *vote __free(vermeer_bt_vote) =
+		hu->serdev && soc_type == QCA_WCN7850 ? vermeer_bt_setup_begin() : NULL;
+#endif
 
 	if (hu->serdev)
 		qcadev = serdev_device_get_drvdata(hu->serdev);
@@ -2115,20 +2124,6 @@ out:
 	hci_devcd_register(hdev, hci_coredump_qca, qca_dmp_hdr, NULL);
 
 	return ret;
-}
-
-static int qca_setup(struct hci_uart *hu)
-{
-#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
-	if (hu->serdev && qca_soc_type(hu) == QCA_WCN7850) {
-		struct pci_dev *ep = vermeer_bt_setup_begin();
-		int ret = qca_setup_controller(hu);
-
-		vermeer_bt_setup_end(ep);
-		return ret;
-	}
-#endif
-	return qca_setup_controller(hu);
 }
 
 static const struct hci_uart_proto qca_proto = {
@@ -2442,10 +2437,12 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 	const struct qca_device_data *data;
 	int err;
 	bool power_ctrl_enabled = true;
+	bool vermeer = vermeer_is_wcn7850_bt(&serdev->dev);
 
-	if (vermeer_wait_for_overlays()) {
-		pr_info("K70CONN: qca_serdev_probe defer until fw_ready\n");
-		return -EPROBE_DEFER;
+	if (vermeer) {
+		err = vermeer_bt_prepare(&serdev->dev);
+		if (err)
+			return err;
 	}
 
 	qcadev = devm_kzalloc(&serdev->dev, sizeof(*qcadev), GFP_KERNEL);
@@ -2515,15 +2512,12 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 			 * through the power sequence. In such cases, fall through
 			 * to follow the legacy flow.
 			 */
-			if (IS_ERR(qcadev->bt_power->pwrseq)) {
-				if (PTR_ERR(qcadev->bt_power->pwrseq) == -EPROBE_DEFER)
-					return -EPROBE_DEFER;
+			if (vermeer && PTR_ERR_OR_ZERO(qcadev->bt_power->pwrseq) == -EPROBE_DEFER)
+				return -EPROBE_DEFER;
+			if (IS_ERR(qcadev->bt_power->pwrseq))
 				qcadev->bt_power->pwrseq = NULL;
-			} else {
-				pr_emerg("K70CONN: qca_serdev_probe got pwrseq soc=%d\n", qcadev->btsoc_type);
-				vermeer_ice_note("bt_probe(p=1); ");
+			else
 				break;
-			}
 		}
 
 		qcadev->bt_power->dev = &serdev->dev;

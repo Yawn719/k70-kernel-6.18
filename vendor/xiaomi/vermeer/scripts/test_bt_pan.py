@@ -18,7 +18,7 @@ class BluetoothPanTest(unittest.TestCase):
             r"^#define HCI_(?:MAX_ACL_SIZE|MAX_FRAME_SIZE|ACLDATA_PKT)\s+.*$", header, re.M))
         bind = src.split("static int hci_sock_bind(", 1)[1].split("static int hci_sock_getname(", 1)[0]
         user = bind.split("case HCI_CHANNEL_USER:", 1)[1].split("break;", 1)[0]
-        self.assertEqual(bind.count("vermeer_hci_full_acl("), 1)
+        self.assertEqual(bind.count("vermeer_is_wcn7850_bt("), 1)
         send = src.split("static int hci_sock_sendmsg(", 1)[1]
 
         def section(text, start, end):
@@ -32,7 +32,7 @@ class BluetoothPanTest(unittest.TestCase):
             "PAN_MSS": section(board, "u16 vermeer_pan_mss(", "\n}").rstrip() + "\n}",
             "CLAMP": clamp,
             "CONSTANTS": constants,
-            "BOARD": section(board, "bool vermeer_hci_full_acl(", "\n}").rstrip() + "\n}",
+            "BOARD": section(board, "bool vermeer_is_wcn7850_bt(", "\n}").rstrip() + "\n}",
             "DETACH": section(bind, "if (IS_ENABLED(CONFIG_XIAOMI_VERMEER)", "write_lock("),
             "BIND": section(user, "if (!hci_pi(sk)->mtu", "/* Send event"),
             "DEFAULT": section(bind, "/* Default MTU", "sk->sk_state = BT_BOUND"),

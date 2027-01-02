@@ -598,6 +598,7 @@ static int __init of_platform_default_populate_init(void)
 
 		/* Populate everything else. */
 		of_platform_default_populate(NULL,
+			IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
 			of_machine_is_compatible("xiaomi,vermeer") ? vermeer_usb_auxdata : NULL,
 			NULL);
 	}

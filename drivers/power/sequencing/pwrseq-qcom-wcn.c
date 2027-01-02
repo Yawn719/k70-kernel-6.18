@@ -55,21 +55,15 @@ static void pwrseq_qcom_wcn_ensure_gpio_delay(struct pwrseq_qcom_wcn_ctx *ctx)
 static int pwrseq_qcom_wcn_vregs_enable(struct pwrseq_device *pwrseq)
 {
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
-	int ret = regulator_bulk_enable(ctx->pdata->num_vregs, ctx->regs);
 
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && of_machine_is_compatible("xiaomi,vermeer"))
-		pr_info("KiwiSupply rails-on ret=%d xo_present=%d\n", ret, !!ctx->clk);
-	return ret;
+	return regulator_bulk_enable(ctx->pdata->num_vregs, ctx->regs);
 }
 
 static int pwrseq_qcom_wcn_vregs_disable(struct pwrseq_device *pwrseq)
 {
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
-	int ret = regulator_bulk_disable(ctx->pdata->num_vregs, ctx->regs);
 
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && of_machine_is_compatible("xiaomi,vermeer"))
-		pr_info("KiwiSupply rails-off ret=%d xo_present=%d\n", ret, !!ctx->clk);
-	return ret;
+	return regulator_bulk_disable(ctx->pdata->num_vregs, ctx->regs);
 }
 
 static const struct pwrseq_unit_data pwrseq_qcom_wcn_vregs_unit_data = {
@@ -81,11 +75,8 @@ static const struct pwrseq_unit_data pwrseq_qcom_wcn_vregs_unit_data = {
 static int pwrseq_qcom_wcn_clk_enable(struct pwrseq_device *pwrseq)
 {
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
-	int ret = clk_prepare_enable(ctx->clk);
 
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && of_machine_is_compatible("xiaomi,vermeer"))
-		pr_info("KiwiSupply xo-on ret=%d xo_present=%d\n", ret, !!ctx->clk);
-	return ret;
+	return clk_prepare_enable(ctx->clk);
 }
 
 static int pwrseq_qcom_wcn_clk_disable(struct pwrseq_device *pwrseq)
@@ -93,8 +84,6 @@ static int pwrseq_qcom_wcn_clk_disable(struct pwrseq_device *pwrseq)
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
 
 	clk_disable_unprepare(ctx->clk);
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && of_machine_is_compatible("xiaomi,vermeer"))
-		pr_info("KiwiSupply xo-off xo_present=%d\n", !!ctx->clk);
 
 	return 0;
 }
@@ -141,13 +130,9 @@ static const struct pwrseq_unit_data *pwrseq_qcom_wcn6855_unit_deps[] = {
 static int pwrseq_qcom_wcn_bt_enable(struct pwrseq_device *pwrseq)
 {
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
-	int ret;
 
 	pwrseq_qcom_wcn_ensure_gpio_delay(ctx);
-
-	ret = gpiod_set_value_cansleep(ctx->bt_gpio, 1);
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && of_machine_is_compatible("xiaomi,vermeer"))
-		pr_info("KiwiSupply bt-en=1 ret=%d\n", ret);
+	gpiod_set_value_cansleep(ctx->bt_gpio, 1);
 	ctx->last_gpio_enable_jf = jiffies;
 
 	return 0;
@@ -156,11 +141,8 @@ static int pwrseq_qcom_wcn_bt_enable(struct pwrseq_device *pwrseq)
 static int pwrseq_qcom_wcn_bt_disable(struct pwrseq_device *pwrseq)
 {
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
-	int ret;
 
-	ret = gpiod_set_value_cansleep(ctx->bt_gpio, 0);
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && of_machine_is_compatible("xiaomi,vermeer"))
-		pr_info("KiwiSupply bt-en=0 ret=%d\n", ret);
+	gpiod_set_value_cansleep(ctx->bt_gpio, 0);
 
 	return 0;
 }
@@ -182,13 +164,9 @@ static const struct pwrseq_unit_data pwrseq_qcom_wcn6855_bt_unit_data = {
 static int pwrseq_qcom_wcn_wlan_enable(struct pwrseq_device *pwrseq)
 {
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
-	int ret;
 
 	pwrseq_qcom_wcn_ensure_gpio_delay(ctx);
-
-	ret = gpiod_set_value_cansleep(ctx->wlan_gpio, 1);
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && of_machine_is_compatible("xiaomi,vermeer"))
-		pr_info("KiwiSupply wlan-en=1 ret=%d\n", ret);
+	gpiod_set_value_cansleep(ctx->wlan_gpio, 1);
 	ctx->last_gpio_enable_jf = jiffies;
 
 	return 0;
@@ -197,11 +175,8 @@ static int pwrseq_qcom_wcn_wlan_enable(struct pwrseq_device *pwrseq)
 static int pwrseq_qcom_wcn_wlan_disable(struct pwrseq_device *pwrseq)
 {
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
-	int ret;
 
-	ret = gpiod_set_value_cansleep(ctx->wlan_gpio, 0);
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && of_machine_is_compatible("xiaomi,vermeer"))
-		pr_info("KiwiSupply wlan-en=0 ret=%d\n", ret);
+	gpiod_set_value_cansleep(ctx->wlan_gpio, 0);
 
 	return 0;
 }
@@ -451,10 +426,6 @@ static int pwrseq_qcom_wcn_probe(struct platform_device *pdev)
 	if (IS_ERR(ctx->clk))
 		return dev_err_probe(dev, PTR_ERR(ctx->clk),
 				     "Failed to get the reference clock\n");
-
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && of_machine_is_compatible("xiaomi,vermeer"))
-		dev_info(dev, "KiwiSupply shared xo_clk=%d xo_gpio=%d\n",
-			 !!ctx->clk, !!ctx->xo_clk_gpio);
 
 	memset(&config, 0, sizeof(config));
 

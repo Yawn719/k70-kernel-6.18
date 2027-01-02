@@ -21,6 +21,7 @@
 #include <linux/io.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -401,20 +402,22 @@ static int __init add_default_cma_heap(void)
 {
 	struct cma *default_cma = dev_get_cma_area(NULL);
 	const char *legacy_cma_name;
-	int ret, qsee, ta;
+	int ret;
 
-	if (!default_cma) {
-		pr_notice("K70CMA: default area absent\n");
+	if (!default_cma)
 		return 0;
-	}
 
 	ret = __add_cma_heap(default_cma, DEFAULT_CMA_NAME);
-	qsee = ret ? ret : __add_cma_heap(default_cma, "qcom,qseecom");
-	ta = ret ? ret : __add_cma_heap(default_cma, "qcom,qseecom-ta");
-	pr_notice("K70CMA: default=%lu MiB rc=%d qsee=%d ta=%d\n",
-		  cma_get_size(default_cma) >> 20, ret, qsee, ta);
 	if (ret)
 		return ret;
+
+	/* The vendor QSEE clients open these two names on Vermeer. */
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && of_machine_is_compatible("xiaomi,vermeer")) {
+		if (__add_cma_heap(default_cma, "qcom,qseecom"))
+			pr_warn("failed to add qseecom heap\n");
+		if (__add_cma_heap(default_cma, "qcom,qseecom-ta"))
+			pr_warn("failed to add qseecom-ta heap\n");
+	}
 
 	if (IS_ENABLED(CONFIG_DMABUF_HEAPS_CMA_LEGACY)) {
 		legacy_cma_name = cma_get_name(default_cma);

@@ -1178,7 +1178,7 @@ int main(void) {
 
     def test_vermeer_perst_recovery(self):
         root = Path(__file__).resolve().parents[4]
-        host = (root / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
+        host = (root / 'drivers/platform/xiaomi/vermeer/pcie-rc0.c').read_text()
         pci = (WLAN / 'platform/cnss2/pci.c').read_text()
         probe = pci.split('static int cnss_pci_enable_bus(', 1)[1].split('\n}', 1)[0]
         for step in ('cnss_is_vermeer_rc0(', 'pci_clear_master(', 'ret = pci_save_state(',
@@ -1203,7 +1203,7 @@ int main(void) {
 
     def test_vermeer_perst_held_retry(self):
         root = Path(__file__).resolve().parents[4]
-        host = (root / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
+        host = (root / 'drivers/platform/xiaomi/vermeer/pcie-rc0.c').read_text()
         body = host.split('static int vermeer_rc0_retrain(', 1)[1].split('\n}', 1)[0]
         retry, fresh = body.split('/* Require continuous loss', 1)
         # A connected RDDM restart may inspect COMMAND. A held reset must
@@ -1569,19 +1569,25 @@ int main(void) {
 
     def test_vermeer_isolated_sleep(self):
         root = Path(__file__).resolve().parents[4]
-        host = (root / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
+        host = (root / 'drivers/platform/xiaomi/vermeer/pcie-rc0.c').read_text()
         core = (root / 'drivers/pci/pci-driver.c').read_text()
+        dwc = (root / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
         pci = (WLAN / 'platform/cnss2/pci.c').read_text()
         for src, name, steps in [
                 (host, 'static bool vermeer_rc0_reset_held(', [
                     'pp.ecam_enabled', 'vermeer_pcie_clocks_restored()', 'vermeer_blocked_rc',
                     'vermeer_perst_held', '!gpiod_cansleep(', 'gpiod_get_value(port->reset) == 1']),
-                (host, 'static int qcom_pcie_host_suspend_noirq(', [
+                (host, 'static int vermeer_host_suspend(', [
                     'PM_SUSPEND_TO_IDLE', 'vermeer_rc0_reset_held(', 'vermeer_isolated_sleep = true',
                     'return 0;', 'vermeer_blocked_rc']),
-                (host, 'static int qcom_pcie_host_resume_noirq(', [
+                (host, 'static int vermeer_host_resume(', [
                     'vermeer_isolated_sleep = false', 'return vermeer_rc0_reset_held(',
-                    'vermeer_pcie_resume(']),
+                    'vermeer_resume_incomplete = true', 'return host_pm(dev)']),
+                (dwc, 'static int qcom_pcie_resume_noirq(', [
+                    'icc_enable(', 'vermeer_rc0_restore_access(', 'qcom_pcie_icc_opp_update(']),
+                (host, 'int vermeer_rc0_restore_access(', [
+                    'vermeer_pcie_resume(', 'vermeer_resume_incomplete = false',
+                    'qcom_pcie_vermeer_check_link(', 'smp_store_release(&vermeer_blocked_rc, NULL)']),
                 (pci, 'static bool cnss_rc0_isolated_idle(', [
                     'PM_SUSPEND_TO_IDLE', 'pm_suspend_no_platform()', 'vermeer_host_stopped', 'vermeer_mhi_stopping',
                     'vermeer_dma_pending', 'CNSS_SHUTDOWN_DEVICE', 'CNSS_MHI_POWERING_OFF',
@@ -2248,7 +2254,7 @@ int main(void)
 
     def test_parf_state_and_l1_restore(self):
         root = Path(__file__).resolve().parents[4]
-        src = (root / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
+        src = (root / 'drivers/platform/xiaomi/vermeer/pcie-rc0.c').read_text()
         i = src.index('static bool vermeer_rc0_active(')
         j = src.index('static int vermeer_rc0_restore_l1(')
         active = src[i:src.index('\n}', i)+2]

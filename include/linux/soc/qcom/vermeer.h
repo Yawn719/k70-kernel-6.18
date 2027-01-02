@@ -26,9 +26,11 @@ vermeer_sleep_debugfs(struct device *dev, struct dentry *root, void __iomem *bas
 #endif
 
 #if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_BT)
-bool vermeer_hci_full_acl(const struct device *parent);
+bool vermeer_is_wcn7850_bt(const struct device *parent);
+int vermeer_bt_prepare(struct device *dev);
 #else
-static inline bool vermeer_hci_full_acl(const struct device *parent)
+static inline int vermeer_bt_prepare(struct device *dev) { return 0; }
+static inline bool vermeer_is_wcn7850_bt(const struct device *parent)
 {
 	return false;
 }

@@ -442,7 +442,7 @@ int main(void) {
 
     def test_rddm_reset_sequence(self):
         pci = (WLAN / 'platform/cnss2/pci.c').read_text()
-        host = (ROOT / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
+        host = (ROOT / 'drivers/platform/xiaomi/vermeer/pcie-rc0.c').read_text()
         def ordered(src, start, *steps):
             body = src.split(start, 1)[1].split('\n}', 1)[0]
             for step in steps:

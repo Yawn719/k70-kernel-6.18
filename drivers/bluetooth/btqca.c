@@ -5,9 +5,11 @@
  *  Copyright (c) 2015 The Linux Foundation. All rights reserved.
  */
 #include <linux/module.h>
+#ifdef CONFIG_XIAOMI_VERMEER
+/* Keep the OF types visible for the existing QCA HCI symbol versions. */
 #include <linux/of.h>
+#endif
 #include <linux/firmware.h>
-#include <linux/init.h>
 #include <linux/vmalloc.h>
 
 #include <net/bluetooth/bluetooth.h>
@@ -741,34 +743,8 @@ static int qca_check_bdaddr(struct hci_dev *hdev, const struct qca_fw_config *co
 	}
 
 	bda = (struct hci_rp_read_bd_addr *)skb->data;
-	if (!bacmp(&bda->bdaddr, &config->bdaddr)) {
-		bdaddr_t laa;
-		const char *p = strstr(saved_command_line, "androidboot.serialno=");
-		u32 h = 0x811c9dc5u;
-
-		if (p) {
-			p += strlen("androidboot.serialno=");
-			while (*p && *p != ' ') {
-				h ^= (u8)*p++;
-				h *= 0x01000193u;
-			}
-		} else {
-			h = 0x4b705aad;
-		}
-		/* Valid unicast locally-administered BD_ADDR (MSB=0x02, little-endian in bdaddr_t) */
-		laa.b[5] = 0x02;
-		laa.b[4] = 0x4b;
-		laa.b[3] = (h >> 24) & 0xff;
-		laa.b[2] = (h >> 16) & 0xff;
-		laa.b[1] = (h >> 8) & 0xff;
-		laa.b[0] = (h & 0xff) ? (h & 0xff) : 0x01;
-
-		if (qca_set_bdaddr(hdev, &laa) == 0) {
-			bt_dev_info(hdev, "QCA default BD_ADDR replaced with %pMR", &laa);
-		} else {
-			hci_set_quirk(hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
-		}
-	}
+	if (!bacmp(&bda->bdaddr, &config->bdaddr))
+		hci_set_quirk(hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
 
 	kfree_skb(skb);
 
@@ -814,9 +790,6 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 		   const char *firmware_name, const char *rampatch_name)
 {
 	struct qca_fw_config config = {};
-	bool trace_coex = IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) &&
-			  soc_type == QCA_WCN7850 &&
-			  of_machine_is_compatible("xiaomi,vermeer");
 	const char *variant = "";
 	int err;
 	u8 rom_ver = 0;
@@ -984,11 +957,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
-		if (trace_coex)
-			bt_dev_info(hdev, "KiwiCoex logging-off begin");
 		err = qca_disable_soc_logging(hdev);
-		if (trace_coex)
-			bt_dev_info(hdev, "KiwiCoex logging-off ret=%d", err);
 		if (err < 0)
 			return err;
 		break;
@@ -1013,11 +982,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	}
 
 	/* Perform HCI reset */
-	if (trace_coex)
-		bt_dev_info(hdev, "KiwiCoex HCI-reset begin");
 	err = qca_send_reset(hdev);
-	if (trace_coex)
-		bt_dev_info(hdev, "KiwiCoex HCI-reset ret=%d", err);
 	if (err < 0) {
 		bt_dev_err(hdev, "QCA Failed to run HCI_RESET (%d)", err);
 		return err;
@@ -1029,11 +994,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	case QCA_WCN6855:
 	case QCA_WCN7850:
 		/* get fw build info */
-		if (trace_coex)
-			bt_dev_info(hdev, "KiwiCoex build-info begin");
 		err = qca_read_fw_build_info(hdev);
-		if (trace_coex)
-			bt_dev_info(hdev, "KiwiCoex build-info ret=%d", err);
 		if (err < 0)
 			return err;
 		break;

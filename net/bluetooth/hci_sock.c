@@ -1377,7 +1377,7 @@ static int hci_sock_bind(struct socket *sock, struct sockaddr *addr,
 		hci_pi(sk)->hdev = hdev;
 
 		/* User writes include the packet type before the HCI frame. */
-		if (!hci_pi(sk)->mtu && vermeer_hci_full_acl(hdev->dev.parent))
+		if (!hci_pi(sk)->mtu && vermeer_is_wcn7850_bt(hdev->dev.parent))
 			hci_pi(sk)->mtu = HCI_MAX_FRAME_SIZE + 1;
 
 		/* Send event to monitor */

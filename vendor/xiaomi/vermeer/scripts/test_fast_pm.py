@@ -731,6 +731,124 @@ int main(void) {
 }
 """)
 
+    def test_wcn_address_property(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/compat.c').read_text()
+        body = src[src.index('static void vermeer_bt_address('):
+                   src.index('#ifdef CONFIG_BT_HCIUART_MODULE')]
+        self.execute("""
+#include <string.h>
+typedef uint32_t u32;
+typedef uint8_t u8;
+#define EPROBE_DEFER 517
+struct device { bool target, present, secondary; };
+struct property_entry { const char *name; const u8 *addr; };
+#define PROPERTY_ENTRY_U8_ARRAY(n, a) {n, a}
+#define vermeer_is_wcn7850_bt(dev) ((dev)->target)
+#define device_property_present(dev, name) ((dev)->present)
+#define dev_fwnode(dev) (dev)
+static int defer, calls;
+#define vermeer_wait_for_overlays() defer
+static const char *saved_command_line = "androidboot.serialno=test end";
+static int device_create_managed_software_node(struct device *dev,
+        struct property_entry *props, void *parent)
+{
+    const u8 expected[] = { 0xe5, 0x71, 0xd0, 0xaf, 0x4b, 0x02 };
+    assert(!strcmp(props->name, "local-bd-address"));
+    assert(!memcmp(props->addr, expected, sizeof(expected)));
+    calls++;
+    dev->secondary = true;
+    return 0;
+}
+""" + body + """
+int main(void)
+{
+    struct device dev = {};
+    u8 addr[6];
+    const u8 fallback[] = { 0xad, 0x5a, 0x70, 0x4b, 0x4b, 2 };
+    vermeer_bt_address("", addr);
+    assert(!memcmp(addr, fallback, sizeof(addr)));
+    defer = 1;
+    assert(!vermeer_bt_prepare(&dev));
+    dev.target = true;
+    assert(vermeer_bt_prepare(&dev) == -EPROBE_DEFER);
+    defer = 0;
+    dev.present = true;
+    assert(!vermeer_bt_prepare(&dev) && !calls);
+    dev.present = false;
+    assert(!vermeer_bt_prepare(&dev) && calls == 1);
+    assert(!vermeer_bt_prepare(&dev) && calls == 1);
+    return 0;
+}
+""")
+
+    def test_rc0_noirq_ownership(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/pcie-rc0.c').read_text()
+        start = src.index('int vermeer_rc0_pm(')
+        self.execute("""
+struct qcom_pcie { int unused; };
+struct device { bool target; struct qcom_pcie *host; };
+static int owner, result, calls;
+#define dev_get_drvdata(d) ((d)->host)
+#define qcom_pcie_vermeer_rc0(d) ((d)->target)
+#define vermeer_rc0_claim(o) (!owner && ++owner)
+#define vermeer_rc0_release(o) assert(owner-- == 1)
+#define vermeer_host_suspend(d,p,cb) cb(d)
+#define vermeer_host_resume(d,p,cb) cb(d)
+static int host(struct device *d) {
+    assert(owner == d->target);
+    calls++;
+    return result;
+}
+""" + src[start:src.index('\n}', start)+2] + """
+int main(void)
+{
+    struct qcom_pcie rc = {};
+    struct device dev = { false, &rc };
+    assert(!vermeer_rc0_pm(&dev, true, host) && !owner);
+    dev.target = true;
+    result = -ENOLINK;
+    assert(vermeer_rc0_pm(&dev, true, host) == -ENOLINK && !owner);
+    result = 0;
+    assert(!vermeer_rc0_pm(&dev, true, host) && owner);
+    assert(vermeer_rc0_pm(&dev, true, host) == -EBUSY && calls == 3);
+    result = -EIO;
+    assert(vermeer_rc0_pm(&dev, false, host) == -EIO && !owner);
+    return 0;
+}
+""")
+
+    def test_lent_heap_release(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/dma-heap.c').read_text()
+        start = src.index('bool vermeer_heap_release(')
+        self.execute("""
+struct sg_table { int sgl; };
+struct system_heap_buffer {
+    struct sg_table sg_table;
+    unsigned long len;
+    bool cma_pages, is_contiguous;
+};
+static int reclaim_rc, cma, contiguous;
+#define system_heap_reclaim_lent(b) reclaim_rc
+#define pr_err(...)
+#define cma_release(a,b,c) (++cma)
+#define free_pages_exact(a,b) ((void)(table), ++contiguous)
+""" + src[start:src.index('\n}', start)+2] + """
+int main(void)
+{
+    struct system_heap_buffer b = {};
+    assert(!vermeer_heap_release(&b));
+    b.cma_pages = true;
+    reclaim_rc = -EPERM;
+    assert(vermeer_heap_release(&b) && !cma && !contiguous);
+    reclaim_rc = 0;
+    assert(vermeer_heap_release(&b) && cma == 1);
+    b.cma_pages = false;
+    b.is_contiguous = true;
+    assert(vermeer_heap_release(&b) && contiguous == 1);
+    return 0;
+}
+""")
+
     def test_bt_setup_vote(self):
         board = (ROOT / 'drivers/platform/xiaomi/vermeer/pcie-qcom-vermeer.c').read_text()
         body = board[board.index('struct pci_dev *vermeer_bt_setup_begin('):
@@ -3943,7 +4061,7 @@ int main(void) {
 """)
 
     def test_dead_link_perst(self):
-        source = (ROOT / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
+        source = (ROOT / 'drivers/platform/xiaomi/vermeer/pcie-rc0.c').read_text()
         i = source.index('static int vermeer_rc0_retrain(')
         self.execute(r"""
 typedef uint32_t u32;
@@ -4389,10 +4507,10 @@ int main(void) {
 """)
 
     def test_noirq_skip_and_reclaim(self):
-        src = (ROOT / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/pcie-rc0.c').read_text()
         start = src.index('smp_store_release(&vermeer_blocked_rc, pcie->pci);',
                           src.index('/* Child noirq is complete.'))
-        end = src.index('\n\t}\n#endif', start)
+        end = src.index('\n\treturn ret;', start)
         self.execute(r"""
 static void *vermeer_blocked_rc;
 static int handoff, fast, local, link_failure, checks;

@@ -18,7 +18,8 @@ if grep -E '^CONFIG_(.*VERMEER.*|CPU_FREQ_(DEFAULT_)?GOV_WALT|GOODIX_FOD|QCOM_SM
     exit 1
 fi
 objects=(
-    lib/kobject_uevent.o
+    drivers/of/platform.o lib/kobject_uevent.o drivers/dma-buf/heaps/cma_heap.o
+    drivers/net/ethernet/qualcomm/rmnet/rmnet_handlers.o drivers/pci/pwrctrl/core.o
     drivers/misc/fastrpc.o drivers/firmware/qcom/qcom_scm-smc.o
     drivers/scsi/{scsi_error,scsi_lib}.o drivers/usb/gadget/android_configfs_uevent.o
     drivers/bus/mhi/host/{init,main,pm,boot}.o net/qrtr/mhi.o

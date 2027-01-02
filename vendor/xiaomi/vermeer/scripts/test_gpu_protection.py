@@ -660,7 +660,7 @@ int main(void)
                 turnip.install(root, root, False)
 
     def test_heap_acl(self):
-        heap = (ROOT / "drivers/dma-buf/heaps/system_heap.c").read_text()
+        heap = (ROOT / "drivers/platform/xiaomi/vermeer/dma-heap.c").read_text()
         self.assertNotIn("k70_secure_retry(", heap)
         run_c(r"""
 #include <assert.h>
