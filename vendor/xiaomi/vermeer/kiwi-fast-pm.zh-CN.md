@@ -105,7 +105,7 @@ args=(ROM_ZIP="$ROM" OUT_DIR=out/fast-v35 KBUILD_BUILD_VERSION=v35 VERMEER_KIWI_
 
 LINK_DOWN 与固件错误共用一次性恢复额度。只有已注册、已启动且不在系统 PM、卸载或重启中的 Kiwi 才能进入。在配置空间失联时先关闭 MHI 访问，保留旧 DMA 映射。缓存为 D3cold 时只允许已被同一 RC0 阻断、时钟和控制权已收回的链路进入本地检查。新失联需连续五次检测到链路不活动且 LTSSM 在 Detect，才可使用 PERST。重训练后核对硬件 D0、BME、保存镜像和 BAR，再重新验证 DMA 停止。不能验证时保留隔离和映射，禁止手动清除保护或强行切换 L1SS。
 
-确认停止后才会下电旧 MHI、核对两端 L1SS 和执行 WLAN 独立复位。KiwiLink 记录 DMA 和配置回退结果。KiwiSupply 记录电源序列器的共享供电、可选 XO 和使能 GPIO 操作返回值。蓝牙持有共享单元时，单独循环 WLAN 投票不应触发共享单元关闭。日志不能测量实际电压或参考时钟波形。故障后本轮启动可能禁止新的 DRV 交接。
+确认停止后才会下电旧 MHI、核对两端 L1SS 和执行 WLAN 独立复位。KiwiLink 记录 DMA 和配置回退结果。调试版的 `KiwiSupply rail=… enabled=…` 来自 regulator 启停完成事件，按 WCN7850 PMU 供电名称筛选并限速。共享轨事件无法识别投票方，缺少记录不能证明没有操作。蓝牙持有共享单元时，单独循环 WLAN 投票不应触发共享单元关闭。日志不能测量实际电压或参考时钟波形。故障后本轮启动可能禁止新的 DRV 交接。
 
 采集 timerfd 时同时开启 `vermeer:vermeer_timerfd_ws` 和原有 timerfd 跟踪。clock_change 表示时钟变化取消通知，consume_cancel 表示用户读取返回取消。离线报告 wake_locks 通过唤醒源 id 和激活次数 generation 配对 begin 与 end。回调之外的激活保留时间，不猜测进程。单调时钟不计入深睡时间。首轮额外 ENABLE/DISABLE 探测在同一 ticket 内只接受一次，handoff_ok 只表示控制消息成功，仍须核对 RC0 和 CNSS 的恢复日志。
 
@@ -170,7 +170,7 @@ Vermeer 当前设备树预期 14 个 provider。启动稳定后确认 14 条路�
 
 仅调试版提供 `/sys/module/pcie_qcom_vermeer/parameters/keep_clocks`，常规构建默认 N。只在系统 Fast WoW 时生效，在 prepare 锁存。与 enable_first 同开会返回 -EINVAL。对照组保持 N，实验组设 Y，普通 M3 关闭，两组保持相同 L1SS、蓝牙和跟踪条件。Y 保留 RC AUX、PHY AUX、RCHNG、PIPE 的本地时钟引用，仍执行 ENABLE、SLEEP、WAKE、DISABLE。恢复或 SLEEP 失败回滚不会重复增加引用。保留投票可能改变功耗或阻止深睡。根据 KiwiFast clocks retained/dropped 和实际休眠时间判定是否可比。
 
-KiwiPHY 在 enabled、wake、reclaim 记录时钟框架计数，包含设备提供的 ref、cfg_ahb 和 PIPE。KiwiSupply shared 记录 WCN 的可选 XO 时钟和 GPIO 是否存在。缺少可选资源不代表外部 XO 已关。两类日志都不能测量物理时钟。KiwiRestore 仍需与 LPASS 回执、LNKSTA 和 LTSSM 对照。
+KiwiPHY 在 enabled、wake、reclaim 记录时钟框架计数，包含设备提供的 ref、cfg_ahb 和 PIPE。检查 WCN 的可选 XO 和 GPIO 时，对照设备树及 tracefs 的 `clk:clk_enable`、`clk:clk_disable` 和 `gpio:gpio_value`。缺少可选资源不代表外部 XO 已关。两类日志都不能测量物理时钟。KiwiRestore 仍需与 LPASS 回执、LNKSTA 和 LTSSM 对照。
 
 KiwiLink gate 指示 CNSS 拒绝阶段，stage 指示 RC0 退出位置。PRE_DETECT_QUIET 仅在同一控制器已阻断配置、LTSSM 启用、DLLLA 与 LT 均为零且连续五次保持该状态时允许进入 PERST。采样间隔 20 ms，混入其他状态即退出。本地隔离后仍需重新验证端点 D0、BME、未完成事务和 BAR。任何失败都不得凭 usage_count 清映射或手动放行 DMA。
 

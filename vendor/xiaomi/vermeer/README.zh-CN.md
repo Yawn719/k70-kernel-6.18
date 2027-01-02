@@ -80,7 +80,7 @@ IPC Lite 和 EVA 在工作队列注册 RPMSG 驱动。模块插入成功后还�
 
 调试版用 KiwiRefs 对照 HIF 停止、CNSS 投票和 MHI 队列。恢复遇到 PRE_DETECT_QUIET 时检查 KiwiLink 的稳定失联判定及 PERST 后验证，详见[时钟对照与恢复诊断](kiwi-fast-pm.zh-CN.md#v10-时钟对照与恢复诊断)。
 
-调试版可按时间对齐 KiwiCoex 的蓝牙日志关闭、HCI 复位、版本查询与 RDDM 回调，并核对 WAKE# 的运行时电源状态。运行时 M3 发生故障时，恢复工作线程在链路可访问且系统未挂起时只读 BHI 执行环境和 BHIe 接收状态，轮询窗口为 500 ms，不主动请求 M0。
+WCN7850 优先使用已配置的蓝牙地址。缺少地址属性且没有次级固件节点时，板级代码通过软件节点提供 `local-bd-address`，由 HCI 初始化流程处理默认地址。缺少序列号时固定回退地址可能重复，多机测试需确认地址唯一。调试版可按时间对齐 KiwiCoex 的运行时投票、KiwiSupply 供电事件和 RDDM 回调，并核对 WAKE# 状态。运行时 M3 发生故障时，恢复工作线程在链路可访问且系统未挂起时只读 BHI 执行环境和 BHIe 接收状态，轮询窗口为 500 ms，不主动请求 M0。
 
 Vermeer RC0 的 LINK_DOWN 可与 RDDM 共用一次自动恢复机会。失联时先用根端本地状态确认链路丢失，保持旧映射并用 PERST 尝试恢复配置访问，详见 [隔离条件](kiwi-fast-pm.zh-CN.md#v9-链路失联与独立恢复)。
 
